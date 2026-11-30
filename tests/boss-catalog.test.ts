@@ -57,7 +57,7 @@ test('boss pool availability is separate from raw source min10/max10 and never e
   assert.equal(blindRequirement(9,'boss',id,'blue').ok,false);assert.equal(blindRequirement(0,'boss',id,'blue').ok,false);
  }
  for(const ante of [NaN,Infinity,1.5])assert.equal(blindRequirement(ante,'boss','the_window','blue').ok,false);
- assert.equal(blindRequirement(1,'boss','the_window','ghost').ok,false);
+ assert.equal(blindRequirement(1,'boss','the_window','unrecognized_deck').ok,false);
 });
 
 test('numeric metadata for an unimplemented boss never silently enables exact scoring, even when disabled',()=>{

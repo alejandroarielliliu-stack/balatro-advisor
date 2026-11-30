@@ -9,6 +9,7 @@ import {nextBlindAfter,inventoryGroups,observedOrbitalHand} from '../run/progres
 import type {HandId} from '../catalog/initial.js';
 import {DECK_PROFILES,deckDefinition} from '../catalog/decks.js';
 import {blindRequirement} from '../catalog/blinds.js';
+import {STAKE_PROFILES} from '../catalog/stakes.js';
 import {tagsAfterObservedSkip} from '../rules/price-tags.js';
 import {handNames} from './full-joker-data.js';
 
@@ -23,7 +24,7 @@ export interface JourneyOptions {
   record:ConfirmedRecord|null;dirty:boolean;writable:boolean;
   open:(title:string,body:HTMLElement,accept:string,submit:()=>boolean)=>void;
   submit:(command:RunProgressCommand,inventory:InventoryConfirmation)=>boolean;
-  start:(deckId:string,profile:boolean)=>boolean;undo:()=>void;export:()=>void;migrate:()=>void;
+  start:(deckId:string,profile:boolean,stakeId?:string)=>boolean;undo:()=>void;export:()=>void;migrate:()=>void;
   error:(text:string)=>void;comparisonState?:()=>GameState;scenarios?:()=>AdvisorScenario[];
   riskChanged?:()=>void;
 }
@@ -75,10 +76,12 @@ export function renderRunJourney(host:HTMLElement,options:JourneyOptions){
  const submit=(command:RunProgressCommand,readInventory:()=>InventoryConfirmation)=>options.submit(command,readInventory());
  const newGame=()=>{
   const body=el('div','','journey-dialog'),decks=Object.fromEntries(Object.entries(DECK_PROFILES).filter(([id])=>!!deckDefinition(id)).map(([id,d])=>[id,d.name]));
-  const deck=select('progress-deck','Baraja',decks,'blue'),profile=check('progress-profile','Steam 1.0.1o-FULL · sin mods · White Stake');
+  const deck=select('progress-deck','Baraja',decks,value(state?.observed.deckId)??'blue');
+  const stake=select('progress-stake','Dificultad',Object.fromEntries(Object.entries(STAKE_PROFILES).map(([id,profile])=>[id,profile.name])),value(state?.observed.stakeId)??'white');
+  const profile=check('progress-profile','Steam 1.0.1o-FULL · sin mods');
   if(record){body.append(el('p','La nueva partida sustituirá esta copia y su historial. Exporta la actual si quieres conservarla.','notice'));const backup=el('button','Exportar partida actual','secondary');backup.type='button';backup.onclick=options.export;body.append(backup);}
-  body.append(deck.wrap,profile.wrap,el('small','Se aplican las condiciones iniciales de la baraja. Las cartas de Errática, el jefe y la etiqueta visible seguirán desconocidos.'));
-  open('Empecé una partida nueva',body,'Registrar nueva partida',()=>options.start(deck.input.value,profile.input.checked));
+  body.append(deck.wrap,stake.wrap,profile.wrap,el('small','Se aplican las condiciones iniciales de la baraja y la dificultad. Las cartas de Errática, el jefe y la etiqueta visible seguirán desconocidos.'));
+  open('Empecé una partida nueva',body,'Registrar nueva partida',()=>options.start(deck.input.value,profile.input.checked,stake.input.value));
  };
  const title=el('div','','journey-heading');
  if(!state){title.append(el('h2','Partida nueva'),el('small','O importa una copia desde Registro.'));host.append(title,toolbar);action('run-new','Empecé una partida',newGame,true);return;}
@@ -191,6 +194,6 @@ function makeBlind(ante:number,kind:BlindInfo['kind'],state:GameState):BlindInfo
  return completeBlind({ante,kind,bossId:kind==='boss'?unknown():manual('none'),target:unknown(),reward:unknown()},state);
 }
 function completeBlind(blind:BlindInfo,state:GameState):BlindInfo{
- const result=structuredClone(blind),requirements=blindRequirement(result.ante,result.kind,value(result.bossId)??'',value(state.observed.deckId)??'');
+ const result=structuredClone(blind),requirements=blindRequirement(result.ante,result.kind,value(result.bossId)??'',value(state.observed.deckId)??'',value(state.observed.stakeId)??'');
  if(requirements.ok){if(result.target.status==='unknown')result.target=preset(requirements.target);if(result.reward.status==='unknown')result.reward=preset(requirements.reward);}return result;
 }

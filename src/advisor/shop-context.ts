@@ -5,7 +5,8 @@ import type {Schema} from '../state/schema.js';
 import {ALL_JOKER_FACTS} from '../catalog/all-joker-facts.js';
 import {BOOSTER_CATALOG} from '../catalog/booster-catalog.js';
 import {VOUCHER_CATALOG} from '../catalog/voucher-catalog.js';
-import {supportsVoucher,voucherResources} from '../catalog/vouchers.js';
+import {supportsVoucher,voucherResources,voucherShopSlots} from '../catalog/vouchers.js';
+import {stakeDefinition} from '../catalog/stakes.js';
 import {deckProfile,resolveDeck} from '../catalog/decks.js';
 import {evaluateComposition} from './composition.js';
 import type {CompositionReport} from './composition.js';
@@ -33,7 +34,7 @@ export interface ShopSnapshot {
  vouchers:{offerId:string;catalogId:string;price:number|null}[];
  packs:{offerId:string;family:'arcana'|'celestial'|'standard'|'spectral'|'buffoon';size:'normal'|'jumbo'|'mega';price:number|null;couponed?:boolean}[];
  rerollCost:number|null;
- others?:{offerId:string;kind:'tarot'|'planet'|'spectral'|'playing_card';name:string;price:number|null}[];
+ others?:{offerId:string;kind:'tarot'|'planet'|'spectral'|'playing_card';name:string;price:number|null;catalogId?:string;edition?:'base'|'negative';couponed?:boolean}[];
 }
 export interface ShopOption {
  id:string;kind:'hold'|'joker'|'voucher'|'pack'|'reroll'|'other';title:string;
@@ -62,7 +63,7 @@ const snapshotSchema=object({
  vouchers:array(object({offerId:text(),catalogId:text(),price:nullablePrice}),100),
  packs:array(object({offerId:text(),family:enumeration('arcana','celestial','standard','spectral','buffoon'),size:enumeration('normal','jumbo','mega'),price:nullablePrice},{couponed:boolean}),100),
  rerollCost:nullablePrice
-},{others:array(object({offerId:text(),kind:enumeration('tarot','planet','spectral','playing_card'),name:text(),price:nullablePrice}),100)});
+},{others:array(object({offerId:text(),kind:enumeration('tarot','planet','spectral','playing_card'),name:text(),price:nullablePrice},{catalogId:text(),edition:enumeration('base','negative'),couponed:boolean}),100)});
 
 export function validateShopSnapshot(input:unknown):Result<ShopSnapshot> {
  const errors=checkJsonValue(input);if(errors.length)return {ok:false,errors};
@@ -189,7 +190,9 @@ function evaluateJoker(state:GameState,offer:ShopSnapshot['jokers'][number],repo
 function voucherProjection(state:GameState,id:string,ids:string[],option:ShopOption):void {
  const deckId=value(state.observed.deckId),profile=deckId?deckProfile(deckId):undefined;
  if(!deckId||!profile){option.limitations.push('Baraja desconocida: falta proyectar los recursos del vale.');return;}
- const before=voucherResources(deckId,ids),after=voucherResources(deckId,[...ids,id]),changes:Record<string,number>={};
+ const stakeId=value(state.observed.stakeId);
+ if(!stakeId||!stakeDefinition(stakeId)){option.limitations.push('Confirma la dificultad para proyectar los recursos del vale.');return;}
+ const before=voucherResources(deckId,ids,stakeId),after=voucherResources(deckId,[...ids,id],stakeId),changes:Record<string,number>={};
  for(const [key,field] of [['hands','handsPerRound'],['discards','discardsPerRound'],['handSize','handSize'],['jokerSlots','jokerSlots']] as const){
   const delta=after[key]-before[key];if(!delta)continue;
   const current=value(state.observed.resources[field]);
@@ -294,8 +297,9 @@ export function evaluateShopContext(input:GameState,snapshotInput:ShopSnapshot,o
   for(const [index,title]of recorded.ignoredOtherOffers.entries()){let id='unrepresented:'+index;while(listed.has(id))id+=':saved';preserve(id,title,null);}
  }
  output.options=[hold,...assessed.map(a=>a.option),...packs,reroll,...others];
- if(shop.jokers.length+(shop.others?.length??0)>2){
-  output.limitations.push('Hay más de dos ofertas de cartas transcritas. Puede corresponder a modificadores reales; no habilita en H2 una tienda ampliada.');
+ const cardSlots=voucherShopSlots(value(state.observed.outOfScope)?.vouchers??[]);
+ if(shop.jokers.length+(shop.others?.length??0)>cardSlots){
+  output.limitations.push('Las ofertas transcritas superan los espacios de tienda respaldados por los vales registrados.');
   for(const evaluated of assessed.filter(a=>a.option.kind==='joker')){
    evaluated.option.coverage='limited';
    evaluated.option.limitations.push('H2 valida la oferta aislada; no certifica esta tienda ampliada ni sus modificadores.');

@@ -35,7 +35,7 @@ test('Azul cobra una mano sobrante más; Amarilla no regenera sus $10 iniciales'
 test('Recursos incompatibles y barajas no implementadas bloquean en vez de asumir Azul',()=>{
  const s=fixture('red');s.observed.resources.handsPerRound=known(5);
  const bad=scoreHand(s,{cardIds:['8S','8H'],discardsRemaining:3});assert.ok(!bad.ok);assert.equal(bad.errors[0]!.code,'unsupported_resources');
- s.observed.deckId=known('ghost');const unsupported=scoreHand(s,{cardIds:['8S','8H'],discardsRemaining:3});assert.ok(!unsupported.ok);assert.equal(unsupported.errors[0]!.code,'unsupported_context');
+ s.observed.deckId=known('invented-deck');const unsupported=scoreHand(s,{cardIds:['8S','8H'],discardsRemaining:3});assert.ok(!unsupported.ok);assert.equal(unsupported.errors[0]!.code,'unsupported_context');
 });
 
 // Independent source-derived oracles, NOT observed gameplay (L03).

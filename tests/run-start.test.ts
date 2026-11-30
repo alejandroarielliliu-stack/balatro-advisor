@@ -25,6 +25,6 @@ test('RUN01b plantillas Amarilla/Negra/Abandonada/Plasma y Errática mantienen s
   assert.equal(make('erratic').observed.deck.status,'unknown');
 });
 test('RUN01b iniciar exige perfil y plantilla compatibles; no admite estado existente, hipótesis ni fecha inválida',()=>{
-  for(const extra of [{profileConfirmed:false},{deckId:'magic'},{deckId:'inventada'},{updatedAt:'ayer'},{runId:''},{projection:{money:100}}])assert.equal(createNewRun({...input,...extra}).ok,false);
+  for(const extra of [{profileConfirmed:false},{stakeId:'inventada'},{deckId:'inventada'},{updatedAt:'ayer'},{runId:''},{projection:{money:100}}])assert.equal(createNewRun({...input,...extra}).ok,false);
   const snapshot=structuredClone(input);assert.deepEqual(success(createNewRun(input)),success(createNewRun(input)));assert.deepEqual(input,snapshot);
 });

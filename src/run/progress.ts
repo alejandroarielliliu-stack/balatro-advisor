@@ -12,6 +12,7 @@ import type {Trace} from '../rules/core.js';
 import {grantBossDefeatTag,PRICE_TAGS,pricingTagsForShop,tagsAfterObservedSkip} from '../rules/price-tags.js';
 import {D6_TAG,initializeShopRerolls,observedRerollQuote,rerollContextAfterObservation} from '../rules/reroll-quote.js';
 import {creditLimit} from '../rules/economic-jokers.js';
+import {stakeDefinition} from '../catalog/stakes.js';
 
 const refSchema=object({ante:integer(1,8),kind:enumeration('small','big','boss')});
 export const progressBlindSchema=object({ante:integer(1,8),kind:enumeration('small','big','boss'),bossId:fact(text()),target:fact(integer(1)),reward:fact(integer(0))});
@@ -99,7 +100,14 @@ function invalidateDynamic(state:GameStateV02,scope:'gap'|'selection'|'round'|'s
     const gift=inventory.value.some(j=>j.catalogId==='gift');
     for(const j of inventory.value){
       const keys=new Set([...Object.keys(j.counters),...Object.keys(counterSpecs(j.catalogId)),...(j.catalogId==='green_joker'?['greenMult']:[])]);
+      if(j.stickers.status==='known'&&j.stickers.value.includes('perishable'))keys.add('perishTally');
       for(const key of keys){
+        if(key==='perishTally'){
+          const tally=j.counters[key];
+          if(scope==='gap')j.counters[key]=unknown(reason);
+          if(scope==='round')j.counters[key]=tally?.status==='known'?known(Math.max(0,tally.value-1)):unknown('Registra cuántas rondas le quedan a este Perecedero.');
+          continue;
+        }
         const target=HISTORY_TARGET_KEYS[j.catalogId]?.includes(key)||j.catalogId==='todo_list'&&key==='handIndex';
         const selection=['madness','ceremonial'].includes(j.catalogId)||target;
         const boss=state.observed.nextBlind.status==='known'&&state.observed.nextBlind.value.kind==='boss';
@@ -330,8 +338,13 @@ export function applyRunProgress(input:unknown,commandInput:unknown,options:Prog
 function recordObservedCashout(state:GameStateV02,command:RecordCashoutCommand,options:ProgressOptions):Result<ProgressResult>{
   if(state.phase!=='in_round'&&state.phase!=='cashout')return issue('wrong_phase','Registra el cobro desde una ciega en curso o su pantalla de cobro.');
   const previousMoney=state.observed.money;
+  const stake=state.observed.stakeId.status==='known'?stakeDefinition(state.observed.stakeId.value):undefined;
+  const inventory=state.observed.jokers;
+  const rentMayAffectBalance=stake?.rental===true&&(inventory.status==='unknown'||
+    inventory.value.some(j=>j.stickers.status==='unknown'||j.stickers.value.includes('rental')));
   let finalMoney:Fact<number>;
   if(command.money!==undefined)finalMoney=known(command.money);
+  else if(rentMayAffectBalance)finalMoney=unknown('Registra el saldo final tras alquiler y cobro.');
   else if(previousMoney.status==='known'){
     const total=previousMoney.value+command.amount;
     if(!Number.isSafeInteger(total))return issue('numeric_range','El saldo registrado más el cobro supera el rango de enteros seguros.','$command.amount');

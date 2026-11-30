@@ -4,11 +4,12 @@ import {generationRoundIncome} from './generation-jokers.js';
 import {effectiveJokers} from './joker-context.js';
 import {interestCap} from '../catalog/economy-vouchers.js';
 import {deckDefinition} from '../catalog/decks.js';
+import {RENTAL_ROUND_COST} from '../catalog/stakes.js';
 import type { GameState } from '../state/model.js';
-import { blindInfo, deckCards, fail, guardPendingTags, inventory, need, nextRoundCashoutBlind, resources, run, safe, stateInput } from './core.js';
+import { blindInfo, deckCards, fail, guardPendingTags, inventory, knownStake, need, nextRoundCashoutBlind, perishableRoundsLeft, resources, run, safe, stateInput } from './core.js';
 import type { EngineOptions, Trace } from './core.js';
 
-export interface Cashout { balanceBefore: number; blindReward: number; unusedHands: number; unusedDiscards?: number; goldenIncome: number; tagIncome?:number; otherJokerIncome?:number; interest: number; earned: number; balanceAfter: number }
+export interface Cashout { balanceBefore: number; blindReward: number; unusedHands: number; unusedDiscards?: number; goldenIncome: number; tagIncome?:number; otherJokerIncome?:number; rentalCost?:number; interest: number; earned: number; balanceAfter: number }
 export const GOLDEN_ROUND_INCOME=4;
 export function interestInternal(balance: number, trace: Trace[], cap=5): number {
   bankBalance(balance);
@@ -26,12 +27,25 @@ export function interestOnBalance(input: unknown, options: EngineOptions = {}) {
     use('interest.formula');const vouchers=need(state.observed.outOfScope,'$.observed.outOfScope').vouchers;if(vouchers.some(id=>['v_seed_money','v_money_tree'].includes(id)))use('vouchers.interest');const moons=inventory(state).filter(j=>j.catalogId==='to_the_moon').length;return interestInternal(balance,trace,interestCap(vouchers))*(1+moons);
   });
 }
-export function cashoutInternal(state: GameState, handsRemaining: number, won: boolean, trace: Trace[], use: (id: string) => void, discardsRemaining?: number,settings:{saved?:boolean;initialHands?:number;initialDiscards?:number;additionalJokerIncome?:number;nextRound?:{preserveDiscards:boolean}}={}): Cashout {
+export function roundRentalCost(state:GameState,trace:Trace[],use:(id:string)=>void){
+ if(!knownStake(state).rental)return 0;
+ const rented=inventory(state).filter(joker=>need(joker.stickers,'$.jokers.stickers').includes('rental'));
+ const cost=RENTAL_ROUND_COST*rented.length;
+ if(cost){
+  use('stake.stickers');
+  trace.push({ruleId:'stake.stickers',label:'Alquiler al cierre, aplicado antes de intereses',values:{jokers:rented.length,cost}});
+ }
+ return cost;
+}
+export function cashoutInternal(state: GameState, handsRemaining: number, won: boolean, trace: Trace[], use: (id: string) => void, discardsRemaining?: number,settings:{saved?:boolean;initialHands?:number;initialDiscards?:number;additionalJokerIncome?:number;rentalsPaid?:number;nextRound?:{preserveDiscards:boolean}}={}): Cashout {
   if(won)guardPendingTags(state,'cashout');
-  const before = bankBalance(need(state.observed.money, '$.observed.money'));
+  const rentalCost=settings.rentalsPaid??roundRentalCost(state,trace,use);
+  const opening=bankBalance(need(state.observed.money, '$.observed.money'));
+  const before=bankBalance(opening-(settings.rentalsPaid===undefined?rentalCost:0));
+  const rentalLine=rentalCost?{rentalCost}:{};
   const bases=resources(state),r={...bases,hands:settings.initialHands??bases.hands,discards:settings.initialDiscards??bases.discards};
   if (!Number.isSafeInteger(handsRemaining) || handsRemaining < 0 || handsRemaining >= r.hands) fail('$round.handsRemaining', 'invalid_hands', `El cobro requiere entre 0 y ${r.hands-1} manos sobrantes tras jugar al menos una.`);
-  if (!won) return { balanceBefore: before, blindReward: 0, unusedHands: 0, goldenIncome: 0, interest: 0, earned: 0, balanceAfter: before };
+  if (!won) return { balanceBefore: before, blindReward: 0, unusedHands: 0, goldenIncome: 0, interest: 0, earned: 0, balanceAfter: before,...rentalLine };
   use('blind.effects'); use('base.configuration');
   const blind = settings.nextRound?nextRoundCashoutBlind(state):blindInfo(state);
   if (blind.kind === 'boss' && blind.ante === 8) fail('$round', 'outside_goal', 'No se proyectan ingresos posteriores a ganar el ante 8.');
@@ -40,8 +54,9 @@ export function cashoutInternal(state: GameState, handsRemaining: number, won: b
   const recordedReward=need(blind.reward,'$.observed.nextBlind.reward');const reward=settings.saved?0:recordedReward;
   if (recordedReward !== blind.expectedReward) fail('$.observed.nextBlind.reward', 'reward_mismatch', 'Recompensa distinta del catálogo base.');
   const income=deckDefinition(need(state.observed.deckId,'$.observed.deckId'))!.income;
-  const jokers=inventory(state);
-  const startsWithoutDiscards=blind.boss==='the_water'||settings.nextRound&&effectiveJokers(jokers).some(joker=>joker.catalogId==='burglar');
+  const beforeClosing=inventory(state);
+  const jokers=beforeClosing.filter(joker=>perishableRoundsLeft(joker)!==1);
+  const startsWithoutDiscards=blind.boss==='the_water'||settings.nextRound&&effectiveJokers(beforeClosing).some(joker=>joker.catalogId==='burglar');
   const maxDiscards=startsWithoutDiscards?0:r.discards;
   const remainingDiscards=settings.nextRound?.preserveDiscards?maxDiscards:discardsRemaining;
   let unusedDiscards=0;
@@ -57,7 +72,7 @@ export function cashoutInternal(state: GameState, handsRemaining: number, won: b
     trace.push({ ruleId: 'golden_joker.effect', label: 'Golden al cobro', values: { instanceId: joker.instanceId, dollars: GOLDEN_ROUND_INCOME } });
   }
   const vouchers=need(state.observed.outOfScope,'$.observed.outOfScope').vouchers;if(income.interest&&vouchers.some(id=>['v_seed_money','v_money_tree'].includes(id)))use('vouchers.interest');
-  let otherJokerIncome=generationRoundIncome(state)+(settings.additionalJokerIncome??0);
+  let otherJokerIncome=generationRoundIncome(state,jokers)+(settings.additionalJokerIncome??0);
   for(const j of jokers){
     let dollars=0;
     if(j.catalogId==='cloud_9')dollars=deckCards(state).filter(c=>c.rank==='9').length;
@@ -76,7 +91,7 @@ export function cashoutInternal(state: GameState, handsRemaining: number, won: b
   const earned = safe(reward + unusedHands + unusedDiscards + goldenIncome + otherJokerIncome + tagIncome + interest), balanceAfter = bankBalance(before + earned);
   trace.push({ ruleId: 'round.cashout', label: 'Cobro condicionado a victoria, sin dinero durante la ronda',
     values: { before, reward, handsRemaining, perHand:income.perHand, unusedHands, unusedDiscards, goldenIncome, ...(tagIncome?{tagIncome}:{}), ...(otherJokerIncome?{otherJokerIncome}:{}), interest, earned, balanceAfter } });
-  return { balanceBefore: before, blindReward: reward, unusedHands, ...(income.perDiscard?{unusedDiscards}:{}), goldenIncome, ...(tagIncome?{tagIncome}:{}), ...(otherJokerIncome?{otherJokerIncome}:{}), interest, earned, balanceAfter };
+  return { balanceBefore: before, blindReward: reward, unusedHands, ...(income.perDiscard?{unusedDiscards}:{}), goldenIncome, ...(tagIncome?{tagIncome}:{}), ...(otherJokerIncome?{otherJokerIncome}:{}), interest, earned, balanceAfter,...rentalLine };
 }
 /** Explicit conditional projection; this function does not assert that the round was actually won. */
 export function projectCashout(input: unknown, assumptions: { discardsRemaining?: number; handsRemaining: number; won: boolean; noMoneyChangesDuringRound: boolean }, options: EngineOptions = {}) {

@@ -44,7 +44,7 @@ export function projectUpcomingRound(state:GameStateV02):GameStateV02|string {
  const sameBoss=blind.kind==='boss'&&visible?.kind==='boss'&&visible.ante===blind.ante?visible:undefined;
  const boss=value(blind.bossId)??(blind.kind==='boss'?value(sameBoss?.bossId):'none');
  if(!boss)return 'Registra el próximo jefe para estimar la ciega.';
- const requirement=blindRequirement(blind.ante,blind.kind,boss,deck);
+ const requirement=blindRequirement(blind.ante,blind.kind,boss,deck,value(state.observed.stakeId)??'');
  if(!requirement.ok)return requirement.error.message;
  const target=value(blind.target)??value(sameBoss?.target)??requirement.target;
  const reward=value(blind.reward)??value(sameBoss?.reward)??requirement.reward;

@@ -4,16 +4,15 @@ import {counterValue,updateCounter,decayJokers} from './joker-counters.js';
 import {SCORING_EFFECTS as FX} from '../catalog/initial.js';
 import {handCapacityForBoss} from '../catalog/blinds.js';
 import {jokerResourceDelta} from '../catalog/joker-resources.js';
-import {voucherResources} from '../catalog/vouchers.js';
-import {deckDefinition} from '../catalog/decks.js';
+import {voucherConsumableSlots} from '../catalog/vouchers.js';
 import {CONSUMABLE_KINDS} from '../catalog/generation-jokers.js';
 import type {Card,HandId} from '../catalog/initial.js';
 import type {GameState} from '../state/model.js';
 import type {EngineOptions,Trace} from './core.js';
-import {blindInfo,deckCards,fail,greenValue,inventory,need,resources,run,safe,stateInput,valueFact} from './core.js';
+import {blindInfo,deckCards,fail,greenValue,inventory,need,perishableRoundsLeft,profileResources,resources,run,safe,stateInput,valueFact} from './core.js';
 import {scoreInternal,classifyHand} from './scoring.js';
 import type {HandScore} from './scoring.js';
-import {cashoutInternal} from './economy.js';
+import {cashoutInternal,roundRentalCost} from './economy.js';
 import type {Cashout} from './economy.js';
 import {applyShopAction} from './shop.js';
 import type {Mutation} from './shop.js';
@@ -62,7 +61,7 @@ function clearDestroyedLegacyReferences(game:GameState,trace:Trace[]){
 }
 function choicesInput(choices:readonly EffectChoice[]){const checked=validateEffectChoices(choices);if(!checked.ok){const e=checked.errors[0]!;fail(e.path,e.code,e.message);}return checked.value;}
 function syncResourceBases(game:GameState){
- const base=voucherResources(need(game.observed.deckId,'$.deckId'),need(game.observed.outOfScope,'$.outOfScope').vouchers),js=inventory(game),delta=jokerResourceDelta(js.map(j=>j.catalogId));delta.handSize+=historyResourceDelta(js).handSize;
+ const base=profileResources(game),js=inventory(game),delta=jokerResourceDelta(js.map(j=>j.catalogId));delta.handSize+=historyResourceDelta(js).handSize;
  game.observed.resources.handsPerRound=valueFact(base.hands+delta.hands);game.observed.resources.discardsPerRound=valueFact(base.discards+delta.discards);game.observed.resources.handSize=valueFact(base.handSize+delta.handSize);
 }
 function syncPartitions(round:RoundState,generated:Record<string,'hand'|'deck'>){
@@ -78,7 +77,7 @@ function initializeLegacyContext(game:GameState){
  const exclusions=need(game.observed.outOfScope,'$.observed.outOfScope'),existing=game.observed.jokerContext,ctx=existing?.status==='known'?existing.value:{};
  if(!ctx.consumables&&!exclusions.consumables.length)ctx.consumables=valueFact([]);
  if(!ctx.tags&&!exclusions.pendingTags.length)ctx.tags=valueFact([]);
- if(!ctx.consumableSlots)ctx.consumableSlots=valueFact(deckDefinition(need(game.observed.deckId,'$.deckId'))!.consumableSlots);
+ if(!ctx.consumableSlots)ctx.consumableSlots=valueFact(voucherConsumableSlots(need(game.observed.deckId,'$.deckId'),exclusions.vouchers));
  game.observed.jokerContext=valueFact(ctx);
 }
 function consumableInventory(game:GameState){
@@ -94,7 +93,12 @@ function purpleSeal(input:FullEventInput,card:Card){
 }
 const planets:Record<HandId,string>={high_card:'c_pluto',pair:'c_mercury',two_pair:'c_uranus',three_kind:'c_venus',straight:'c_saturn',flush:'c_jupiter',full_house:'c_earth',four_kind:'c_mars',straight_flush:'c_neptune',five_kind:'c_planet_x',flush_house:'c_ceres',flush_five:'c_eris'};
 function heldEndRound(round:RoundState,trace:Trace[],use:(id:string)=>void){
- const copies=effectiveJokers(inventory(round.game)).filter(j=>j.catalogId==='mime').length;
+ const physical=inventory(round.game),closing=new Set(physical.filter(j=>perishableRoundsLeft(j)===1).map(j=>j.instanceId));
+ if(closing.size&&physical.some(j=>['blueprint','brainstorm'].includes(j.catalogId))&&round.hand.some(id=>{
+  const card=deckCards(round.game).find(c=>c.instanceId===id);
+  return card?.enhancement==='gold'||card?.seal==='blue';
+ }))fail('$.round','unsupported_modifier','La resolución de copias al caducar un Perecedero requiere contraste.');
+ const copies=effectiveJokers(physical).filter(j=>j.catalogId==='mime'&&!closing.has(j.instanceId)).length;
  for(const id of round.hand){const card=deckCards(round.game).find(c=>c.instanceId===id)!;if(card.debuff)continue;
   const repeats=1+copies+(card.seal==='red'?1:0);
   for(let n=0;n<repeats;n++){
@@ -257,14 +261,23 @@ export function finishRound(input:RoundState,mutation:Mutation,options:EngineOpt
   const round=checkRound(input,use);if(round.status!=='won'&&round.status!=='lost'&&round.status!=='rescued')fail('$round.status','round_not_settleable','Solo se finaliza una ronda ganada, rescatada o perdida.');
   const blind=blindInfo(round.game),won=round.status!=='lost',goalReached=won&&blind.kind==='boss'&&blind.ante===8;
   const hook:FullEventInput={state:round.game,stage:'end_round',cards:round.hand.map(id=>deckCards(round.game).find(c=>c.instanceId===id)!),won,choices:choicesInput(choices),trace,use};
-  const history=historyEvent(hook);economicEvent(hook);generationEvent(hook,effectiveJokers(inventory(round.game)));randomEvent(hook);decayJokers(round.game,'round',trace);syncResourceBases(round.game);if(won)heldEndRound(round,trace,use);
-  const cashout=goalReached?null:cashoutInternal(round.game,round.handsLeft,won,trace,use,round.discardsLeft,{saved:round.status==='rescued',initialHands:round.initialHands,initialDiscards:round.initialDiscards,additionalJokerIncome:history.cashoutBonus});
+  const history=historyEvent(hook);economicEvent(hook);generationEvent(hook,effectiveJokers(inventory(round.game)));randomEvent(hook);decayJokers(round.game,'round',trace);syncResourceBases(round.game);
+  const rentalCost=roundRentalCost(round.game,trace,use);pay(round.game,-rentalCost);
+  if(won)heldEndRound(round,trace,use);
+  const cashout=goalReached?null:cashoutInternal(round.game,round.handsLeft,won,trace,use,round.discardsLeft,{saved:round.status==='rescued',initialHands:round.initialHands,initialDiscards:round.initialDiscards,additionalJokerIncome:history.cashoutBonus,rentalsPaid:rentalCost});
   if(cashout){round.game.observed.money=valueFact(cashout.balanceAfter);consumeInvestments(round.game,won,blind.kind==='boss');}
   if(won&&blind.kind==='boss'){
    const gained=grantBossDefeatTag(round.game);
    if(gained){use('deck.anaglyph');trace.push({ruleId:'deck.anaglyph',label:'Anaglifo · Double Tag al vencer al jefe',values:{count:gained}});}
   }
   if(won)round.game.observed.lastCleared=valueFact({ante:blind.ante,kind:blind.kind});
+  for(const joker of inventory(round.game)){
+   const before=perishableRoundsLeft(joker);
+   if(before===undefined)continue;
+   use('stake.stickers');
+   joker.counters.perishTally=valueFact(before-1);
+   trace.push({ruleId:'stake.stickers',label:'Ronda consumida de un comodín Perecedero',values:{instanceId:joker.instanceId,before,after:before-1}});
+  }
   round.game.observed.nextBlind={status:'unknown',reason:'Registrar la siguiente ciega; no se genera un jefe.'};round.game.observed.shop={status:'unknown',reason:'Registrar ofertas nuevas; la tienda anterior ya no es válida.'};
   if(round.game.schemaVersion==='0.2')round.game={...round.game,phase:'unknown',phaseData:{reason:'La ronda calculada terminó; la siguiente fase real no se registra mediante esta proyección.'}};
   else round.game.phase='draft';

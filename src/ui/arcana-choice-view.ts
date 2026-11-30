@@ -14,25 +14,34 @@ let cached:ArcanaChoiceReport|null=null;
 
 /** Read-only next-choice projections. Applying targets selects a preview, never
  * confirms an action. The existing T09b button remains the only write path. */
-export function mountArcanaComparison(host:HTMLElement,state:GameState){
+export function mountArcanaComparison(host:HTMLElement,state:GameState,guide:HTMLElement){
  const panel=el('section','','pack-comparison arcana-comparison');panel.id='arcana-comparison';panel.dataset.inputRevision=String(state.revision);panel.setAttribute('aria-label','Comparación de objetivos de Arcana');
  const header=el('div','','pack-comparison-heading');header.append(el('h3','Objetivos para tu composición'));panel.append(header);
  const status=el('p','','pack-choice-status');status.id='arcana-choice-status';status.setAttribute('aria-live','polite');
- const coverage=el('small','','muted');coverage.id='arcana-choice-coverage';panel.append(status,coverage);
+ const coverage=el('small','','muted');coverage.id='arcana-choice-coverage';guide.append(status);panel.append(coverage);
  const explanation=el('details','','pack-comparison-details'),body=el('div');explanation.append(el('summary','Criterios y límites'),body);panel.append(explanation);host.append(panel);
  const result=cached&&arcanaChoicesAreCurrent(cached,state)?{ok:true as const,value:cached}:compareArcanaChoices(state),report:ArcanaChoiceReport|null=result.ok?result.value:null;
  if(report)cached=report;
  const byOptionId=new Map(report?.options.map(o=>[o.id,o])??[]);
+ let preferredEntryId:string|null=null;
  const cards=inventoryCards(state)??[],byId=new Map(cards.map(c=>[c.instanceId,c]));
  const targetLabel=(id:string)=>{const card=byId.get(id);return card?tarotCardLabel(card):id;};
  if(!report){status.dataset.kind='abstain';status.textContent='Sin comparación disponible.';for(const error of result.ok?[]:result.errors)body.append(el('small',error.message));coverage.textContent='No se han evaluado objetivos.';}
  else{
   const recommendation=report.recommendation;status.dataset.kind=recommendation.kind;
-  status.textContent=recommendation.kind==='conditional'?'Preferencia condicional según tu composición':recommendation.kind==='tie'?'Sin distinción en los apartados actuales':recommendation.kind==='tradeoff'?'Hay efectos distintos; revisa sus ventajas':'Sin recomendación concluyente';
+  status.textContent=recommendation.kind==='conditional'?'Varias opciones encajan con tu composición. Revisa sus objetivos.'
+   :recommendation.kind==='tie'?'Las opciones quedan parejas. Compara sus efectos y objetivos.'
+   :recommendation.kind==='tradeoff'?'Hay efectos distintos; revisa sus ventajas.'
+   :recommendation.reasons[0]??'Sin recomendación concluyente.';
   const c=report.coverage;coverage.textContent=`${c.enumerated}${c.theoreticalCount===null?'':` de ${c.theoreticalCount}`} alternativas de uso · próxima elección${c.truncated?' · búsqueda limitada':''}`;
   if(recommendation.kind==='abstain'&&recommendation.reasons[0])panel.append(el('small',recommendation.reasons[0],'pack-choice-warning'));
   if(recommendation.kind==='conditional'){
    const preferred=report.options.filter(o=>recommendation.optionIds.includes(o.id));
+   const first=preferred[0];
+   if(first?.entryId&&preferred.every(option=>option.entryId===first.entryId&&option.projection.ok)){
+    preferredEntryId=first.entryId;
+    status.textContent=consumableLabel(first.label)+' es la sugerencia para tu composición. Revisa sus objetivos.';
+   }
    const names=preferred.slice(0,2).map(o=>o.entryId===null?'Omitir lo restante':consumableLabel(o.label)+(o.targetCardIds.length?` → ${o.targetCardIds.map(targetLabel).join(', ')}`:' · sin cartas objetivo'));
    panel.append(el('small',names.join(' / ')+(preferred.length>2?` y ${preferred.length-2} opciones más`:''),'arcana-preferred'));
   }
@@ -41,7 +50,7 @@ export function mountArcanaComparison(host:HTMLElement,state:GameState){
   const skip=report.options.find(o=>o.entryId===null);
   if(skip){body.append(el('b','Omitir lo restante'));if(skip.composition?.globalDelta!==null&&skip.composition?.globalDelta!==undefined)body.append(el('small',`Cambio del índice: ${signed(skip.composition.globalDelta)}. El precio pagado no se recupera.`));for(const error of skip.errors)body.append(el('small',error.message));for(const change of skip.consequences?.counters??[]){if(change.before?.status==='known'&&change.after?.status==='known')body.append(el('small',`${change.catalogId} · ${change.key}: ${change.before.value} → ${change.after.value}`));}}
  }
- return {addEntry(entryId:string,target:HTMLElement,selectTargets:(ids:string[])=>void){
+ return {preferredEntryId,addEntry(entryId:string,target:HTMLElement,selectTargets:(ids:string[])=>void){
   if(!report)return;
   const options=report.options.filter(o=>o.entryId===entryId),ordered=report.order.flatMap(id=>{const option=byOptionId.get(id);return option?.entryId===entryId?[option]:[];});
   if(!ordered.length){target.append(el('small','No hay objetivos calculados para esta carta. Registra la mano real completa.','muted'));return;}

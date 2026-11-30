@@ -16,8 +16,7 @@ import {BOOSTER_CATALOG} from '../catalog/booster-catalog.js';
 import {mountRoundCashout} from './round-cashout-view.js';
 import type {RoundCashoutSubmission} from './round-cashout-view.js';
 import {mountGameShop} from './game-shop-view.js';
-import {currentShopPlan,openShopPlan} from './shop-plan-view.js';
-import {observedRerollQuote} from '../rules/reroll-quote.js';
+import {currentShopPlan} from './shop-plan-view.js';
 import {observedOrbitalHand} from '../run/progress.js';
 import {handNames} from './full-joker-data.js';
 import type {RunDiagnosisView} from './run-diagnosis-client.js';
@@ -25,7 +24,6 @@ import type {RunDiagnosisView} from './run-diagnosis-client.js';
 const el=<K extends keyof HTMLElementTagNameMap>(tag:K,text='',className='')=>{const e=document.createElement(tag);e.textContent=text;e.className=className;return e;};
 const value=<T>(f:Fact<T>|undefined)=>f?.status==='known'?f.value:undefined;
 const labels={small:'Ciega pequeña',big:'Ciega grande',boss:'Ciega jefe'};
-const priorities={survival:'Supervivencia',consistency:'Consistencia',economy:'Economía',scaling:'Escalabilidad',optimization:'Optimización'};
 type Kind=keyof typeof labels;
 type ObservationBinding=Pick<GameState,'runId'|'revision'>;
 export interface BlindScreenOptions {
@@ -48,10 +46,8 @@ export function mountBlindScreen(options:BlindScreenOptions){
  const applyMotion=()=>{let preference='system';try{preference=localStorage.getItem('balatro-advisor.menu-motion.v1')??'system';}catch{/* A visual preference does not block the table. */}background.setMotion(preference==='on'||preference==='system'&&!motion.matches);};
  motion.addEventListener('change',applyMotion);document.querySelector('#menu-settings')?.addEventListener('close',applyMotion);applyMotion();
  const side=el('aside','','blind-sidebar'),advisor=el('section','','blind-advisor'),avatar=el('div','','blind-advisor-avatar'),bubble=el('div','','blind-speech');
- avatar.append(jokerArt('j_joker','Comodín asesor'));const title=el('strong'),reason=el('p'),need=el('small');need.id='run-diagnosis-priority';title.setAttribute('aria-live','polite');bubble.append(title,reason);advisor.append(avatar,bubble);
+ avatar.append(jokerArt('j_joker','Comodín asesor'));const title=el('strong'),reason=el('p');title.setAttribute('aria-live','polite');bubble.append(title,reason);advisor.append(avatar,bubble);
  const compare=el('button','Ver motivos','blind-compare');compare.type='button';compare.id='blind-compare';compare.hidden=true;compare.onclick=options.compareBlind;bubble.append(compare);
- const plan=el('button','Orientar mi compra','blind-compare');plan.type='button';plan.id='game-shop-plan';plan.hidden=true;plan.setAttribute('aria-haspopup','dialog');bubble.append(plan);
- plan.onclick=()=>openShopPlan({state:()=>options.snapshot().state!,quote:()=>{const state=options.snapshot().state;return state?observedRerollQuote(state):null;},observeQuote:options.shop.observeQuote,changed:refresh},plan);
  document.addEventListener('shop-plan-change',refresh);
  const info=el('a','Info\npartida','blind-hud-button blind-info');info.href='#table';info.id='blind-run-info';
  const settings=el('button','Opciones','blind-hud-button blind-options');settings.type='button';settings.onclick=options.options;
@@ -72,8 +68,8 @@ export function mountBlindScreen(options:BlindScreenOptions){
   returnFocus=button;returnSelector=kind==='boss'?'#blind-boss-picker':`[data-tag-slot=${kind}]`;grid.replaceChildren();pickerError.textContent='';heading.textContent=pickerTitle;close.onclick=()=>picker.close();
   const binding={runId:state.runId,revision:state.revision};
   const choose=(id:string|null,orbitalHand?:HandId)=>{const problem=kind==='boss'?options.observeBoss(id??'',binding):options.observeTag(kind,id,binding,orbitalHand);if(problem){pickerError.textContent=problem;return;}picker.close();refresh();};
-  const reference=value(state.observed.nextBlind),eligible=(id:string)=>!!reference&&blindRequirement(reference.ante,'boss',id,value(state.observed.deckId)??'').ok;
-  if(kind==='boss')for(const boss of [...BOSS_CATALOG].sort((a,b)=>Number(eligible(b.id))-Number(eligible(a.id)))){const b=el('button','','blind-picker-item boss-picker-item');b.type='button';b.dataset.bossChoice=boss.id;const text=el('span','','boss-picker-copy'),current=value(state.observed.nextBlind),required=current?blindRequirement(current.ante,'boss',boss.id,value(state.observed.deckId)??''):null;
+  const reference=value(state.observed.nextBlind),stakeId=value(state.observed.stakeId)??'',eligible=(id:string)=>!!reference&&blindRequirement(reference.ante,'boss',id,value(state.observed.deckId)??'',stakeId).ok;
+  if(kind==='boss')for(const boss of [...BOSS_CATALOG].sort((a,b)=>Number(eligible(b.id))-Number(eligible(a.id)))){const b=el('button','','blind-picker-item boss-picker-item');b.type='button';b.dataset.bossChoice=boss.id;const text=el('span','','boss-picker-copy'),current=value(state.observed.nextBlind),required=current?blindRequirement(current.ante,'boss',boss.id,value(state.observed.deckId)??'',stakeId):null;
    text.append(el('strong',boss.name),el('span',boss.description),el('small',`Objetivo ×${boss.multiplier} · premio $${boss.reward} · ${boss.showdown?'jefe final':`ante ${boss.minAnte}+`}`));if(required?.ok)text.append(el('small',`${required.target.toLocaleString('es')} fichas en este ante`));else if(required&&!required.ok){b.disabled=true;b.title=required.error.message;}
    b.append(blindArt(boss.artId,boss.name),text);b.onclick=()=>choose(boss.id);grid.append(b);}
   else {
@@ -119,11 +115,6 @@ export function mountBlindScreen(options:BlindScreenOptions){
   const view=options.diagnosis(),result=view.status==='ready'?view.result:null;
   const priority=result?.diagnosis.priority;
   const visible=!snapshot.dirty&&(state?.phase==='shop'||state?.phase==='blind_select');
-  if(visible&&priority&&state?.phase==='shop'){
-   need.textContent='Prioridad · '+priorities[priority];
-   need.title=result?.diagnosis.reason??'';
-   if(!need.isConnected)bubble.insertBefore(need,compare);
-  }else need.remove();
   bubble.dataset.diagnosisState=visible?view.status:'idle';
   if(!visible||!priority)delete bubble.dataset.runPriority;
   else bubble.dataset.runPriority=priority;
@@ -133,9 +124,12 @@ export function mountBlindScreen(options:BlindScreenOptions){
   const shelf=state.schemaVersion==='0.2'?value(state.observed.shop):undefined;
   const hasOffers=Boolean(shelf?.cardOffers.length||shelf?.voucherOffers?.length||shelf?.packOffers?.length);
   const pending=view.status==='pending'&&!snapshot.dirty&&plan?.need!=='save';
-  const manual=!snapshot.dirty&&!pending&&!!plan&&(plan.need==='save'||!result?.shop);
-  const recommendation=!snapshot.dirty&&!pending&&!manual&&hasOffers?result?.shop??null:null;
+  const proposed=result?.shop;
+  const manual=!snapshot.dirty&&!pending&&!!plan&&(plan.need==='save'||!proposed||!result?.diagnosis.next&&(!!choice||proposed.kind!=='compare'));
+  const recommendation=!snapshot.dirty&&!pending&&!manual&&(hasOffers||proposed?.kind==='plan'||proposed?.kind==='reroll'||proposed?.kind==='compare'||shelf?.ignoredOtherOffers.length===0)
+   ?proposed??null:null;
   shop.paintAdvice(recommendation,pending,manual);
+  shop.paintComparison(!snapshot.dirty&&!pending?result?.shopComparison??null:null);
   bubble.setAttribute('aria-busy',String(pending));
   if(snapshot.dirty){title.textContent='Guarda los cambios';reason.textContent='Actualiza los datos para ver el consejo.';}
   else if(pending){title.textContent=pendingBlindAdvice;reason.textContent='';}
@@ -147,7 +141,13 @@ export function mountBlindScreen(options:BlindScreenOptions){
    reason.textContent=recommendation.reason+` Te quedan $${recommendation.moneyAfter}.`;
   }
   else if(recommendation?.kind==='hold'){title.textContent='Ahorra';reason.textContent=recommendation.reason;}
-  else if(recommendation?.kind==='compare'){title.textContent='Compara las ofertas';reason.textContent=recommendation.reason;}
+  else if(recommendation?.kind==='reroll'){title.textContent='Considera renovar';reason.textContent=recommendation.reason;}
+  else if(recommendation?.kind==='compare'){title.textContent=recommendation.title??'Espera antes de gastar';reason.textContent=recommendation.reason;}
+  else if(recommendation?.kind==='plan'){
+   title.textContent=recommendation.title;
+   reason.textContent=recommendation.reason
+    +(recommendation.moneyAfter===null?'':' Al salir te quedan $'+recommendation.moneyAfter+'.');
+  }
   else if(recommendation?.kind==='pack'){
    const offer=shelf?.packOffers?.find(item=>item.offerId===recommendation.offerId);
    title.textContent='Considera '+(BOOSTER_CATALOG.find(pack=>pack.id===offer?.catalogId)?.name??'el sobre');
@@ -159,7 +159,9 @@ export function mountBlindScreen(options:BlindScreenOptions){
    title.textContent='Compra '+choice.title;reason.textContent=choice.moneyAfter===null?'Encaja con tu equipo.':`Encaja con tu equipo. Te quedan $${choice.moneyAfter}.`;
   }
   else if(!hasOffers){title.textContent='Registra las ofertas';reason.textContent=result?.diagnosis.reason??'Añade las cartas que ves en la tienda.';}
-  else {title.textContent='Compara las ofertas';reason.textContent=view.status==='unavailable'?view.reason:result?.diagnosis.reason??'Faltan datos para comparar la próxima ciega.';}
+  else {title.textContent='Espera antes de gastar';reason.textContent=view.status==='unavailable'
+   ?view.reason+' Abre «Ver análisis de tienda» para revisar lo registrado.'
+   :result?.diagnosis.reason??'Abre «Ver análisis de tienda» para revisar las opciones registradas.';}
   bubble.scrollTop=0;
  }
  function refresh(){
@@ -170,7 +172,6 @@ export function mountBlindScreen(options:BlindScreenOptions){
   const answers=state?currentBlindAnswers(state):undefined;
   const token=JSON.stringify([snapshot,answers,state?currentShopPlan(state):null]);if(token===rendered)return;rendered=token;
   compare.hidden=true;
-  plan.hidden=state?.phase!=='shop';
   error.textContent='';if(!state){refreshAdvice();title.textContent='Elige una baraja';reason.textContent='Inicia la partida desde el menú.';cards.replaceChildren();return;}
   const settling=state.phase==='in_round'||state.phase==='cashout',shopping=state.phase==='shop',selecting=state.phase==='blind_select',previousMode=host.dataset.mode,animate=settling&&previousMode==='select',enteringShop=shopping&&previousMode==='cashout'&&!motion.matches,enteringBlinds=selecting&&previousMode==='shop'&&!motion.matches;
   host.dataset.mode=shopping?'shop':settling?'cashout':'select';host.setAttribute('aria-label',shopping?'Tienda':settling?'Cobro de la ronda':'Selección de ciega');
@@ -180,7 +181,7 @@ export function mountBlindScreen(options:BlindScreenOptions){
   else if(!shopping||!host.classList.contains('cashout-to-shop')){clearTimeout(transitionTimer);host.classList.remove('cashout-to-shop');cashoutPanel.hidden=!settling;cashoutPanel.inert=!settling;}
   if(enteringBlinds){clearTimeout(blindTransitionTimer);host.classList.add('shop-to-blind');shopPanel.hidden=false;cards.inert=true;blindTransitionTimer=setTimeout(()=>{if(!cards.getAnimations().some(animation=>animation.playState==='paused'))finishBlindTransition();},1500);}
   if(animate)host.classList.add('blind-to-cashout');else if(!settling)host.classList.remove('blind-to-cashout');
-  const current=value(state.observed.nextBlind),origin=state.schemaVersion==='0.2'&&state.phase==='shop'?value(state.phaseData.origin):undefined,anteValue=origin?.ante??current?.ante,deckId=value(state.observed.deckId)??'',writable=snapshot.writable&&!snapshot.dirty;
+  const current=value(state.observed.nextBlind),origin=state.schemaVersion==='0.2'&&state.phase==='shop'?value(state.phaseData.origin):undefined,anteValue=origin?.ante??current?.ante,deckId=value(state.observed.deckId)??'',stakeId=value(state.observed.stakeId)??'',writable=snapshot.writable&&!snapshot.dirty;
   compare.hidden=!selecting||!current||current.kind==='boss';
   refreshAdvice();
   if(settling){title.textContent='Cobro';reason.textContent='Introduce cuánto ganaste.';}
@@ -207,8 +208,8 @@ export function mountBlindScreen(options:BlindScreenOptions){
    if(portrait instanceof HTMLButtonElement){portrait.type='button';portrait.id='blind-boss-picker';portrait.disabled=!writable||!current;portrait.setAttribute('aria-label',id?'Cambiar jefe: '+name:'Introducir jefe');portrait.onclick=()=>openPicker('boss',portrait,state);}
    if(id)portrait.append(blindArt(definition?.artId??id,name));else portrait.append(el('span','','blind-pixel-plus'));
    const amounts=el('div','','blind-amounts');let target:number|undefined,reward:number|undefined;
-   if(active){target=value(current.target);reward=value(current.reward);}else if(kind==='boss'){target=value(visibleBoss?.target);reward=value(visibleBoss?.reward);}else if(anteValue!==undefined){const requirement=blindRequirement(anteValue,kind,'none',deckId);if(requirement.ok){target=requirement.target;reward=requirement.reward;}}
-   if(kind==='boss'&&id){const calculated=anteValue===undefined?null:blindRequirement(anteValue,'boss',id,deckId);if(calculated?.ok){target??=calculated.target;reward??=calculated.reward;}if(definition){const effect=el('p',definition.shortDescription,'blind-boss-effect');effect.title=definition.description;amounts.append(effect);}else amounts.append(el('p','Jefe fuera del catálogo.','blind-boss-effect'));}
+   if(active){target=value(current.target);reward=value(current.reward);}else if(kind==='boss'){target=value(visibleBoss?.target);reward=value(visibleBoss?.reward);}else if(anteValue!==undefined){const requirement=blindRequirement(anteValue,kind,'none',deckId,stakeId);if(requirement.ok){target=requirement.target;reward=requirement.reward;}}
+   if(kind==='boss'&&id){const calculated=anteValue===undefined?null:blindRequirement(anteValue,'boss',id,deckId,stakeId);if(calculated?.ok){target??=calculated.target;reward??=calculated.reward;}if(definition){const effect=el('p',definition.shortDescription,'blind-boss-effect');effect.title=definition.description;amounts.append(effect);}else amounts.append(el('p','Jefe fuera del catálogo.','blind-boss-effect'));}
    const amount=el('strong',target===undefined?'—':target.toLocaleString('es'),'blind-score-target');amount.dataset.target=target===undefined?'unknown':String(target);amounts.append(el('span','Puntúa al menos'),amount,el('span','Premio: '+(reward===undefined?'—':reward<=8?'$'.repeat(reward):'$'+reward.toLocaleString('es')),'blind-reward'));
    card.append(select,band,portrait,amounts);
    if(kind!=='boss'){

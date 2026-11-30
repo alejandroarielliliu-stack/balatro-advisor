@@ -55,7 +55,11 @@ const value=<T>(f:Fact<T>|undefined):T|undefined=>f?.status==='known'?f.value:un
 const token=(input:unknown)=>JSON.stringify(canonical(input));
 const invalid=(code:string,message:string,path='$packChoices'):Result<never>=>({ok:false,errors:[{path,code,message}]});
 const optionSchema=object({},{intendedHand:enumeration(...Object.keys(HAND_BASES) as [HandId,...HandId[]]),requireObserved:boolean});
-const label=(entry:PackEntry)=>entry.kind==='joker'?ALL_JOKER_FACTS[entry.joker.catalogId]?.name??entry.joker.catalogId:entry.catalogId;
+const label=(entry:PackEntry)=>{
+ if(entry.kind==='joker')return ALL_JOKER_FACTS[entry.joker.catalogId]?.name??entry.joker.catalogId;
+ if(entry.kind==='playing_card')return 'Naipe de un sobre Estándar';
+ return entry.catalogId;
+};
 
 export function compositionDelta(before:CompositionReport,after:CompositionReport):PackCompositionDelta {
  return {before:structuredClone(before),after:structuredClone(after),globalDelta:before.global.value===null||after.global.value===null?null:compositionRound(after.global.value-before.global.value),

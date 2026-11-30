@@ -119,7 +119,7 @@ export function assessBossScore(state:GameStateV02,evaluate?:EvaluateBlindSurviv
  if(!context||state.phase!=='blind_select')return {status:'unknown',reason:'Registra el jefe de este ante para calcular la puntuación.'};
  if(deckId===undefined)return {status:'unknown',reason:'Registra tu baraja para calcular la puntuación contra el jefe.'};
  const {blind,boss}=context;
- const definition=blindRequirement(blind.ante,'boss',boss.id,deckId);
+ const definition=blindRequirement(blind.ante,'boss',boss.id,deckId,value(state.observed.stakeId)??'');
  if(!definition.ok)return {status:'unknown',reason:definition.error.message};
  if(evaluate&&!implementedBossEffects(boss.id)){
   const reason=`La estimación de puntuación aún no incluye el efecto de ${boss.name}.`;

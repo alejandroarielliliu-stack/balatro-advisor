@@ -26,6 +26,7 @@ import {cataloguedVouchers,voucherResources} from '../catalog/vouchers.js';
 import {mountVouchers} from './vouchers.js';
 import {invalidateCandidates,readShopSnapshot,refreshCandidateControls} from './storefront.js';
 import {blindRequirement} from '../catalog/blinds.js';
+import {STAKE_PROFILES,stakeDefinition} from '../catalog/stakes.js';
 import {BOSS_CATALOG} from '../catalog/bosses.js';
 import {previewJoker} from '../evaluation/joker-preview.js';
 import {contextRatings} from '../advisor/ratings.js';
@@ -40,6 +41,9 @@ import type {ShopOffer} from '../storage/shop-session.js';
 import type {ShopSnapshot} from '../advisor/shop-context.js';
 import {normalizeShopSnapshot} from '../rules/shop-offer-prices.js';
 import {contextWithObservedRerollQuote,observedRerollQuote} from '../rules/reroll-quote.js';
+import {CONSUMABLE_KINDS} from '../catalog/generation-jokers.js';
+import {applyShopConsumableAction} from '../rules/shop-consumable.js';
+import type {ShopConsumableAction} from '../state/shop-consumable-contract.js';
 import {createDraft} from '../state/model.js';
 import type {GameState,Fact,Result,Issue,JokerInstance} from '../state/model.js';
 import {validateState,parseState} from '../state/validation.js';
@@ -94,6 +98,10 @@ let dialogAction:(()=>boolean)|null=null;
 let refreshBlindScreen=()=>{};
 let refreshRunDiagnosis=()=>{};
 const runDiagnosis=createRunDiagnosisController(()=>refreshRunDiagnosis());
+document.addEventListener('shop-plan-change',()=>{
+ runDiagnosis.update(dirty||loadFailed?null:record?.state??null);
+ refreshRunDiagnosis();
+});
 let observeGameShop:(snapshot:ShopSnapshot)=>string|null=()=>'La tienda se está recuperando. Inténtalo de nuevo.';
 const lock=new WriterLock(()=>updateOwnership());
 const store=createConfirmedStore(()=>({getItem:k=>localStorage.getItem(k),setItem:(k,v)=>{lock.assert();localStorage.setItem(k,v);}}));
@@ -162,12 +170,12 @@ function resetFormErrors(){document.querySelectorAll('.form-error,.error[id$="-e
 function unsupportedForEditor(s:GameState){
   const o=s.observed;
   if(s.phase!=='shop'&&(s.schemaVersion!=='0.2'||!['blind_select','in_round','cashout'].includes(s.phase)))return true;
-  if(s.rulesetId!==ENGINE_RULESET || value(o.gameVersion)!==GAME_VERSION || value(o.modsPresent)!==false || !deckDefinition(value(o.deckId)??'') || value(o.stakeId)!=='white' || value(o.gamePlatform)!=='pc-steam')return true;
+  if(s.rulesetId!==ENGINE_RULESET || value(o.gameVersion)!==GAME_VERSION || value(o.modsPresent)!==false || !deckDefinition(value(o.deckId)??'') || !stakeDefinition(value(o.stakeId)??'') || value(o.gamePlatform)!=='pc-steam')return true;
   const d=value(o.deck),extra=value(o.outOfScope);
   if(d && ('preset'in d?d.preset!=='standard52-unmodified':d.cards.some(c=>!['base','foil','holographic','polychrome'].includes(c.edition)||!['none','bonus','mult','wild','glass','steel','stone','gold','lucky'].includes(c.enhancement)||!['none','red','blue','gold','purple'].includes(c.seal)||c.extraChips<0)) || extra && (!cataloguedVouchers(extra.vouchers)||extra.consumables.length||extra.pendingTags.length||extra.otherModifiers.length))return true;
   // Shop observations are preserved even when a particular offer cannot be
   // rendered or purchased. H2 limits that operation, not the whole editor.
-  return !!value(o.jokers)?.some(j=>!names[j.catalogId]||j.edition.status==='known'&&!['base','foil','holographic','polychrome','negative'].includes(j.edition.value)||(value(j.stickers)?.some(s=>s!=='eternal')??false));
+  return !!value(o.jokers)?.some(j=>!names[j.catalogId]||j.edition.status==='known'&&!['base','foil','holographic','polychrome','negative'].includes(j.edition.value)||(value(j.stickers)?.some(s=>!['eternal','perishable','rental'].includes(s))??false));
 }
 function renderJourney(){
   refreshBlindScreen();
@@ -185,8 +193,8 @@ function renderJourney(){
     riskChanged:()=>refreshBlindScreen(),error:text=>message(text,true),export:()=>$('export').click(),
     migrate:()=>{location.hash='archive';$('run-migrate').click();},
     submit:(command,inventory)=>{if(!expected){message('Primero registra la partida.',true);return false;}return commit(()=>store.progress({confirmationId:id,confirmed:true,expected,updatedAt:now(),command,inventory}));},
-    start:(deckId,profileConfirmed)=>{
-      const created=createNewRun({runId:uuid(),updatedAt:now(),deckId,profileConfirmed});if(!created.ok){problem(created.errors);return false;}
+    start:(deckId,profileConfirmed,stakeId)=>{
+      const created=createNewRun({runId:uuid(),updatedAt:now(),deckId,profileConfirmed,...(stakeId===undefined?{}:{stakeId})});if(!created.ok){problem(created.errors);return false;}
       return commit(()=>base?store.restoreJson(JSON.stringify(created.value),{confirmed:true,expectedRaw:raw}):store.initialize(created.value));
     },
     undo:()=>{const last=base?.history.at(-1);if(!last||!expected)return;
@@ -194,6 +202,7 @@ function renderJourney(){
     }
   });
   if(base&&['blind_select','in_round','cashout','shop'].includes(base.state.phase)){const link=node('a',base.state.phase==='shop'?'Ver tienda':base.state.phase==='blind_select'?'Ver ciegas':'Ver cobro','button-link');link.href='#blind';$('run-journey').querySelector('.journey-actions')?.append(link);}
+  if(base?.state.phase==='open_pack'){const link=node('a','Volver al sobre','button-link');link.href='#pack';$('run-journey').querySelector('.journey-actions')?.append(link);}
   let packHost=document.getElementById('pack-panel');if(!packHost){packHost=node('section');packHost.id='pack-panel';$('run-journey').after(packHost);}
   renderPackView(packHost,{state:base?.state??null,writable:lock.owned&&!loadFailed,dirty,confirm:action=>base?confirmAction(action,base.state):'Primero registra una partida.',controlsChanged:updateOwnership});
   if(location.hash==='#pack'&&packHost.hidden)location.hash=base?.state.phase==='shop'?'blind':'table';
@@ -231,7 +240,7 @@ function renderRecord(){
   const markAdvanced=(resources=false)=>{advancedDirty=true;advancedResourcesDirty||=resources;dirty=true;invalidate('Cambio avanzado pendiente de guardar en Registro.');};
   const coverage=checkbox('coverage','Partida compatible · datos confirmados',!!s);
   coverage.input.setAttribute('aria-describedby','coverage-description');
-  const coverageDescription=node('p','Steam 1.0.1o-FULL sin mods, baraja seleccionada / White Stake; composición, cartas y modificadores transcritos. Vales compatibles. Los efectos aleatorios necesitan resultados explícitos de escenario. Vacío = desconocido. Transcribe los precios del juego.','muted');coverageDescription.id='coverage-description';
+  const coverageDescription=node('p','Steam 1.0.1o-FULL sin mods. Registra la baraja, la dificultad, la composición, los modificadores y los precios de tu partida. Los datos vacíos quedan desconocidos.','muted');coverageDescription.id='coverage-description';
   fieldset.append(coverage.wrap,coverageDescription);
   const grid=node('div','','grid');fieldset.append(grid);const blind=value(s?.observed.nextBlind);
   const money=field('money','Dinero ($)','number',String(value(s?.observed.money)??''));
@@ -241,13 +250,14 @@ function renderRecord(){
   const target=field('target','Objetivo (fichas)','number',String(value(blind?.target)??''));
   const reward=field('reward','Premio de ciega ($)','number',String(value(blind?.reward)??''));
   const startingDeck=select('starting-deck','Baraja inicial',Object.fromEntries(Object.entries(DECK_PROFILES).map(([id,d])=>[id,d.name+(d.engine?'':' · catálogo')])),value(s?.observed.deckId)??'blue');
-  const calculateTarget=()=>blindRequirement(Number(ante.input.value),kind.input.value,kind.input.value==='boss'?boss.input.value:'none',startingDeck.input.value);
+  const stake=select('run-stake','Dificultad',Object.fromEntries(Object.entries(STAKE_PROFILES).map(([id,profile])=>[id,profile.name])),value(s?.observed.stakeId)??'white');
+  const calculateTarget=()=>blindRequirement(Number(ante.input.value),kind.input.value,kind.input.value==='boss'?boss.input.value:'none',startingDeck.input.value,stake.input.value);
   const initialTarget=calculateTarget();
   const manualReward=checkbox('reward-manual','Corregir premio de ciega',!!s&&(!initialTarget.ok||value(blind?.reward)!==initialTarget.reward));
   const rewardBlock=node('div','','target-control');rewardBlock.append(reward.wrap,manualReward.wrap);
   let rewardCalculated=blind?.reward.status==='known'&&blind.reward.source==='confirmedPreset';
   const updateReward=(initial=false)=>{const expected=calculateTarget();reward.input.readOnly=!manualReward.input.checked;if(!manualReward.input.checked&&(!initial||!s)){reward.input.value=expected.ok?String(expected.reward):'';rewardCalculated=true;}};
-  manualReward.input.onchange=()=>updateReward();for(const control of [ante.input,kind.input,boss.input,startingDeck.input])control.addEventListener('input',()=>updateReward());updateReward(true);
+  manualReward.input.onchange=()=>updateReward();for(const control of [ante.input,kind.input,boss.input,startingDeck.input,stake.input])control.addEventListener('input',()=>updateReward());updateReward(true);
   const savedVouchers=value(s?.observed.outOfScope)?.vouchers??[];
   let priorVouchers=[...savedVouchers];
   const vouchers=mountVouchers(savedVouchers,ids=>{
@@ -262,7 +272,7 @@ function renderRecord(){
   let priorUnknownEditions:string[]=[];
   const unknownEditions=()=>Array.from(ownedHost.querySelectorAll<HTMLSelectElement>('select[id^=edition-]')).filter(control=>control.value==='unknown').map(control=>control.id).sort();
   const calculatedResources=():Record<ResourceId,number|undefined>=>{
-    const ids=vouchers.read(),r=voucherResources(startingDeck.input.value,ids),delta=jokerResourceDelta(Array.from(ownedHost.querySelectorAll<HTMLSelectElement>('select[id^=joker-]')).map(control=>control.value));
+    const ids=vouchers.read(),r=voucherResources(startingDeck.input.value,ids,stake.input.value),delta=jokerResourceDelta(Array.from(ownedHost.querySelectorAll<HTMLSelectElement>('select[id^=joker-]')).map(control=>control.value));
     let size:number|undefined=r.handSize+delta.handSize;
     try{size+=historyResourceDelta(Array.from(ownedHost.querySelectorAll<HTMLElement>(':scope > .joker-editor')).map(row=>ownedReaders.get(row)!())).handSize;}catch{size=undefined;}
     return {hands:ids.includes('v_hieroglyph')?undefined:r.hands+delta.hands,discards:ids.includes('v_petroglyph')?undefined:r.discards+delta.discards,size,slots:r.jokerSlots+Array.from(ownedHost.querySelectorAll<HTMLSelectElement>('select[id^=edition-]')).filter(control=>control.value==='negative').length};
@@ -304,10 +314,10 @@ function renderRecord(){
     const expected=calculateTarget();target.input.readOnly=!manualTarget.input.checked;
     if(manualTarget.input.checked){targetNote.textContent=expected.ok?`Modelo: ${expected.target.toLocaleString('es')} fichas. Se conserva tu valor manual.`:'Valor manual; cálculo automático no disponible.';return;}
     if(!initial||!s){target.input.value=expected.ok?String(expected.target):'';targetCalculated=true;}
-    targetNote.textContent=expected.ok?`${expected.base.toLocaleString('es')} × ${expected.multiplier}${expected.deckMultiplier!==1?' × '+expected.deckMultiplier+' (baraja)':''} = ${expected.target.toLocaleString('es')} · White · regla provisional`:expected.error.message;
+    targetNote.textContent=expected.ok?`${expected.base.toLocaleString('es')} × ${expected.multiplier}${expected.deckMultiplier!==1?' × '+expected.deckMultiplier+' (baraja)':''} = ${expected.target.toLocaleString('es')} · ${stakeDefinition(stake.input.value)?.name??'Dificultad desconocida'} · regla provisional`:expected.error.message;
   };
   manualTarget.input.addEventListener('change',()=>updateTarget());
-  for(const control of [ante.input,kind.input,boss.input,startingDeck.input])control.addEventListener('input',()=>updateTarget());
+  for(const control of [ante.input,kind.input,boss.input,startingDeck.input,stake.input])control.addEventListener('input',()=>updateTarget());
   updateTarget(true);
   const deckNote=node('p','','muted');const deckDetails=node('details');deckDetails.id='deck-conditions';const deckFacts=node('div');deckDetails.append(node('summary','Condiciones de esta baraja'),deckFacts);
   const deckEditor=mountDeckEditor(grid,s?.observed.deck??known({preset:'standard52-unmodified'}),()=>startingDeck.input.value,()=>{markBasic('deck',true);},!s);
@@ -318,14 +328,15 @@ function renderRecord(){
     if(d.composition==='random_rank_suit')deckFacts.append(node('p','La composición real debe transcribirse; no se genera desde el nombre de baraja.'));
     deckFacts.append(node('small','1.0.1o-FULL · lectura del ejecutable; pendiente contraste en partida.'));
   };showDeck();
-  grid.append(startingDeck.wrap,money.wrap,ante.wrap,kind.wrap,boss.wrap,targetBlock,rewardBlock,cashoutBox,deckDetails,grid.querySelector('#deck-editor')!);
+  grid.append(startingDeck.wrap,stake.wrap,money.wrap,ante.wrap,kind.wrap,boss.wrap,targetBlock,rewardBlock,cashoutBox,deckDetails,grid.querySelector('#deck-editor')!);
   const updateBoss=()=>{boss.input.disabled=kind.input.value!=='boss';boss.wrap.hidden=boss.input.disabled;};kind.input.addEventListener('change',updateBoss);updateBoss();
   const context=node('details');context.append(node('summary','Recursos y bases de manos'));fieldset.append(context);
   const resources=node('div','','grid');context.append(resources);
   const selectedDeck=resolveDeck(startingDeck.input.value);
   const resourceFields=[['hands','Manos por ronda',s?value(s.observed.resources.handsPerRound):selectedDeck.hands],['discards','Descartes por ronda',s?value(s.observed.resources.discardsPerRound):selectedDeck.discards],['size','Tamaño de mano',s?value(s.observed.resources.handSize):8],['slots','Espacios de comodín',s?value(s.observed.resources.jokerSlots):5]] as const;
   resourceFields.forEach(([id,label,v])=>resources.append(field(id,label,'number',String(v??'')).wrap));
-  startingDeck.input.addEventListener('change',()=>{const ids=vouchers.read(),d=voucherResources(startingDeck.input.value,ids);for(const [id,n] of [['hands',d.hands],['discards',d.discards],['size',d.handSize],['slots',d.jokerSlots]] as const)$<HTMLInputElement>(id).value=id==='hands'&&ids.includes('v_hieroglyph')||id==='discards'&&ids.includes('v_petroglyph')?'':String(n);updateVoucherResources(true);showDeck();deckEditor.changeDeck();markAdvanced(true);});
+  startingDeck.input.addEventListener('change',()=>{const ids=vouchers.read(),d=voucherResources(startingDeck.input.value,ids,stake.input.value);for(const [id,n] of [['hands',d.hands],['discards',d.discards],['size',d.handSize],['slots',d.jokerSlots]] as const)$<HTMLInputElement>(id).value=id==='hands'&&ids.includes('v_hieroglyph')||id==='discards'&&ids.includes('v_petroglyph')?'':String(n);updateVoucherResources(true);showDeck();deckEditor.changeDeck();markAdvanced(true);});
+  stake.input.addEventListener('change',()=>{updateVoucherResources();markAdvanced(true);});
   const base=value(s?.observed.handBases);const levels=select('levels','Bases de manos',{'unknown':'Desconocidas','preset':'Todas estándar, nivel 1','manual':'Transcribir niveles, fichas y Mult'},base && 'values'in base?'manual':s && !base?'unknown':'preset');context.append(levels.wrap);
   const handRows=node('div');context.append(handRows);handRows.hidden=levels.input.value!=='manual';levels.input.onchange=()=>handRows.hidden=levels.input.value!=='manual';
   for(const [id,basePair] of Object.entries(HAND_BASES)){const v=base && 'values'in base?value(base.values[id as keyof typeof HAND_BASES]):undefined;const missing=base && 'values'in base && !v;const row=node('div','','row');row.append(node('h3',handNames[id]!));const g=node('div','','grid');g.append(field('level-'+id,'Nivel','number',missing?'':String(v?.level??1)).wrap,field('chips-'+id,'Fichas base','number',missing?'':String(v?.chips??basePair[0])).wrap,field('mult-'+id,'Mult base','number',missing?'':String(v?.mult??basePair[1])).wrap);row.append(g);handRows.append(row);}
@@ -379,7 +390,7 @@ function renderRecord(){
     // Only legacy drafts need this editor projection. A current state keeps its
     // discriminated phase; editing fields never records a game transition.
     if(state.schemaVersion==='0.1')state.phase='shop';
-    const o=state.observed;o.gameVersion=coverage.input.checked?known(GAME_VERSION):unknown();o.gamePlatform=coverage.input.checked?known('pc-steam'):unknown();o.modsPresent=coverage.input.checked?known(false):unknown();o.deckId=known(startingDeck.input.value);o.stakeId=coverage.input.checked?known('white'):unknown();o.deck=deckEditor.read();o.outOfScope=workingBase.observed.outOfScope.status==='known'?known({...structuredClone(workingBase.observed.outOfScope.value),vouchers:vouchers.read()}):record?structuredClone(workingBase.observed.outOfScope):known({vouchers:vouchers.read(),consumables:[],pendingTags:[],otherModifiers:[]});o.money=numFact(money.input,Number.MIN_SAFE_INTEGER);
+    const o=state.observed;o.gameVersion=coverage.input.checked?known(GAME_VERSION):unknown();o.gamePlatform=coverage.input.checked?known('pc-steam'):unknown();o.modsPresent=coverage.input.checked?known(false):unknown();o.deckId=known(startingDeck.input.value);o.stakeId=coverage.input.checked?known(stake.input.value):unknown();o.deck=deckEditor.read();o.outOfScope=workingBase.observed.outOfScope.status==='known'?known({...structuredClone(workingBase.observed.outOfScope.value),vouchers:vouchers.read()}):record?structuredClone(workingBase.observed.outOfScope):known({vouchers:vouchers.read(),consumables:[],pendingTags:[],otherModifiers:[]});o.money=numFact(money.input,Number.MIN_SAFE_INTEGER);
     o.resources={handsPerRound:numFact($<HTMLInputElement>('hands'),0),discardsPerRound:numFact($<HTMLInputElement>('discards'),0),handSize:numFact($<HTMLInputElement>('size'),0),jokerSlots:numFact($<HTMLInputElement>('slots'),0)};
     if(kind.input.value){const a=number(ante.input,1);if(a>8)throwField('ante','Solo se admiten antes 1 a 8.');o.nextBlind=known({ante:a,kind:kind.input.value as 'small'|'big'|'boss',bossId:kind.input.value==='boss'?(boss.input.value?known(boss.input.value):unknown()):known('none'),target:!manualTarget.input.checked&&targetCalculated&&target.input.value!==''?{status:'known',source:'confirmedPreset',value:number(target.input,1)}:numFact(target.input,1),reward:!manualReward.input.checked&&rewardCalculated&&reward.input.value!==''?{status:'known',source:'confirmedPreset',value:number(reward.input,0)}:numFact(reward.input,0)});}else o.nextBlind=unknown();
     o.jokers=jokerKnown.input.checked?known(Array.from(ownedHost.querySelectorAll<HTMLElement>(':scope > .joker-editor')).map(row=>ownedReaders.get(row)!())):unknown();
@@ -434,7 +445,7 @@ function renderRecord(){
     if(s){const reasonText=reason?.input.value??'';if(!reasonText.trim())throwField('edit-reason','Describe por qué actualizas los datos.');commit(()=>store.correct({confirmationId:uuid(),confirmed:true,expected:analysisBinding(record?.state??s),updatedAt:now(),patch:o,reason:reasonText,discardSavedScenarios:deckEditor.discardSavedScenarios()}));}
     else commit(()=>store.initialize(state));
   }catch(err){if(err instanceof Error)message(err.message,true);}};
-  const observeShelf=(snapshot:ShopSnapshot,scope:'all'|'voucher'|'pack'='all'):string|null=>{
+  const observeShelf=(snapshot:ShopSnapshot,scope:'all'|'scene'|'voucher'|'pack'='all'):string|null=>{
     if(!flushBasicEdits())return saveMessage.textContent??'No se pudieron guardar los datos editados.';
     if(record&&dirty)return 'Hay otros datos editados sin guardar. Guarda la transcripción o recárgala antes de registrar ofertas.';
     if(demoMode)return 'Sal de la demostración antes de registrar ofertas reales.';
@@ -446,7 +457,7 @@ function renderRecord(){
       const previousPacks=record?.state.schemaVersion==='0.2'&&record.state.observed.shop.status==='known'?record.state.observed.shop.value.packOffers??[]:[];
       // Untouched shelves come from the record, never from another open draft.
       snapshot=structuredClone(snapshot);
-      if(scope!=='all')snapshot.jokers=previousOffers.filter(offer=>offer.kind==='joker').map(offer=>({offerId:offer.offerId,catalogId:offer.catalogId,price:value(offer.price)??null,edition:value(offer.edition)??'unknown',stickers:value(offer.stickers)??['unknown'],...('counters'in offer&&offer.counters?{counters:structuredClone(offer.counters)}:{})}));
+      if(scope==='voucher'||scope==='pack')snapshot.jokers=previousOffers.filter(offer=>offer.kind==='joker').map(offer=>({offerId:offer.offerId,catalogId:offer.catalogId,price:value(offer.price)??null,edition:value(offer.edition)??'unknown',stickers:value(offer.stickers)??['unknown'],...('counters'in offer&&offer.counters?{counters:structuredClone(offer.counters)}:{})}));
       if(scope==='pack')snapshot.vouchers=previousVouchers.map(offer=>({offerId:offer.offerId,catalogId:offer.catalogId,price:value(offer.price)??null}));
       if(scope==='voucher')snapshot.packs=previousPacks.flatMap(offer=>{const pack=BOOSTER_CATALOG.find(item=>item.id===offer.catalogId);return pack?[{offerId:offer.offerId,family:pack.family,size:pack.size,price:value(offer.price)??null}]:[];});
       const pricing=normalizeShopSnapshot(record?.state??liveState(),snapshot);snapshot=pricing.snapshot;
@@ -464,9 +475,21 @@ function renderRecord(){
           stickers:offer.stickers.includes('unknown')?(old?.stickers.status==='unknown'?structuredClone(old.stickers):unknown()):old?.stickers.status==='known'&&JSON.stringify(old.stickers.value)===JSON.stringify(offer.stickers)?structuredClone(old.stickers):known(offer.stickers??[]),
           ...(offer.counters?{counters:structuredClone(offer.counters)}:{}),...(record?.state.schemaVersion==='0.1'||offer.couponed===undefined?{}:{couponed:offer.couponed})};
       });
+      if(scope==='scene'&&record?.state.schemaVersion==='0.2'){
+       for(const offer of snapshot.others??[]){
+        if(!offer.catalogId||CONSUMABLE_KINDS[offer.catalogId]!==offer.kind)continue;
+        const old=previousOffers.find(item=>item.offerId===offer.offerId&&item.catalogId===offer.catalogId);
+        offers.push({offerId:offer.offerId,catalogId:offer.catalogId,kind:'unsupported',label:offer.name,
+         price:offer.price===null?(old?.price.status==='unknown'?structuredClone(old.price):unknown()):known(offer.price),
+         edition:offer.edition===undefined?(old?.edition.status==='unknown'?structuredClone(old.edition):unknown()):known(offer.edition),stickers:old?.stickers??known([]),
+         ...(offer.couponed===undefined?{}:{couponed:offer.couponed})});
+       }
+      }
       // Unsupported/unrenderable observations are never silently discarded by
       // an editor that can only display the known catalogue.
-      const rendered=(offer:ShopOffer)=>offer.kind==='joker'&&(!!ALL_JOKER_FACTS[offer.catalogId]||Object.values(ALL_JOKER_FACTS).some(j=>j.artId===offer.catalogId));
+      const rendered=(offer:ShopOffer)=>offer.kind==='joker'
+       ?!!ALL_JOKER_FACTS[offer.catalogId]||Object.values(ALL_JOKER_FACTS).some(j=>j.artId===offer.catalogId)
+       :scope==='scene'&&!!CONSUMABLE_KINDS[offer.catalogId];
       offers.push(...previousOffers.filter(o=>!rendered(o)&&!offers.some(visible=>visible.offerId===o.offerId)).map(o=>structuredClone(o)));
       let saved:Result<ConfirmedRecord>;
       const initialized=record===null;
@@ -485,7 +508,7 @@ function renderRecord(){
       return null;
     }catch(error){return error instanceof Error?error.message:'No se pudo registrar la oferta. La copia anterior se conserva.';}
   };
-  observeGameShop=observeShelf;
+  observeGameShop=snapshot=>observeShelf(snapshot,'scene');
   const compositionHost=node('section');
   organizeRecord(host,!!s,renderJokerPreview,()=>{try{return (value(liveState(true).observed.jokers)??[]).map(j=>({id:j.instanceId,name:names[j.catalogId]??j.catalogId}));}catch{return [];}},addFromGallery,vouchers.host,compositionHost,{
    edit:id=>{const row=Array.from(ownedHost.querySelectorAll<HTMLElement>(':scope > .joker-editor')).find(row=>row.dataset.instanceId===id);const settings=row?.querySelector<HTMLDetailsElement>('.card-settings');if(settings)settings.open=true;},
@@ -587,8 +610,8 @@ function renderScenarios(){
   host.addEventListener('click',e=>{if((e.target as HTMLElement).closest('button'))invalidate('El escenario cambió. Vuelve a calcular con estos supuestos.');});
 }
 
-type ConfirmableShopAction=ShopAction|VoucherPurchaseAction|PackAction|TarotAction;
-function actionText(a:ConfirmableShopAction,state:GameState){const owned=value(state.observed.jokers)??[],offers=value(state.observed.shop)?.cardOffers??[];const name=(id:string)=>names[owned.find(j=>j.instanceId===id)?.catalogId??'']??id;const offer=(id:string)=>names[offers.find(o=>o.offerId===id)?.catalogId??'']??id;switch(a.type){case'observe_round_hand':return 'Registrar las cartas que veo en mano';case'use_tarot':{const item=value(value(state.observed.jokerContext)?.consumables)?.find(c=>c.instanceId===a.instanceId);return 'Usar '+consumableLabel(item?.catalogId??a.instanceId)+(a.targetCardIds.length?' sobre '+a.targetCardIds.join(', '):' · sin cartas objetivo');}case'hold':return 'Conservar, sin comprar';case'buy':return `Comprar ${offer(a.offerId)}`;case'sell':return `Vender ${name(a.instanceId)}`;case'replace':return `Vender ${name(a.sellInstanceId)} → comprar ${offer(a.offerId)}`;case'buy_pack':{const shop=state.schemaVersion==='0.2'?value(state.observed.shop):undefined;const id=shop?.packOffers?.find(p=>p.offerId===a.offerId)?.catalogId;return 'Abrir '+(BOOSTER_CATALOG.find(p=>p.id===id)?.name??id??a.offerId);}case'observe_pack_hand':return 'Registrar la mano visible del sobre';case'observe_pack':return 'Registrar las opciones visibles del sobre';case'choose_pack_item':{const entry=state.schemaVersion==='0.2'&&state.phase==='open_pack'&&state.phaseData.context?.contents.status==='known'?state.phaseData.context.contents.value.find(e=>e.entryId===a.entryId):undefined;return entry?(entry.kind==='joker'?'Elegir ':'Usar ')+packEntryLabel(entry)+(a.targetCardIds?.length?' sobre '+a.targetCardIds.join(', '):''):'Elegir la carta del sobre';}case'skip_open_pack':return 'Omitir las elecciones restantes del sobre';case'sell_pack_joker':return 'Vender '+name(a.instanceId);case'buy_voucher':{const shop=state.schemaVersion==='0.2'?value(state.observed.shop):undefined;const id=shop?.voucherOffers?.find(v=>v.offerId===a.offerId)?.catalogId;return 'Comprar '+(VOUCHER_CATALOG.find(v=>v.id===id)?.name??id??a.offerId);}}}
+type ConfirmableShopAction=ShopAction|VoucherPurchaseAction|PackAction|TarotAction|ShopConsumableAction;
+function actionText(a:ConfirmableShopAction,state:GameState){const owned=value(state.observed.jokers)??[],offers=value(state.observed.shop)?.cardOffers??[];const name=(id:string)=>names[owned.find(j=>j.instanceId===id)?.catalogId??'']??id;const offer=(id:string)=>names[offers.find(o=>o.offerId===id)?.catalogId??'']??id;switch(a.type){case'observe_round_hand':return 'Registrar las cartas que veo en mano';case'use_tarot':{const item=value(value(state.observed.jokerContext)?.consumables)?.find(c=>c.instanceId===a.instanceId);return 'Usar '+consumableLabel(item?.catalogId??a.instanceId)+(a.targetCardIds.length?' sobre '+a.targetCardIds.join(', '):' · sin cartas objetivo');}case'buy_consumable':case'buy_use_consumable':{const item=offers.find(o=>o.offerId===a.offerId);return (a.type==='buy_consumable'?'Comprar y guardar ':'Comprar y usar ')+(item?consumableLabel(item.catalogId):'el consumible');}case'hold':return 'Conservar, sin comprar';case'buy':return `Comprar ${offer(a.offerId)}`;case'sell':return `Vender ${name(a.instanceId)}`;case'replace':return `Vender ${name(a.sellInstanceId)} → comprar ${offer(a.offerId)}`;case'buy_pack':{const shop=state.schemaVersion==='0.2'?value(state.observed.shop):undefined;const id=shop?.packOffers?.find(p=>p.offerId===a.offerId)?.catalogId;return 'Abrir '+(BOOSTER_CATALOG.find(p=>p.id===id)?.name??id??a.offerId);}case'observe_pack_hand':return 'Registrar la mano visible del sobre';case'observe_pack':return 'Registrar las opciones visibles del sobre';case'choose_pack_item':{const entry=state.schemaVersion==='0.2'&&state.phase==='open_pack'&&state.phaseData.context?.contents.status==='known'?state.phaseData.context.contents.value.find(e=>e.entryId===a.entryId):undefined;return entry?(entry.kind==='playing_card'?'Añadir al mazo ':entry.kind==='joker'?'Elegir ':'Usar ')+packEntryLabel(entry)+(a.targetCardIds?.length?' sobre '+a.targetCardIds.join(', '):''):'Elegir la carta del sobre';}case'skip_open_pack':return 'Omitir las elecciones restantes del sobre';case'sell_pack_joker':return 'Vender '+name(a.instanceId);case'buy_voucher':{const shop=state.schemaVersion==='0.2'?value(state.observed.shop):undefined;const id=shop?.voucherOffers?.find(v=>v.offerId===a.offerId)?.catalogId;return 'Comprar '+(VOUCHER_CATALOG.find(v=>v.id===id)?.name??id??a.offerId);}}}
 function renderAdvice(result:Result<Advice>,state:GameState,isDemo=false){
   $('bounds')?.replaceChildren();
   $('horizon-results')?.replaceChildren();
@@ -625,6 +648,7 @@ function renderAdvice(result:Result<Advice>,state:GameState,isDemo=false){
 $('analyze').onclick=()=>{resetFormErrors();if(dirty){message('Hay datos de partida sin guardar. Guarda la actualización antes de analizar.',true);return;}if(!record){message('Primero registra una partida o abre la demostración independiente.',true);return;}try{const scenarios=scenarioReaders.map(r=>r()).filter(Boolean);const result=adviseShop(record.state,scenarios,{expectedRevision:record.state.revision,updatedAt:now()});renderAdvice(result,record.state);if(result.ok)message('Análisis hipotético generado. La partida registrada no cambió.');}catch(e){message(String(e),true);}};
 $('demo').onclick=()=>{void fetch('./examples/shop-purchase.json').then(r=>r.text()).then(text=>{const loaded=parseState(text);if(!loaded.ok){problem(loaded.errors);return;}const demo=comparisonDemoScenarios(loaded.value)[0]!;renderAdvice(adviseShop(demo.state,[{role:'favorable',plan:demo.plan}],{expectedRevision:demo.state.revision,updatedAt:now()}),demo.state,true);}).catch(e=>message(String(e),true));};
 $('exit-demo').onclick=()=>{invalidate('De vuelta a tu partida. Consulta con tus escenarios.');renderActions();};
+const isShopConsumableAction=(action:ConfirmableShopAction):action is ShopConsumableAction=>action.type==='buy_consumable'||action.type==='buy_use_consumable';
 const isTarotAction=(action:ConfirmableShopAction):action is TarotAction=>action.type==='use_tarot'||action.type==='observe_round_hand';
 const isPackAction=(action:ConfirmableShopAction):action is PackAction=>['buy_pack','observe_pack','observe_pack_hand','choose_pack_item','skip_open_pack','sell_pack_joker'].includes(action.type);
 function requestMesaAction(action:ConfirmableShopAction):string|null{
@@ -643,9 +667,9 @@ function confirmAction(action:ConfirmableShopAction,state:GameState):string|null
   if(dirty){const text='Guarda o recarga los datos editados antes de confirmar una acción.';message(text,true);return text;}
   if(demoMode){const text='Sal de la demostración para registrar acciones de tu partida.';message(text,true);return text;}
   if(!canWrite())return $('message').textContent??'No se puede guardar.';
-  const expected=analysisBinding(state),mutation={expectedRevision:state.revision,updatedAt:now()};const preview=action.type==='buy_voucher'?applyVoucherPurchase(state,action,mutation):isPackAction(action)?applyPackAction(state,action,mutation):isTarotAction(action)?applyTarotAction(state,action,mutation):applyShopAction(state,action,mutation);if(!preview.ok){problem(preview.errors);return preview.errors.map(e=>e.message).join(' ');}
+  const expected=analysisBinding(state),mutation={expectedRevision:state.revision,updatedAt:now()};const preview=action.type==='buy_voucher'?applyVoucherPurchase(state,action,mutation):isPackAction(action)?applyPackAction(state,action,mutation):isTarotAction(action)?applyTarotAction(state,action,mutation):isShopConsumableAction(action)?applyShopConsumableAction(state,action,mutation):applyShopAction(state,action,mutation);if(!preview.ok){problem(preview.errors);return preview.errors.map(e=>e.message).join(' ');}
   const body=node('div');body.append(node('p',actionText(action,state)),node('p',`Saldo calculado tras la acción: $${value(preview.value.state.observed.money)??'desconocido'}. Se validará de nuevo al confirmar.`));
-  if(action.type==='buy_voucher'||isPackAction(action))body.append(isPackAction(action)?renderPackOutcome(state,preview.value.state):renderImmediateConsequences(immediateConsequences(state,preview.value.state)),node('small','Reglas provisionales por inspección del ejecutable; falta contraste en partida.','muted'));
+  if(action.type==='buy_voucher'||isPackAction(action)||isShopConsumableAction(action))body.append(isPackAction(action)?renderPackOutcome(state,preview.value.state):renderImmediateConsequences(immediateConsequences(state,preview.value.state)),node('small','Reglas provisionales por inspección del ejecutable; falta contraste en partida.','muted'));
   if(isTarotAction(action)||isPackAction(action)&&'cardChanges'in preview.value&&Array.isArray(preview.value.cardChanges)&&preview.value.cardChanges.length>0)body.append(renderTarotOutcome(preview.value as TarotChange,!isPackAction(action)));
   if(isPackAction(action)){
     if(action.type==='skip_open_pack'&&state.schemaVersion==='0.2'&&state.phase==='open_pack'&&state.phaseData.context?.catalogId.startsWith('arcana-')&&state.phaseData.context.heldCardIds?.status!=='known')body.append(node('small','La mano del sobre no está registrada: no se comprobó si Omitir estaba habilitado. Confirma únicamente la acción que realizaste.','notice'));
@@ -660,8 +684,9 @@ function confirmAction(action:ConfirmableShopAction,state:GameState):string|null
     const jokers=value(preview.value.state.observed.jokers),shop=value(preview.value.state.observed.shop);
     if(balance.input.value.trim()!=='' && (!jokers || !shop)){message('Completa inventario y tienda para contrastar el recibo; también puedes omitir el saldo opcional.',true);return false;}
     const resultState=preview.value.state;
-    const receipt=balance.input.value.trim()===''?{}:{observedAfter:{money:Number(balance.input.value),jokerIds:jokers!.map(j=>j.instanceId),offerIds:shop!.cardOffers.map(o=>o.offerId),...(resultState.schemaVersion==='0.2'&&resultState.observed.shop.status==='known'?{packOfferIds:(resultState.observed.shop.value.packOffers??[]).map(p=>p.offerId),phase:resultState.phase,voucherOfferIds:(resultState.observed.shop.value.voucherOffers??[]).map(v=>v.offerId),voucherIds:value(resultState.observed.outOfScope)?.vouchers??[]}: {})}};
-    return commit(()=>(isTarotAction(action)?store:shopSession).confirm({confirmationId:id,confirmed:true,expected,updatedAt:now(),action,...receipt}));
+    const consumables=isShopConsumableAction(action)?value(value(resultState.observed.jokerContext)?.consumables):undefined;
+    const receipt=balance.input.value.trim()===''?{}:{observedAfter:{money:Number(balance.input.value),jokerIds:jokers!.map(j=>j.instanceId),offerIds:shop!.cardOffers.map(o=>o.offerId),...(consumables?{consumableIds:consumables.map(item=>item.instanceId)}:{}),...(resultState.schemaVersion==='0.2'&&resultState.observed.shop.status==='known'?{packOfferIds:(resultState.observed.shop.value.packOffers??[]).map(p=>p.offerId),phase:resultState.phase,voucherOfferIds:(resultState.observed.shop.value.voucherOffers??[]).map(v=>v.offerId),voucherIds:value(resultState.observed.outOfScope)?.vouchers??[]}: {})}};
+    return commit(()=>(isTarotAction(action)||isShopConsumableAction(action)?store:shopSession).confirm({confirmationId:id,confirmed:true,expected,updatedAt:now(),action,...receipt}));
   });
   return null;
 }
@@ -771,7 +796,7 @@ const runStartBridge=createRunStartBridge({
       body.append(node('p','La nueva partida sustituirá esta copia y su historial. Exporta la actual si quieres conservarla.','notice'));
       const backup=button('Exportar partida actual',()=>$('export').click());backup.id='setup-export-current';body.append(backup);
     }
-    if(profileRequired){const declaration=checkbox('setup-profile','Steam 1.0.1o-FULL · sin mods · White Stake');profile=declaration.input;body.append(declaration.wrap);}
+    if(profileRequired){const declaration=checkbox('setup-profile','Steam 1.0.1o-FULL · sin mods');profile=declaration.input;body.append(declaration.wrap);}
     openDialog(replacing?'Iniciar otra partida':'Registrar nueva partida',body,replacing?'Sí, iniciar otra partida':'Iniciar partida',()=>confirm(profile?.checked??true));
   },
   exportCurrent:()=>$('export').click(),reportError:text=>message(text,true),error:()=>$('message').textContent??'',runId:uuid,now
@@ -805,7 +830,7 @@ const blindScreen=mountBlindScreen({
   if(!record||record.state.revision!==binding.revision||record.state.runId!==binding.runId)return 'La partida cambió. Abre de nuevo el jefe.';
   if(dirty||!lock.owned||loadFailed)return 'Termina la edición o recupera el control de escritura antes de registrar el jefe.';
   const state=record.state,current=value(state.observed.nextBlind);if(!current)return 'Falta registrar la ciega actual.';
-  const requirement=blindRequirement(current.ante,'boss',id,value(state.observed.deckId)??'');
+  const requirement=blindRequirement(current.ante,'boss',id,value(state.observed.deckId)??'',value(state.observed.stakeId)??'');
   if(!requirement.ok&&requirement.error.code==='invalid_blind')return requirement.error.message;
   const old=value(state.observed.visibleBoss),same=old?.ante===current.ante&&value(old.bossId)===id;
   const preset=<T>(value:T):Fact<T>=>({status:'known',source:'confirmedPreset',value});
@@ -821,7 +846,7 @@ const blindScreen=mountBlindScreen({
   if(!record||record.state.revision!==binding.revision||record.state.runId!==binding.runId)return 'La partida cambió. Revisa los datos del cobro.';
   if(dirty||!lock.owned||loadFailed)return 'Termina la edición o recupera el control de escritura antes de cobrar.';
   const state=record.state,current=value(state.observed.nextBlind),next=current?nextBlindAfter(state,current):null;
-  if(next){const required=blindRequirement(next.ante,next.kind,value(next.bossId)??'',value(state.observed.deckId)??'');if(required.ok){if(next.target.status==='unknown')next.target={status:'known',source:'confirmedPreset',value:required.target};if(next.reward.status==='unknown')next.reward={status:'known',source:'confirmedPreset',value:required.reward};}}
+  if(next){const required=blindRequirement(next.ante,next.kind,value(next.bossId)??'',value(state.observed.deckId)??'',value(state.observed.stakeId)??'');if(required.ok){if(next.target.status==='unknown')next.target={status:'known',source:'confirmedPreset',value:required.target};if(next.reward.status==='unknown')next.reward={status:'known',source:'confirmedPreset',value:required.reward};}}
   if(!commit(()=>store.progress({confirmationId:uuid(),confirmed:true,expected:analysisBinding(state),updatedAt:now(),command:{type:'record_cashout',...submission,...(next?{nextBlind:next}:{})},inventory:{unchanged:true}})))return $('message').textContent||'No se pudo guardar el cobro.';
   if(record?.state.phase==='finished')location.hash='table';return null;
  },
@@ -834,6 +859,10 @@ const blindScreen=mountBlindScreen({
   confirm:(kind,offerId,binding)=>{
    const problem=gameShopBinding(binding);if(problem)return problem;
    return requestMesaAction(kind==='voucher'?{type:'buy_voucher',offerId}:kind==='pack'?{type:'buy_pack',offerId}:{type:'buy',offerId,instanceId:uuid()});
+  },
+  confirmConsumable:(offerId,useNow,binding)=>{
+   const problem=gameShopBinding(binding);if(problem)return problem;
+   return requestMesaAction({type:useNow?'buy_use_consumable':'buy_consumable',offerId});
   },
   next:binding=>{
    const problem=gameShopBinding(binding);if(problem)return problem;

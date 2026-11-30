@@ -4,12 +4,18 @@ import {array,checkJsonValue,integer,object,text} from './schema.js';
 import {counterSpecs} from '../catalog/joker-counters.js';
 import type {CounterSpec} from '../catalog/joker-counters.js';
 import {ALL_JOKER_FACTS} from '../catalog/all-joker-facts.js';
+import {PERISHABLE_ROUNDS} from '../catalog/stakes.js';
 
 export type ObservationTarget={kind:'counter';instanceId:string;key:string}|{kind:'sell';instanceId:string}|{kind:'resource';key:keyof GameState['observed']['resources']}|{kind:'money'};
 export interface ObservationNeed {id:string;label:string;reason:string;affects:string[];min:number;max?:number;target:ObservationTarget;revision:number}
 export interface ObservationAnswer {needId:string;value:number}
 export type ObservationPatch=Partial<GameState['observed']>;
-export const observationCounterSpecs=(j:JokerInstance):Readonly<Record<string,CounterSpec>>=>j.catalogId==='green_joker'?{greenMult:{label:'Mult actual',min:0,initial:0}}:counterSpecs(j.catalogId);
+export function observationCounterSpecs(joker:JokerInstance):Readonly<Record<string,CounterSpec>> {
+ const base=joker.catalogId==='green_joker'?{greenMult:{label:'Mult actual',min:0,initial:0}}:counterSpecs(joker.catalogId);
+ return joker.stickers.status==='known'&&joker.stickers.value.includes('perishable')
+   ?{...base,perishTally:{label:'Rondas restantes del Perecedero',min:0,max:PERISHABLE_ROUNDS,initial:PERISHABLE_ROUNDS}}
+   :base;
+}
 const id=(target:ObservationTarget)=>JSON.stringify(target);
 const resources={handsPerRound:'Manos por ronda',discardsPerRound:'Descartes por ronda',handSize:'Tamaño de mano',jokerSlots:'Espacios de comodín'};
 const fail=(code:string,message:string,path='$observations'):Result<never>=>({ok:false,errors:[{path,code,message}]});

@@ -1,18 +1,19 @@
 import {BOOSTER_CATALOG} from '../catalog/booster-catalog.js';
 import {ALL_JOKER_FACTS} from '../catalog/all-joker-facts.js';
 import {counterSpecs} from '../catalog/joker-counters.js';
+import {PERISHABLE_ROUNDS} from '../catalog/stakes.js';
 import type {GameStateV02,JokerInstance} from '../state/model.js';
-import {packActionSchema} from '../state/pack-contract.js';
+import {packActionSchema,UNRESOLVED_STANDARD_STONE} from '../state/pack-contract.js';
 import type {PackAction,PackContext,PackEntry} from '../state/pack-contract.js';
 import {checkJsonValue} from '../state/schema.js';
 import {validateState} from '../state/validation.js';
 import {bankBalance,creditLimit} from './economic-jokers.js';
-import {deckCards,fail,inventory,need,run,safe,stateInput,synchronizeResourceFacts,valueFact} from './core.js';
+import {deckCards,fail,inventory,knownStake,need,run,safe,stateInput,synchronizeResourceFacts,valueFact} from './core.js';
 import type {EngineOptions,EngineResult} from './core.js';
 import type {Mutation} from './shop.js';
 import {acquireObservedJoker,freshJokerInstance,sellObservedJoker} from './shop.js';
 import {effectiveJokers} from './joker-context.js';
-import {generationEvent} from './generation-jokers.js';
+import {generationCardsAdded,generationEvent} from './generation-jokers.js';
 import {quoteShopPrice} from './shop-pricing.js';
 import {applyPlanetUse,PLANET_HANDS} from './planet.js';
 import {applyTargetedTarotUse,tarotUseDefinition} from './tarot.js';
@@ -22,9 +23,11 @@ import type {MoneyTarotChange} from './tarot-money.js';
 
 export interface PackChange {state:GameStateV02;limitations:string[];cardChanges:TarotCardChange[];steps:GameStateV02[];moneyChange?:MoneyTarotChange}
 type Definition=typeof BOOSTER_CATALOG[number];
-function definition(id:string):Definition{
+const packCardKind={buffoon:'joker',celestial:'planet',arcana:'tarot',standard:'playing_card'} as const;
+type SupportedPack=Exclude<Definition,{family:'spectral'}>;
+function definition(id:string):SupportedPack{
  const pack=BOOSTER_CATALOG.find(item=>item.id===id);
- if(!pack||!['buffoon','celestial','arcana'].includes(pack.family))fail('$pack.catalogId','unsupported_pack','Solo se admite abrir Buffoon, Celestial y Arcana en este lote.');
+ if(!pack||pack.family==='spectral')fail('$pack.catalogId','unsupported_pack','Se pueden abrir sobres de Bufón, Celestial, Arcano y Estándar.');
  return pack;
 }
 function opened(state:GameStateV02):PackContext{
@@ -42,17 +45,26 @@ function opened(state:GameStateV02):PackContext{
 function close(state:GameStateV02,context:PackContext){
  Object.assign(state,{phase:'shop',phaseData:{origin:structuredClone(context.shopOrigin)}});
 }
-function validateContents(contents:PackEntry[],pack:Definition){
+function validateContents(contents:PackEntry[],pack:SupportedPack){
  if(contents.length!==pack.offered)fail('$action.contents','incomplete_pack_contents',`Transcribe las ${pack.offered} entradas visibles del sobre; no se genera su contenido.`);
  const entries=new Set<string>(),instances=new Set<string>();
  for(const entry of contents){
   if(entries.has(entry.entryId))fail('$action.contents','duplicate_id','Cada entrada del sobre necesita un ID único.');entries.add(entry.entryId);
-  if(entry.kind==='unsupported')continue;
-  if(pack.family==='buffoon'&&entry.kind!=='joker'||pack.family==='celestial'&&entry.kind!=='planet'||pack.family==='arcana'&&entry.kind!=='tarot')fail('$action.contents','incompatible_pack_item','El tipo de carta no coincide con la familia del sobre.');
+  if(entry.kind==='unsupported'){
+   if((entry.stone||entry.catalogId===UNRESOLVED_STANDARD_STONE)&&(pack.family!=='standard'||entry.catalogId!==UNRESOLVED_STANDARD_STONE))
+    fail('$action.contents','incompatible_pack_item','La Piedra con datos pendientes corresponde a un sobre Estándar.');
+   continue;
+  }
+  if(entry.kind!==packCardKind[pack.family])fail('$action.contents','incompatible_pack_item','El tipo de carta no coincide con la familia del sobre.');
   if(entry.kind==='planet'&&!PLANET_HANDS[entry.catalogId])fail('$action.contents','unsupported_planet','Registra este contenido como no compatible; no es uno de los doce Planet implementados.');
   if(entry.kind==='tarot'&&!tarotUseDefinition(entry.catalogId))fail('$action.contents','unsupported_tarot','Registra este contenido como no compatible; no es uno de los catorce Tarot implementados.');
-  if(entry.kind==='joker'){
-   if(instances.has(entry.joker.instanceId))fail('$action.contents','duplicate_id','Dos comodines del sobre no pueden tener la misma instancia.');instances.add(entry.joker.instanceId);
+  if(entry.kind==='joker'||entry.kind==='playing_card'){
+   const instanceId=entry.kind==='joker'?entry.joker.instanceId:entry.card.instanceId;
+   if(instances.has(instanceId))fail('$action.contents','duplicate_id','Dos cartas del sobre no pueden tener la misma instancia.');
+   instances.add(instanceId);
+  }
+  if(entry.kind==='playing_card'&&entry.card.debuff){
+   fail('$action.contents','invalid_pack_card','Un naipe recién revelado en un sobre de tienda no registra debilitamiento de una ciega.');
   }
  }
 }
@@ -69,14 +81,40 @@ function packHand(state:GameStateV02,cardIds:readonly string[],path='$action.car
   if(cardIds.length!==expected)fail(path,'incomplete_pack_hand',`Registra las ${expected} cartas visibles de la mano de Arcana; se recibieron ${cardIds.length}. No se completan con robos hipotéticos.`);
  }
 }
-function freshObserved(state:GameStateV02,joker:JokerInstance){
- if(!ALL_JOKER_FACTS[joker.catalogId])fail('$joker.catalogId','unsupported_joker','Comodín fuera del catálogo.');
- if(ALL_JOKER_FACTS[joker.catalogId]!.rarity===4)fail('$joker.catalogId','unsupported_pack_item','Los legendarios no pertenecen a la generación Buffoon normal de este alcance.');
- if(need(joker.stickers,'$joker.stickers').length)fail('$joker.stickers','unsupported_modifier','Los Buffoon de White Stake de este alcance no generan pegatinas.');
- const expected=freshJokerInstance(joker.catalogId,joker.instanceId,need(joker.edition,'$joker.edition'),state);
- if(need(joker.sellValue,'$joker.sellValue')!==need(expected.sellValue,'$expected.sellValue'))fail('$joker.sellValue','unsupported_price','El valor de venta observado no coincide con una instancia nueva y los descuentos actuales.');
- for(const key of Object.keys(joker.counters))if(!Object.hasOwn(expected.counters,key)&&key!=='extraSell')fail('$joker.counters.'+key,'unsupported_counter','Contador no compatible con un comodín nuevo.');
- for(const [key,fact] of Object.entries(expected.counters)){
+// Steam 1.0.1o: game.lua has these two center compatibility flags.
+// create_card uses both for Jokers in the shop and in Boosters (common_events.lua:2137–2146).
+const incompatibleEternal=new Set([
+ 'j_gros_michel','j_ice_cream','j_cavendish','j_luchador','j_turtle_bean','j_diet_cola',
+ 'j_popcorn','j_ramen','j_selzer','j_mr_bones','j_invisible',
+]);
+const incompatiblePerishable=new Set([
+ 'j_ceremonial','j_ride_the_bus','j_runner','j_constellation','j_green_joker','j_red_card',
+ 'j_madness','j_square','j_vampire','j_hologram','j_rocket','j_obelisk','j_lucky_cat',
+ 'j_flash','j_trousers','j_castle','j_glass','j_wee',
+]);
+function freshObserved(state:GameStateV02,joker:JokerInstance,use:(id:string)=>void){
+ const definition=ALL_JOKER_FACTS[joker.catalogId];
+ if(!definition)fail('$joker.catalogId','unsupported_joker','Comodín fuera del catálogo.');
+ if(definition.rarity===4)fail('$joker.catalogId','unsupported_pack_item','Los sobres de Bufón de este alcance ofrecen comodines no legendarios.');
+ const stickers=need(joker.stickers,'$joker.stickers'),stake=knownStake(state);
+ if(new Set(stickers).size!==stickers.length||stickers.some(sticker=>!['eternal','perishable','rental'].includes(sticker)))
+  fail('$joker.stickers','unsupported_modifier','Cada pegatina observada debe identificarse una sola vez.');
+ const eternal=stickers.includes('eternal'),perishable=stickers.includes('perishable');
+ if(eternal&&!stake.eternal||perishable&&!stake.perishable||stickers.includes('rental')&&!stake.rental)
+  fail('$joker.stickers','unsupported_modifier','La pegatina no pertenece a la dificultad registrada.');
+ if(eternal&&perishable)fail('$joker.stickers','unsupported_modifier','Eterno y Perecedero son incompatibles.');
+ if(eternal&&incompatibleEternal.has(definition.artId)||perishable&&incompatiblePerishable.has(definition.artId))
+  fail('$joker.stickers','unsupported_modifier','El comodín observado es incompatible con esa pegatina.');
+ if(stickers.length)use('stake.stickers');
+ const edition=need(joker.edition,'$joker.edition');
+ const {counters:expected}=freshJokerInstance(joker.catalogId,joker.instanceId,edition);
+ const quote=quoteShopPrice(state,{kind:'joker',catalogId:joker.catalogId,edition,stickers});
+ if(need(joker.sellValue,'$joker.sellValue')!==need(quote.sellValue,'$expected.sellValue'))fail('$joker.sellValue','unsupported_price','El valor de venta observado no coincide con la edición, las pegatinas y los descuentos actuales.');
+ const perishTally=joker.counters.perishTally;
+ if(perishTally&&(!perishable||perishTally.status==='known'&&perishTally.value!==PERISHABLE_ROUNDS))
+  fail('$joker.counters.perishTally','nonfresh_joker','Un Perecedero nuevo empieza con '+PERISHABLE_ROUNDS+' rondas.');
+ for(const key of Object.keys(joker.counters))if(!Object.hasOwn(expected,key)&&key!=='extraSell'&&key!=='perishTally')fail('$joker.counters.'+key,'unsupported_counter','Contador no compatible con un comodín nuevo.');
+ for(const [key,fact] of Object.entries(expected)){
   const actual=joker.counters[key];if(!actual)fail('$joker.counters.'+key,'unknown_data','Falta el contador inicial observado '+key+'.');
   if(fact.status==='known'){
    if(need(actual,'$joker.counters.'+key)!==fact.value)fail('$joker.counters.'+key,'nonfresh_joker','El comodín del sobre tiene crecimiento previo incompatible con una adquisición nueva.');
@@ -105,6 +143,7 @@ export function applyPackAction(input:unknown,action:PackAction,mutation:Mutatio
    const shop=need(state.observed.shop,'$.observed.shop'),offers=shop.packOffers??[],index=offers.findIndex(offer=>offer.offerId===action.offerId);
    if(index<0)fail('$action.offerId','missing_offer','La oferta de sobre ya no existe.');
    const offer=offers[index]!,pack=definition(offer.catalogId),price=need(offer.price,'$.observed.shop.packOffers.'+offer.offerId+'.price');
+   if(pack.family==='standard')use('packs.standard');
    const expected=need(quoteShopPrice(state,{kind:'pack',catalogId:offer.catalogId,couponed:offer.couponed??false}).price,'$.pack.price');
    if(expected===0)use('jokers.generation');
    if(price!==expected)fail('$action.offerId','unsupported_price',`El precio observado no coincide con el precio admitido ($${expected}); no se sustituye.`);
@@ -124,6 +163,7 @@ export function applyPackAction(input:unknown,action:PackAction,mutation:Mutatio
    trace.push({ruleId:'packs.purchase',label:'Sobre comprado y abierto',values:{offerId:offer.offerId,catalogId:offer.catalogId,before,spent:price,after,choices:pack.choose}});
   }else{
    const context=opened(state),pack=definition(context.catalogId);
+   if(pack.family==='standard')use('packs.standard');
    if(action.type==='observe_pack'){
     use('packs.contents');
     if(context.selectedEntryIds.length)fail('$action.contents','pack_already_selected','Después de elegir no se sustituye el contenido restante; corrige explícitamente el registro equivocado.');
@@ -142,13 +182,22 @@ export function applyPackAction(input:unknown,action:PackAction,mutation:Mutatio
     const contents=need(context.contents,'$.phaseData.context.contents');validateContents(contents,pack);
     if(context.selectedEntryIds.includes(action.entryId))fail('$action.entryId','already_selected','Esta entrada ya fue elegida.');
     const entry=contents.find(item=>item.entryId===action.entryId);if(!entry)fail('$action.entryId','missing_pack_item','La carta elegida no figura en el contenido observado.');
+    if(entry.kind==='unsupported'&&entry.catalogId===UNRESOLVED_STANDARD_STONE)
+     fail('$action.entryId','unknown_data','Confirma el rango y el palo de la Piedra antes de añadirla al mazo.');
     if(entry.kind==='unsupported')fail('$action.entryId','unsupported_pack_item','Esta carta se conserva como observada, pero su elección todavía no está implementada. Puedes omitir el resto del sobre.');
     if(entry.kind!=='tarot'&&action.targetCardIds!==undefined)fail('$action.targetCardIds','unexpected_targets','Esta elección no usa cartas objetivo.');
     if(entry.kind==='joker'){
-     freshObserved(state,entry.joker);acquireObservedJoker(state,entry.joker,trace,use);synchronizeResourceFacts(state);inventory(state,true);
+     freshObserved(state,entry.joker,use);acquireObservedJoker(state,entry.joker,trace,use);synchronizeResourceFacts(state);inventory(state,true);
     }else if(entry.kind==='planet'){
      use('packs.planet');
      applyPlanetUse(state,{instanceId:context.offerId+':'+entry.entryId,catalogId:entry.catalogId,kind:'planet',edition:'base',sellValue:1},trace,use);
+    }else if(entry.kind==='playing_card'){
+     const card=structuredClone(entry.card),cards=deckCards(state);
+     if(cards.some(item=>item.instanceId===card.instanceId))fail('$action.entryId','duplicate_id','El naipe elegido requiere un ID nuevo en el mazo.');
+     state.observed.deck=valueFact({cards:[...cards,card]});
+     deckCards(state);
+     generationCardsAdded(state,[card],trace,use);
+     trace.push({ruleId:'packs.standard',label:'Naipe observado añadido al mazo',values:{cardId:card.instanceId,rank:card.rank,suit:card.suit}});
     }else{
      use('packs.arcana');
      if(pack.family!=='arcana')fail('$action.entryId','incompatible_pack_item','Un Tarot directo requiere un sobre Arcana observado.');

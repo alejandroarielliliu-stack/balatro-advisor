@@ -13,6 +13,14 @@ import {canonical} from '../storage/confirmed-record.js';
 import {estimateBlindSurvival} from './next-blind-survival.js';
 import type {BlindSurvivalEstimate,BlindSurvivalTrial} from './next-blind-survival.js';
 import {projectUpcomingRound} from './shop-joker-survival.js';
+import {enumerateShopSequences} from './shop-sequences.js';
+import type {ShopSequencePlan,ShopSequenceAction} from './shop-sequences.js';
+import {inspectShopReveals} from './shop-reveals.js';
+import type {ShopReveal} from './shop-reveals.js';
+import {ALL_JOKER_FACTS} from '../catalog/all-joker-facts.js';
+import {MISPRINT_MAX_MULT} from '../catalog/random-jokers.js';
+import {VOUCHER_CATALOG} from '../catalog/voucher-catalog.js';
+import type {ShopPlan} from './shop-context.js';
 
 export const RUN_DIAGNOSIS_POLICY='run-diagnosis-1.1';
 export type RunPriority='survival'|'consistency'|'economy'|'scaling'|'optimization';
@@ -40,17 +48,39 @@ export interface RunDiagnosis {
 
 export type ShopRecommendation=
  |{kind:'buy';offerKind:'joker'|'voucher';offerId:string;moneyAfter:number;reason:string}
- |{kind:'hold'|'compare';reason:string}
- |{kind:'pack';offerId:string;reason:string};
+ |{kind:'hold';reason:string}
+ |{kind:'compare';title?:string;reason:string}
+ |{kind:'pack';offerId:string;reason:string}
+ |{kind:'reroll';reason:string}
+ |{kind:'plan';title:string;moneyAfter:number|null;partial:boolean;reason:string;visiblePurchase?:{offerId:string;kind:'joker'|'voucher'}};
+
+export interface RankedShopPlan {
+ steps:string[];
+ balances:(number|null)[];
+ balance:number|null;
+ next:RoundDiagnosis;
+ threat:RoundDiagnosis|null;
+}
+
+export interface ShopPlanComparison {
+ plans:RankedShopPlan[];
+ reveals:ShopReveal[];
+ pending:string[];
+ incomplete:boolean;
+ threatLabel:string|null;
+ preferred:RankedShopPlan|null;
+}
 
 export interface RunAssessment {
  diagnosis:RunDiagnosis;
  shop:ShopRecommendation|null;
+ shopComparison?:ShopPlanComparison;
 }
 
-type EstimateRound=(state:GameStateV02,options:{sampling:'comparison';comparisonSamples:Samples;enteringFromShop:boolean})=>BlindSurvivalEstimate;
+type EstimateRound=(state:GameStateV02,options:{sampling:'comparison';comparisonSamples:Samples;enteringFromShop:boolean;bossSale?:string})=>BlindSurvivalEstimate;
 type Candidate={kind:'hold';state:GameStateV02}|{kind:'joker'|'voucher';offerId:string;state:GameStateV02};
-type Evaluated={candidate:Candidate;estimate:Estimate;metrics:RoundDiagnosis};
+type RoundRating={candidate:{state:GameStateV02};estimate:Estimate;metrics:RoundDiagnosis};
+type Evaluated=RoundRating&{candidate:Candidate};
 const value=<T>(fact:Fact<T>|undefined)=>fact?.status==='known'?fact.value:undefined;
 const mean=(numbers:readonly number[])=>numbers.length?numbers.reduce((sum,n)=>sum+n,0)/numbers.length:null;
 const survived=(metrics:RoundDiagnosis)=>metrics.wins+metrics.rescues;
@@ -142,7 +172,7 @@ function safetyGap(a:RoundDiagnosis,b:RoundDiagnosis):number {
  return survived(a)-survived(b)||a.wins-b.wins||a.winsWithSpareHand-b.winsWithSpareHand;
 }
 
-function needsMore(a:Evaluated,b:Evaluated):boolean {
+function needsMore(a:RoundRating,b:RoundRating):boolean {
  for(const [difference,signal] of [
   [survived(a.metrics)-survived(b.metrics),reachesNext],
   [a.metrics.wins-b.metrics.wins,winsNormally],
@@ -165,7 +195,7 @@ function needsMore(a:Evaluated,b:Evaluated):boolean {
  return Math.abs(difference)<=2*error;
 }
 
-function rank(a:Evaluated,b:Evaluated):number {
+function rank(a:RoundRating,b:RoundRating):number {
  const x=a.metrics,y=b.metrics;
  const safety=safetyGap(x,y);
  if(safety)return safety;
@@ -187,7 +217,7 @@ function conditionalPack(state:GameStateV02):ShopRecommendation|null {
 }
 
 function recommend(state:GameStateV02,baseline:Evaluated,all:Evaluated[],unresolved:boolean,later:RunDiagnosis['later']):ShopRecommendation {
- if(unresolved)return {kind:'compare',reason:'Hay ofertas que aún no se pueden comparar con la misma evidencia.'};
+ if(unresolved)return missingShopInput(state)??{kind:'compare',title:'Espera antes de gastar',reason:'Revisa los datos de las ofertas que quedaron pendientes antes de elegir.'};
  const buys=all.filter(item=>item.candidate.kind!=='hold').sort((a,b)=>rank(b,a));
  const [best,second]=buys;
  const base=baseline.metrics;
@@ -245,13 +275,297 @@ export function assessRun(state:GameState,estimate:EstimateRound=estimateBlindSu
   shop:fromShop?recommend(state,baseline!,evaluated,unresolved,later):null};
 }
 
+type PlanCandidate=ShopSequencePlan&{bossSale?:string};
+type RatedPlan=RoundRating&{candidate:PlanCandidate;threat:RoundRating|null};
+type ShopFollowUp=Extract<ShopRecommendation,{kind:'compare'}>;
+const jokerName=(id:string)=>ALL_JOKER_FACTS[id]?.name??id;
+const heldName=(state:GameStateV02,id:string)=>{
+ const joker=value(state.observed.jokers)?.find(item=>item.instanceId===id);
+ return joker?jokerName(joker.catalogId):id;
+};
+
+function labelStep(state:GameStateV02,action:ShopSequenceAction):string {
+ const shop=value(state.observed.shop);
+ const id='offerId'in action?action.offerId:undefined;
+ const card=shop?.cardOffers.find(item=>item.offerId===id);
+ if(action.type==='buy')return 'Compra '+(card?jokerName(card.catalogId):action.offerId);
+ if(action.type==='sell')return 'Vende '+heldName(state,action.instanceId);
+ if(action.type==='buy_voucher'){
+  const voucher=shop?.voucherOffers?.find(item=>item.offerId===id);
+  return 'Compra '+(VOUCHER_CATALOG.find(item=>item.id===voucher?.catalogId)?.name??'el vale');
+ }
+ if(action.type==='buy_pack'){
+  const pack=shop?.packOffers?.find(item=>item.offerId===id);
+  return 'Abre '+(BOOSTER_CATALOG.find(item=>item.id===pack?.catalogId)?.name??'el sobre');
+ }
+ if(action.type==='buy_consumable')return 'Compra '+(card?.label??'el consumible')+' para guardar';
+ if(action.type==='buy_use_consumable')return 'Compra y usa '+(card?.label??'el consumible');
+ if(action.type==='use_consumable'||action.type==='use_tarot'||action.type==='sell_consumable'){
+  const instanceId='instanceId'in action?action.instanceId:undefined;
+  const consumable=value(value(state.observed.jokerContext)?.consumables)?.find(item=>item.instanceId===instanceId);
+  return (action.type==='sell_consumable'?'Vende ':'Usa ')+(consumable?.catalogId??'el consumible');
+ }
+ if(action.type==='reroll')return 'Renueva la tienda';
+ return 'Resuelve el sobre';
+}
+
+function planLabels(state:GameStateV02,candidate:PlanCandidate):string[] {
+ const steps=candidate.actions.map((action,index)=>{
+  if(action.type==='sell'){
+   const acquisition=candidate.actions.slice(0,index).find(step=>step.type==='buy'&&step.instanceId===action.instanceId);
+   if(acquisition?.type==='buy'){
+    const offer=value(state.observed.shop)?.cardOffers.find(item=>item.offerId===acquisition.offerId);
+    if(offer)return 'Vende '+jokerName(offer.catalogId);
+   }
+  }
+  return labelStep(state,action);
+ });
+ if(candidate.bossSale)steps.push('Vende Luchador al entrar al jefe');
+ return steps.length?steps:['Conserva y sal'];
+}
+
+function ratePlan(candidate:PlanCandidate,estimate:EstimateRound,samples:Samples):RatedPlan|string {
+ const round=projectUpcomingRound(candidate.state);
+ if(typeof round==='string')return round;
+ const result=estimate(round,{
+  sampling:'comparison',comparisonSamples:samples,enteringFromShop:true,
+  ...(candidate.bossSale?{bossSale:candidate.bossSale}:{}),
+ });
+ return result.status==='estimated'?{candidate,estimate:result,metrics:summarize(result),threat:null}:result.reason;
+}
+
+function nextThreat(state:GameStateV02){
+ const next=value(state.observed.nextBlind),boss=value(state.observed.visibleBoss);
+ if(!next||next.kind==='boss'&&next.ante===8)return null;
+ if(boss?.ante===next.ante&&next.kind!=='boss'&&value(boss.bossId))return boss;
+ return nextBlindAfter(state,next);
+}
+
+function rateThreat(rated:RatedPlan,threat:NonNullable<ReturnType<typeof nextThreat>>,estimate:EstimateRound):RoundRating|null {
+ const {state}=rated.candidate;
+ const projected=projectUpcomingRound({...state,observed:{...state.observed,nextBlind:valueFact(threat)}});
+ if(typeof projected==='string')return null;
+ const result=estimate(projected,{sampling:'comparison',comparisonSamples:32,enteringFromShop:false});
+ return result.status==='estimated'?{candidate:{state},estimate:result,metrics:summarize(result)}:null;
+}
+
+function rankPlan(a:RatedPlan,b:RatedPlan):number {
+ return safetyGap(a.metrics,b.metrics)
+  ||(a.threat&&b.threat?safetyGap(a.threat.metrics,b.threat.metrics):0)
+  ||rank(a,b);
+}
+
+function wellSeparated(a:RatedPlan,b:RatedPlan):boolean {
+ if(safetyGap(a.metrics,b.metrics))return !needsMore(a,b);
+ if(a.threat&&b.threat&&safetyGap(a.threat.metrics,b.threat.metrics))return !needsMore(a.threat,b.threat);
+ return !needsMore(a,b);
+}
+
+function toShopPlan(state:GameStateV02,rated:RatedPlan):RankedShopPlan {
+ return {steps:planLabels(state,rated.candidate),balances:rated.candidate.balances,balance:value(rated.candidate.state.observed.money)??null,
+  next:rated.metrics,threat:rated.threat?.metrics??null};
+}
+
+function comparablePlans(a:RatedPlan,b:RatedPlan):boolean {
+ return rankPlan(a,b)===0||!wellSeparated(a,b);
+}
+
+function saleCount(item:RatedPlan):number {
+ return Number(!!item.candidate.bossSale)
+  +item.candidate.actions.filter(action=>action.type==='sell'||action.type==='sell_consumable'||action.type==='sell_pack_joker').length;
+}
+
+function preferFewerSalesAndMoreCash(a:RatedPlan,b:RatedPlan):number {
+ return saleCount(a)-saleCount(b)
+  ||(value(b.candidate.state.observed.money)??Number.MIN_SAFE_INTEGER)-(value(a.candidate.state.observed.money)??Number.MIN_SAFE_INTEGER)
+  ||a.candidate.actions.length-b.candidate.actions.length;
+}
+
+function missingShopInput(state:GameStateV02):ShopFollowUp|null {
+ const {money,jokers,jokerContext}=state.observed;
+ if(money.status==='unknown')return {kind:'compare',title:'Actualiza el saldo',reason:'Registra el dinero que tienes para comparar qué puedes comprar.'};
+ if(jokers.status==='unknown')return {kind:'compare',title:'Registra tus comodines',reason:'Confirma cuáles tienes o que sus espacios están vacíos.'};
+ const shelf=value(state.observed.shop);
+ if(!shelf||shelf.ignoredOtherOffers.length)return {kind:'compare',title:'Completa las ofertas',reason:'Añade las cartas, los vales y los sobres que ves en la tienda.'};
+ const card=shelf.cardOffers.find(offer=>offer.price.status==='unknown');
+ if(card&&card.kind!=='joker')return {kind:'compare',title:'Confirma el precio',reason:'Registra el precio visible de '+card.label+'.'};
+ const voucher=shelf.voucherOffers?.find(offer=>offer.price.status==='unknown');
+ const pack=shelf.packOffers?.find(offer=>offer.price.status==='unknown');
+ const price=(card??voucher??pack)?.price;
+ if(price?.status==='unknown'){
+  const name=card?jokerName(card.catalogId):voucher?VOUCHER_CATALOG.find(item=>item.id===voucher.catalogId)?.name??'el vale'
+   :BOOSTER_CATALOG.find(item=>item.id===pack?.catalogId)?.name??'el sobre';
+  const reason=card&&(card.edition.status==='unknown'||card.stickers.status==='unknown')
+   ?'Abre '+name+' y confirma su edición y pegatinas.'
+   :'Falta calcular el precio de '+name+'. '+price.reason;
+  return {kind:'compare',title:'Revisa el precio',reason};
+ }
+ if(value(jokerContext)?.consumables?.status==='unknown')return {kind:'compare',title:'Revisa tu bandeja',reason:'Abre la bandeja de arriba y entra en «Mis consumibles» para registrarlos o confirmar que está vacía.'};
+ return null;
+}
+
+function recommendedPlan(state:GameStateV02,base:RatedPlan,ranked:RatedPlan[],incomplete:boolean):{shop:ShopRecommendation;preferred:RankedShopPlan|null}{
+ const [leader,other]=ranked;
+ const compare=(title:string,reason:string):{shop:ShopRecommendation;preferred:null}=>({shop:{kind:'compare',title,reason},preferred:null});
+ const hold=(reason:string):{shop:ShopRecommendation;preferred:RankedShopPlan}=>({
+  shop:{kind:'hold',reason},preferred:toShopPlan(state,base),
+ });
+ if(!leader||!survived(leader.metrics))return compare(
+  incomplete?'Espera antes de gastar':'Busca un refuerzo',
+  'Los planes simulados quedan por debajo de la meta. Abre «Comparar planes» y revisa las opciones antes de gastar o salir.');
+ const keepingIsClose=leader===base||comparablePlans(leader,base);
+ if(keepingIsClose&&base.metrics.winsWithSpareHand>=base.metrics.samples*.75){
+  const {winsWithSpareHand,samples}=base.metrics;
+  return hold('Pasa a la siguiente ronda. Tu equipo ganó con manos de sobra en '+winsWithSpareHand+' de '+samples+' pruebas y las ofertas evaluadas no muestran una mejora clara.');
+ }
+ if(leader===base)return incomplete
+  ?compare('Guarda el dinero por ahora','Conservar es la mejor opción evaluada. Abre «Comparar planes» para ver qué falta revisar antes de salir.')
+  :hold('Conserva el dinero. Ningún plan comparable mejora el margen y el saldo.');
+ const close=keepingIsClose||!!other&&comparablePlans(leader,other);
+ // With a fragile baseline, break close calls among viable upgrades. Avoid
+ // selling existing effects first, then retain as much purchasing power as possible.
+ const best=close
+  ?ranked.filter(item=>item!==base&&survived(item.metrics)>0&&rankPlan(item,base)>0&&comparablePlans(leader,item)).sort(preferFewerSalesAndMoreCash)[0]??leader
+  :leader;
+ const before=base.metrics,after=best.metrics,preferred=toShopPlan(state,best);
+ const reason=close
+  ?(saleCount(best)?'Entre los refuerzos parejos, prioriza vender menos y guardar saldo. ':'Entre los refuerzos parejos, este deja más saldo sin vender. ')
+    +'Pasas la ciega en '+survived(after)+' de '+after.samples+' pruebas, frente a '+survived(before)+' al conservar.'
+  :survived(after)>survived(before)
+  ?'Pasa la próxima ciega en '+survived(after)+' de '+after.samples+' pruebas, frente a '+survived(before)+' al conservar.'
+  :safetyGap(after,before)>0?'Da más margen para superar la próxima ciega.'
+  :best.threat&&base.threat&&safetyGap(best.threat.metrics,base.threat.metrics)>0?'El equipo proyectado tiene más margen frente a la ciega posterior.'
+  :after.meanCashoutBalance!==null&&before.meanCashoutBalance!==null&&after.meanCashoutBalance>before.meanCashoutBalance?'Deja más dinero después del cobro simulado con margen comparable.'
+  :'Conserva más saldo con una supervivencia comparable.';
+ const first=best.candidate.actions[0];
+ if(!incomplete&&!close&&!best.candidate.bossSale&&best.candidate.actions.length===1&&preferred.balance!==null&&(first?.type==='buy'||first?.type==='buy_voucher')){
+  return {shop:{kind:'buy',offerKind:first.type==='buy'?'joker':'voucher',offerId:first.offerId,moneyAfter:preferred.balance,reason},preferred};
+ }
+ const visiblePurchase=!best.candidate.bossSale&&best.candidate.actions.length===1&&(first?.type==='buy'||first?.type==='buy_voucher')
+  ?{offerId:first.offerId,kind:first.type==='buy'?'joker' as const:'voucher' as const}:undefined;
+ return {shop:{kind:'plan',title:preferred.steps.join(' → '),moneyAfter:preferred.balance,partial:incomplete||close,reason,
+  ...(visiblePurchase?{visiblePurchase}:{})},preferred};
+}
+
+function collapseEquivalentPlans(candidates:PlanCandidate[]):PlanCandidate[] {
+ const unique=new Map<string,PlanCandidate>();
+ for(const plan of candidates){
+  const {shop:_shop,...observed}=plan.state.observed;
+  // The next round reads the current build, not the stock left on exit.
+  // Keep ordered physical cards, effects, counters, balance and the sale.
+  const key=JSON.stringify(canonical([observed,plan.state.phase,plan.state.phaseData,plan.bossSale??null]));
+  const current=unique.get(key);
+  if(!current||plan.actions.length<current.actions.length)unique.set(key,plan);
+ }
+ return [...unique.values()];
+}
+
+function bestSearch(reveals:ShopReveal[],objective:ShopPlan|undefined):ShopRecommendation|null {
+ const renewal=reveals.find(reveal=>reveal.kind==='reroll'&&reveal.conditional);
+ if(!renewal||!objective||objective.need==='save'||renewal.price!==0&&objective.purchaseReserve===undefined)return null;
+ return {kind:'reroll',reason:renewal.reason+' '+renewal.nextObservation};
+}
+
+/** Compare executable shop plans without saving their hypothetical results. */
+export function assessRunWithShopPlans(state:GameState,estimate:EstimateRound=estimateBlindSurvival,timeBudgetMs=Infinity,objective?:ShopPlan):RunAssessment {
+ if(state.schemaVersion!=='0.2'||state.phase!=='shop')return assessRun(state,estimate,timeBudgetMs);
+ const started=performance.now(),hasTime=()=>performance.now()-started<timeBudgetMs;
+ const report=enumerateShopSequences(state);
+ const reveals=inspectShopReveals(state,objective?.purchaseReserve===undefined?{}:{minimumReserve:objective.purchaseReserve});
+ const next=value(state.observed.nextBlind),recorded=value(state.observed.shop);
+ const candidates=collapseEquivalentPlans(report.plans.flatMap(plan=>{
+  const luchador=next?.kind==='boss'&&value(next.bossId)&&value(plan.state.observed.jokers)?.find(joker=>joker.catalogId==='luchador');
+  return luchador?[plan,{...plan,bossSale:luchador.instanceId}]:[plan];
+ }));
+ const pending=new Set(report.blocked.filter(branch=>branch.status==='unknown').flatMap(branch=>branch.errors.map(error=>error.message)));
+ if(!recorded||recorded.ignoredOtherOffers.length)pending.add('Completa el registro de las ofertas visibles.');
+ for(const branch of report.observations.filter(option=>option.actions.length>1)){
+  const step=branch.actions.map(action=>labelStep(state,action)).join(' → ');
+  pending.add(step+': vuelve a comparar tras registrar '+(branch.reason==='pack_contents'?'el contenido del sobre':'las nuevas ofertas')+'.');
+ }
+ let incomplete=report.truncated||!recorded||!!recorded.ignoredOtherOffers.length||report.blocked.some(branch=>branch.status==='unknown');
+ let evaluated:RatedPlan[]=[];
+ const baselinePlan=candidates[0]??{actions:[],state,balances:[]};
+ for(const candidate of candidates.length?candidates:[baselinePlan]){
+  if(evaluated.length&&!hasTime()){
+   pending.add('Quedan planes sin simular dentro del tiempo de cálculo.');
+   incomplete=true;
+   break;
+  }
+  const rating=ratePlan(candidate,estimate,32);
+  if(typeof rating==='string'){pending.add(rating);incomplete=true;}
+  else evaluated.push(rating);
+  if(candidate===baselinePlan&&typeof rating==='string'){
+   const shopComparison={plans:[],reveals,pending:[...pending],incomplete:true,threatLabel:null,preferred:null};
+   const reason=rating.startsWith('Falta un resultado explícito')
+    ?'Un efecto aleatorio del equipo aún queda fuera de la simulación. Abre «Comparar planes» para ver cuál.'
+    :rating;
+   const missing=state.observed.money.status==='unknown'||state.observed.jokers.status==='unknown'?missingShopInput(state):null;
+   return {diagnosis:{priority:null,reason,next:null,later:null,limitations:[...pending]},
+    shop:missing??{kind:'compare',title:'Espera antes de gastar',reason},shopComparison};
+  }
+ }
+ if(evaluated.length<=4&&!report.truncated){
+  for(const samples of [64,128] as const){
+   const base=evaluated[0]!, [best,second]=[...evaluated].sort((a,b)=>rank(b,a));
+   if(!best||!second||!hasTime()||!needsMore(best,second)&&!needsMore(best,base))break;
+   const refined:RatedPlan[]=[];
+   for(const item of evaluated){
+    if(!hasTime())break;
+    const next=ratePlan(item.candidate,estimate,samples);
+    if(typeof next==='string')break;
+    refined.push(next);
+   }
+   if(refined.length!==evaluated.length)break;
+   evaluated=refined;
+  }
+ }
+ const base=evaluated[0]!;
+ const threat=nextThreat(state);
+ if(threat&&stable(base.metrics)&&hasTime()){
+  for(const item of evaluated){
+   if(!stable(item.metrics))continue;
+   if(!hasTime()){
+    pending.add('Quedan planes sin contrastar con la ciega posterior.');
+    incomplete=true;
+    break;
+   }
+   item.threat=rateThreat(item,threat,estimate);
+  }
+  const peers=evaluated.filter(item=>stable(item.metrics));
+  if(peers.some(item=>!item.threat)){
+   pending.add('La ciega posterior no se pudo comparar para todos los planes con margen.');
+   for(const item of peers)item.threat=null;
+  }else pending.add('La ciega posterior usa el equipo de cada plan sin compras posteriores ni crecimiento futuro supuesto.');
+ }
+ if(report.truncated)pending.add('Hay secuencias legales fuera del límite de búsqueda.');
+ const ranked=[...evaluated].sort((a,b)=>rankPlan(b,a)||a.candidate.actions.length-b.candidate.actions.length);
+ const later=threat&&base.threat?{ante:threat.ante,kind:threat.kind,estimate:base.threat.metrics}:null;
+ const result=recommendedPlan(state,base,ranked,incomplete);
+ const missing=incomplete?missingShopInput(state):null;
+ if(result.shop.kind==='compare'&&missing)result.shop=missing;
+ if(result.shop.kind==='plan'&&incomplete)result.shop.reason+=' '+(missing?.reason??'Hay opciones pendientes en «Comparar planes».');
+ if(result.shop.kind==='compare'&&!incomplete&&!survived(ranked[0]!.metrics)){
+  const option=bestSearch(reveals,objective)??conditionalPack(state);
+  if(option)result.shop=option;
+ }
+ const limitations=[...pending];
+ if(evaluated.some(item=>value(item.candidate.state.observed.jokers)?.some(joker=>joker.catalogId==='misprint')))
+  limitations.push('Mala impresión se evaluó con tiradas simuladas de +0 a +'+MISPRINT_MAX_MULT+' Mult por mano.');
+ if(reveals.some(item=>item.conditional))limitations.push('Renovar o abrir un sobre cambia las opciones. Los resultados de esa revelación quedan pendientes.');
+ return {diagnosis:{...priority(state,base.metrics,later),next:base.metrics,later,limitations},
+  shop:result.shop,shopComparison:{plans:ranked.map(item=>toShopPlan(state,item)),reveals,pending:limitations,incomplete,
+   threatLabel:threat&&base.threat?'Ante '+threat.ante+' · '+(threat.kind==='boss'?'Jefe':threat.kind==='big'?'Ciega grande':'Ciega pequeña'):null,
+   preferred:result.preferred}};
+}
+
 /** The scoring cache is separate from the offer list. Preserve the original
  * facts in the key when they carry information about engine coverage. */
 export function cachedRunEstimator():EstimateRound {
  const cache=new Map<string,Map<Samples,BlindSurvivalEstimate>>();
  return (state,options)=>{
   const {shop:_offers,...observed}=state.observed;
-  const key=JSON.stringify(canonical([RUN_DIAGNOSIS_POLICY,state.rulesetId,state.schemaVersion,state.phase,observed,options.enteringFromShop]));
+  const key=JSON.stringify(canonical([RUN_DIAGNOSIS_POLICY,state.rulesetId,state.schemaVersion,state.phase,observed,options.enteringFromShop,options.bossSale??null]));
   const series=cache.get(key)??new Map<Samples,BlindSurvivalEstimate>();
   const saved=series.get(options.comparisonSamples);
   if(saved)return saved;

@@ -170,3 +170,13 @@ button,.file{min-height:44px;padding:10px 15px;border:1px solid #ff9780;border-r
 .voucher-dialog{max-width:420px}.voucher-dialog>.voucher-art{float:left;margin:0 16px 12px 0}.voucher-dialog p{clear:both}.voucher-dialog .toolbar{margin-top:20px}.voucher-dialog>small{display:block}
 @container app-landscape (max-width:1200px) {.voucher-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @container app-landscape (max-width:540px) {.voucher-panel{padding:12px}.voucher-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.voucher-controls{align-items:flex-start}.voucher-controls small{max-width:175px}.voucher-tile{gap:6px;padding:6px}}
+body[data-pack-open] #app-shell {
+  background: radial-gradient(ellipse at 50% 10%, #294a47, #142c32 72%);
+}
+body[data-pack-open] #main {
+  max-width: 1100px;
+  padding: clamp(12px, 3cqh, 30px) clamp(12px, 4cqw, 38px);
+}
+body[data-pack-open] :is(#main>.page-heading, #main>.workspace-footer, #table-view>:not(#pack-panel)) {
+  display: none;
+}

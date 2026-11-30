@@ -1,7 +1,8 @@
 import {standardDeck} from './initial.js';
 import type {Card} from './initial.js';
+import {stakeDefinition} from './stakes.js';
 
-/** Declarative conditions: 1.0.1o-FULL / White Stake, L03. Templates, never patches to a running game. */
+/** Declarative starting conditions in 1.0.1o-FULL. */
 export type Resource = 'hands'|'discards'|'handSize'|'jokerSlots'|'startingMoney'|'consumableSlots'|'shopSlots';
 export type Category = 'joker'|'tarot'|'planet'|'spectral'|'playingCard';
 export type DeckCondition =
@@ -31,12 +32,12 @@ export const DECK_PROFILES = {
  yellow:{name:'Baraja amarilla',effect:'+$10 al iniciar la partida.',conditions:[add('startingMoney',10)],engine:true,limitation:''},
  green:{name:'Baraja verde',effect:'Sin intereses. $2 por mano y $1 por descarte sobrantes.',conditions:[{when:'cashout',kind:'income',perHand:2,perDiscard:1,interest:false}],engine:true,limitation:''},
  black:{name:'Baraja negra',effect:'−1 mano por ronda; +1 espacio de comodín.',conditions:[add('hands',-1),add('jokerSlots',1)],engine:true,limitation:''},
- magic:{name:'Baraja mágica',effect:'Inicia con Crystal Ball y dos The Fool.',conditions:[grant('voucher','v_crystal_ball'),grant('tarot','c_fool',2)],engine:false,limitation:'Falta integrar inventario y uso de consumibles/vales en H2.'},
- nebula:{name:'Baraja nebulosa',effect:'Inicia con Telescope; −1 espacio de consumible.',conditions:[grant('voucher','v_telescope'),add('consumableSlots',-1)],engine:false,limitation:'Falta integrar vales y apertura de sobres celestiales en H2.'},
- ghost:{name:'Baraja fantasma',effect:'Espectrales en la tienda (peso 2); inicia con Hex.',conditions:[{when:'shop_generation',kind:'weight',category:'spectral',value:2},grant('spectral','c_hex')],engine:false,limitation:'Falta integrar inventario y uso de espectrales en H2.'},
+ magic:{name:'Baraja mágica',effect:'Inicia con Crystal Ball y dos The Fool.',conditions:[grant('voucher','v_crystal_ball'),grant('tarot','c_fool',2)],engine:true,limitation:'El resultado de The Fool depende de los consumibles usados y de la evidencia disponible.'},
+ nebula:{name:'Baraja nebulosa',effect:'Inicia con Telescope; −1 espacio de consumible.',conditions:[grant('voucher','v_telescope'),add('consumableSlots',-1)],engine:true,limitation:'Telescope cambia la oferta celestial. El asesor usa el contenido observado cuando se abre el sobre.'},
+ ghost:{name:'Baraja fantasma',effect:'Espectrales en la tienda (peso 2); inicia con Hex.',conditions:[{when:'shop_generation',kind:'weight',category:'spectral',value:2},grant('spectral','c_hex')],engine:true,limitation:'Registra el resultado de Hex en la partida. La generación espectral queda fuera de la proyección de stock.'},
  abandoned:{name:'Baraja abandonada',effect:'40 cartas iniciales; sin J, Q ni K.',conditions:[{when:'run_start',kind:'composition',mode:'remove_faces'}],engine:true,limitation:'Requiere composición actual explícita; la plantilla de 40 cartas debe confirmarse.'},
  checkered:{name:'Baraja cuadriculada',effect:'26 picas y 26 corazones iniciales.',conditions:[{when:'run_start',kind:'composition',mode:'red_black_suits'}],engine:true,limitation:'Requiere composición explícita con un identificador por copia.'},
- zodiac:{name:'Baraja del zodíaco',effect:'Inicia con Tarot Merchant, Planet Merchant y Overstock.',conditions:[grant('voucher','v_tarot_merchant'),grant('voucher','v_planet_merchant'),grant('voucher','v_overstock_norm')],engine:false,limitation:'Falta integrar vales y ofertas no comodín en H2.'},
+ zodiac:{name:'Baraja del zodíaco',effect:'Inicia con Tarot Merchant, Planet Merchant y Overstock.',conditions:[grant('voucher','v_tarot_merchant'),grant('voucher','v_planet_merchant'),grant('voucher','v_overstock_norm')],engine:true,limitation:'Registra las ofertas observadas, incluidas las cartas adicionales de Overstock.'},
  painted:{name:'Baraja pintada',effect:'+2 cartas en mano; −1 espacio de comodín.',conditions:[add('handSize',2),add('jokerSlots',-1)],engine:true,limitation:''},
  anaglyph:{name:'Baraja anaglifo',effect:'Gana un Double Tag después de cada jefe derrotado.',conditions:[{when:'boss_defeated',kind:'grant_tag',id:'tag_double',count:1}],engine:true,limitation:'Confirma las etiquetas pendientes cuando no se conozca la cola anterior.'},
  plasma:{name:'Baraja de plasma',effect:'Equilibra fichas y Mult al final; objetivos de ciega ×2.',conditions:[{when:'blind_target',kind:'multiply',factor:2},{when:'final_scoring',kind:'floor_average'}],engine:true,limitation:''},
@@ -45,9 +46,10 @@ export const DECK_PROFILES = {
 export type DeckId=keyof typeof DECK_PROFILES;
 export type SupportedDeck={[Id in DeckId]:(typeof DECK_PROFILES)[Id]['engine'] extends true?Id:never}[DeckId];
 export function deckProfile(id:string):Profile|undefined{return Object.hasOwn(DECK_PROFILES,id)?DECK_PROFILES[id as DeckId]:undefined;}
-export function resolveDeck(id:string){
+export function resolveDeck(id:string,stakeId='white'){
  const profile=deckProfile(id);if(!profile)throw new Error(`Baraja desconocida: ${id}`);
- const values:Record<Resource,number>={hands:4,discards:3,handSize:8,jokerSlots:5,startingMoney:4,consumableSlots:2,shopSlots:2};
+ const stake=stakeDefinition(stakeId);if(!stake)throw new Error(`Dificultad desconocida: ${stakeId}`);
+ const values:Record<Resource,number>={hands:4,discards:3+stake.discardModifier,handSize:8,jokerSlots:5,startingMoney:4,consumableSlots:2,shopSlots:2};
  const shopWeights:Record<Category,number>={joker:20,tarot:4,planet:4,spectral:0,playingCard:0};
  const initialItems:{itemType:'voucher'|'tarot'|'spectral';id:string;count:number}[]=[];
  const conditions=structuredClone([...profile.conditions]);

@@ -1,14 +1,20 @@
+import {RANKS} from '../catalog/initial.js';
 import {effectChoiceSchema} from './effect-choices.js';
-import {jokerSchema} from './legacy-model.js';
+import {cardSchema,jokerSchema} from './legacy-model.js';
 import {array,boolean,enumeration,fact,integer,object,text,union} from './schema.js';
 import type {Infer} from './schema.js';
 
 /** Recorded pack facts. Prices, contents and outcomes are never generated here. */
 export const packOfferSchema=object({offerId:text(),catalogId:text(),price:fact(integer(0))},{couponed:boolean});
 export type PackOffer=Infer<typeof packOfferSchema>;
+export const UNRESOLVED_STANDARD_STONE='standard_stone_unknown';
+const observedStone=object({edition:text(),seal:text()},{rank:enumeration(...RANKS),suit:enumeration('S','H','D','C')});
 export const packEntrySchema=union(
  object({entryId:text(),kind:enumeration('joker'),joker:jokerSchema}),
- union(object({entryId:text(),kind:enumeration('planet'),catalogId:text()}),union(object({entryId:text(),kind:enumeration('tarot'),catalogId:text()}),object({entryId:text(),kind:enumeration('unsupported'),catalogId:text()})))
+ union(
+  object({entryId:text(),kind:enumeration('playing_card'),card:cardSchema}),
+  union(object({entryId:text(),kind:enumeration('planet'),catalogId:text()}),union(object({entryId:text(),kind:enumeration('tarot'),catalogId:text()}),object({entryId:text(),kind:enumeration('unsupported'),catalogId:text()},{stone:observedStone})))
+ )
 );
 export type PackEntry=Infer<typeof packEntrySchema>;
 export const packContextSchema=object({

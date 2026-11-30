@@ -1,12 +1,12 @@
 import {VOUCHER_CATALOG} from '../catalog/voucher-catalog.js';
-import {supportsVoucher,voucherResources,VOUCHER_EFFECTS} from '../catalog/vouchers.js';
+import {supportsVoucher,VOUCHER_EFFECTS} from '../catalog/vouchers.js';
 import {jokerResourceDelta} from '../catalog/joker-resources.js';
 import {checkJsonValue,isObject} from '../state/schema.js';
 import {validateState} from '../state/validation.js';
 import type {JokerInstance} from '../state/model.js';
 import {bankBalance,creditLimit} from './economic-jokers.js';
 import {historyResourceDelta} from './history-jokers.js';
-import {fail,guardPendingTags,inventory,need,run,safe,stateInput,valueFact} from './core.js';
+import {fail,guardPendingTags,inventory,need,profileResources,run,safe,stateInput,valueFact} from './core.js';
 import type {EngineOptions,EngineResult} from './core.js';
 import type {Mutation,ShopChange} from './shop.js';
 import {quoteShopPrice,repriceShopOffers} from './shop-pricing.js';
@@ -49,7 +49,7 @@ export function applyVoucherPurchase(input:unknown,action:VoucherPurchaseAction,
    if(effect.jokerSlots)need(state.observed.resources.jokerSlots,'$.observed.resources.jokerSlots');
    if(state.observed.resources.jokerSlots.status==='known')jokers=inventory(state,true);
    else{
-    const expected=voucherResources(need(state.observed.deckId,'$.observed.deckId'),owned).jokerSlots+physical.filter(joker=>need(joker.edition,'$.jokers.edition')==='negative').length;
+    const expected=profileResources(state).jokerSlots+physical.filter(joker=>need(joker.edition,'$.jokers.edition')==='negative').length;
     // This derived capacity is used only to validate physical compatibility.
     // The unknown observed capacity stays unknown in the returned projection.
     jokers=inventory({...state,observed:{...state.observed,resources:{...state.observed.resources,jokerSlots:valueFact(expected)}}},true);
@@ -64,7 +64,7 @@ export function applyVoucherPurchase(input:unknown,action:VoucherPurchaseAction,
   // hand-size counter, and interest/Blank do not depend on round resources.
   if(roundField){
    guardPendingTags(state,'resources');
-   const base=voucherResources(need(state.observed.deckId,'$.observed.deckId'),owned);
+   const base=profileResources(state);
    const delta=jokerResourceDelta(jokers!.map(joker=>joker.catalogId));
    const expected=roundField==='handsPerRound'?base.hands+delta.hands:roundField==='discardsPerRound'?base.discards+delta.discards:base.handSize+delta.handSize+historyResourceDelta(jokers!).handSize;
    roundBefore=need(state.observed.resources[roundField],'$.observed.resources.'+roundField);

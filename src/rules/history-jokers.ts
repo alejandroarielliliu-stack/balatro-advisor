@@ -2,7 +2,7 @@ import {HISTORY_COUNTERS,historyJoker} from '../catalog/history-jokers.js';
 import {HAND_BASES,rankValue,standardDeck} from '../catalog/initial.js';
 import type {Card,HandId} from '../catalog/initial.js';
 import type {GameState,JokerInstance} from '../state/model.js';
-import {fail,need,safe,valueFact} from './core.js';
+import {fail,need,perishableRoundsLeft,safe,valueFact} from './core.js';
 import type {Trace} from './core.js';
 import {effectiveJokers} from './joker-context.js';
 import type {EffectBonus,EffectChoice,FullEventInput,FullJokerContext,FullJokerInput} from './full-joker-contract.js';
@@ -164,7 +164,7 @@ export function historyEvent(input:FullEventInput):HistoryEventResult{
    if(j.catalogId==='rocket'){
     input.use(historyRule);const blind=need(input.state.observed.nextBlind,'$.observed.nextBlind');
     if(blind.kind==='boss')setCounter(j,'dollars',counter(j,'dollars')+2,input.trace);
-    if(input.won)result.cashoutBonus+=counter(j,'dollars');
+    if(input.won&&perishableRoundsLeft(j)!==1)result.cashoutBonus+=counter(j,'dollars');
    }
    if(j.catalogId==='turtle_bean'){
     input.use(historyRule);const before=counter(j,'hSize');

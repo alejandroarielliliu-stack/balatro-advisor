@@ -47,7 +47,7 @@ const optionSchema=object({},{requireObserved:boolean,maxCandidates:integer(1,AR
 const invalid=(code:string,message:string,path='$arcanaChoices'):Result<never>=>({ok:false,errors:[{path,code,message}]});
 const optionErrors=(options:ArcanaChoiceOptions)=>{const errors=checkJsonValue(options);if(!errors.length)optionSchema.check(options,'$options',errors);return errors;};
 const identity=(entryId:string,targets:readonly string[])=>'entry:'+encodeURIComponent(entryId)+':targets:'+targets.slice().sort().map(encodeURIComponent).join(',');
-const entryName=(entry:PackEntry)=>entry.kind==='joker'?entry.joker.catalogId:tarotUseDefinition(entry.catalogId)?.name??entry.catalogId;
+const entryName=(entry:PackEntry)=>entry.kind==='joker'?entry.joker.catalogId:entry.kind==='playing_card'?'Naipe de un sobre Estándar':tarotUseDefinition(entry.catalogId)?.name??entry.catalogId;
 
 /** Unordered, nonempty subsets in recorded hand order; permutations are not new targets. */
 function* subsets(ids:readonly string[],maximum:number):Generator<string[]>{

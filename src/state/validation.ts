@@ -51,13 +51,17 @@ export function validateCurrentState(input: unknown): Result<GameStateV02> {
       selected.add(id);
     });
     if(context.contents.status==='known'){
-      const entryIds=new Set<string>(),jokerIds=new Set<string>();
+      const entryIds=new Set<string>(),jokerIds=new Set<string>(),cardIds=new Set<string>();
       context.contents.value.forEach((entry,index)=>{
         if(entryIds.has(entry.entryId))issue(errors,`${path}.contents.value[${index}].entryId`,'duplicate_id','Las entradas del sobre necesitan identificadores únicos.');
         entryIds.add(entry.entryId);
         if(entry.kind==='joker'){
           if(jokerIds.has(entry.joker.instanceId))issue(errors,`${path}.contents.value[${index}].joker.instanceId`,'duplicate_id','Las instancias de comodines del sobre necesitan identificadores únicos.');
           jokerIds.add(entry.joker.instanceId);
+        }
+        if(entry.kind==='playing_card'){
+          if(cardIds.has(entry.card.instanceId))issue(errors,`${path}.contents.value[${index}].card.instanceId`,'duplicate_id','Los naipes del sobre necesitan identificadores únicos.');
+          cardIds.add(entry.card.instanceId);
         }
       });
       context.selectedEntryIds.forEach((id,index)=>{

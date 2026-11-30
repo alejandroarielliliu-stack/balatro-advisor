@@ -40,6 +40,8 @@ const survivalShopFixture=(rank,extraChips,ownedId)=>{
   state.observed.deck=known({cards:[{instanceId:'scoring-card',rank,suit:'S',enhancement:'none',seal:'none',edition:'base',extraChips}]});
   if(ownedId)state.observed.jokers=known([freshJokerInstance(ownedId,'owned','base',state)]);
   state.observed.shop=known({shopId:'compared-offers',cardOffers:[],ignoredOtherOffers:[]});
+  // These controlled scoring fixtures have an observed empty consumable tray.
+  state.observed.jokerContext.value.consumables=known([]);
  }
  return JSON.stringify(saved);
 };
@@ -54,6 +56,8 @@ const extraHandShopFixture=()=>{
    instanceId:'copied-king-'+index,rank:'K',suit:'S',enhancement:'none',seal:'none',edition:'base',extraChips:5
   }))});
   state.observed.shop=known({shopId:'extra-hand',cardOffers:[],ignoredOtherOffers:[]});
+  // These controlled scoring fixtures have an observed empty consumable tray.
+  state.observed.jokerContext.value.consumables=known([]);
  }
  return JSON.stringify(saved);
 };
@@ -348,11 +352,11 @@ try{
  await shopAdviceReady(q);
  assert.equal(await q.locator('[data-offer-preference]').count(),1);
  assert.equal(await q.locator('#game-shop [data-advised-action]').count(),0,'The suggested Joker gets the only green recommendation in the shop');
- assert.equal(await tile.locator('.game-shop-preferred-mark').innerText(),'✓','A complete comparison retains its verified check mark');
+ assert.equal(await tile.locator('.game-shop-preferred-mark').count(),0,'The green recommendation has no check mark');
  await observe(q,'pack','buffoon-normal',4);
  await preferredOffer(q,plain);
  await shopAdviceReady(q);
- assert.equal(await q.locator('.game-shop-preferred-mark').count(),1,'An unopened pack does not narrow the Joker comparison');
+ assert.equal(await q.locator('[data-offer-preference="compared"]').count(),1,'An unopened pack does not narrow the Joker comparison');
  assert.equal(await q.locator('[data-game-shop-kind="pack"][data-offer-preference]').count(),0);
  const beforeReason=await raw(q);await openOffer(q,plain);assert.match(await activeEditor(q).innerText(),/\+4\s+(?:mult|multi)/i,'The card detail shows the catalog effect');
  assert.equal(await raw(q),beforeReason);await modifier(q,'edition','unknown');await closeInline(q);await q.locator('#shop-joker-detail').waitFor({state:'hidden'});
@@ -364,7 +368,7 @@ try{
  // 16,500; a fifth hand from Grabber can. Golden Joker cannot add points.
  const voucherComparison=await session(undefined,extraHandShopFixture()),vc=voucherComparison.page;await continueRun(vc);
  const emptyAdviceRaw=await raw(vc);
- await vc.locator('#run-diagnosis-priority').filter({hasText:'Supervivencia'}).waitFor({state:'visible'});
+ await vc.locator('.blind-speech[data-run-priority="survival"]').waitFor({state:'visible'});
  assert.equal(await vc.locator('[data-game-shop-empty="false"]').count(),0);
  assert.equal(await raw(vc),emptyAdviceRaw,'Diagnosing the blind in an empty shop does not write');
  await observe(vc,'joker','golden_joker',6);
@@ -457,7 +461,8 @@ try{
  const guide=await session(desktop,shopFixture(true),'reduce',false),g=guide.page;await continueRun(g);
  await observe(g,'joker','joker',2);await observe(g,'joker','golden_joker',6);
  const plan=async(page,need,reserve='',quote='5',complete=true)=>{
-  await page.locator('#game-shop-plan').click();await page.locator('#shop-plan-dialog').waitFor({state:'visible'});
+  await page.locator('#game-shop-details').click();await page.locator('#store-shop-plan').click();
+  await page.locator('#shop-plan-dialog').waitFor({state:'visible'});
   await page.locator('#shop-plan-need').selectOption(need);
   if(['score','economy'].includes(need))await page.locator('#shop-plan-reserve').fill(reserve);
   const quoteInput=page.locator('#game-shop-quoted-cost');
@@ -467,6 +472,7 @@ try{
   }
   await page.locator('#shop-plan-complete').setChecked(complete);
   await page.locator('#shop-plan-apply').click();await page.locator('#shop-plan-dialog').waitFor({state:'hidden'});
+  await page.locator('#run-journey a[href="#blind"]').click();await shopReady(page);
  };
  await plan(g,'score');
  await shopAdviceReady(g);

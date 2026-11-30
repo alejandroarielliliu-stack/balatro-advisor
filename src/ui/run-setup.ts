@@ -1,4 +1,5 @@
 import {DECK_PROFILES,deckDefinition,deckProfile} from '../catalog/decks.js';
+import {STAKE_IDS,STAKE_PROFILES} from '../catalog/stakes.js';
 import type {Fact,GameState} from '../state/model.js';
 import {deckArt,stakeArt} from './deck-art.js';
 import {layoutPoint} from './orientation.js';
@@ -6,7 +7,7 @@ import type {RunStartBridge} from './run-start-bridge.js';
 
 const deckOrder=['red','blue','yellow','green','black','magic','nebula','ghost','abandoned','checkered','zodiac','painted','anaglyph','plasma','erratic'] as const;
 const decks=deckOrder.map(id=>[id,DECK_PROFILES[id]] as const);
-const stakes=[['white','Blanca'],['red','Roja'],['green','Verde'],['black','Negra'],['blue','Azul'],['purple','Morada'],['orange','Naranja'],['gold','Dorada']] as const;
+const stakes=STAKE_IDS.map(id=>[id,STAKE_PROFILES[id].name] as const);
 type Tab='new'|'continue'|'challenges';
 const el=<K extends keyof HTMLElementTagNameMap>(tag:K,text='',className='')=>{const e=document.createElement(tag);e.textContent=text;e.className=className;return e;};
 const known=<T>(fact:Fact<T>|undefined)=>fact?.status==='known'?fact.value:undefined;
@@ -124,9 +125,9 @@ export function mountRunSetup(menu:HTMLElement,bridge:RunStartBridge){
   play.textContent='JUGAR';play.disabled=false;
   if(tab==='new'){
    const [id,p]=decks[deck]!;portrait.replaceChildren(deckArt(id,p.name));deckName.textContent=p.name;deckEffect.replaceChildren(deckDescription(p.effect));
-   const [stakeId,name]=stakes[stake]!;chip.replaceChildren(stakeArt(stakeId,name));stakeName.textContent='Apuesta '+name.toLowerCase();stakeEffect.textContent=stake===0?'Dificultad base':'Aún no compatible';
+   const [stakeId,name]=stakes[stake]!;chip.replaceChildren(stakeArt(stakeId,name));stakeName.textContent='Apuesta '+name.toLowerCase();stakeEffect.textContent=STAKE_PROFILES[stakeId].effect;
    dotInputs.deck.forEach((input,index)=>input.checked=index===deck);dotInputs.stake.forEach((input,index)=>input.checked=index===stake);
-   const limitation=!deckDefinition(id)?'Esta baraja todavía no permite iniciar una partida.':stake!==0?'Esta dificultad todavía no permite iniciar una partida.':snapshot.loadFailed?'Recupera la copia de la partida desde Continuar.':snapshot.dirty?'Hay cambios pendientes en la partida actual.':!snapshot.writable?'Esta pestaña está en modo de lectura.':'';
+   const limitation=!deckDefinition(id)?'Esta baraja todavía no permite iniciar una partida.':snapshot.loadFailed?'Recupera la copia de la partida desde Continuar.':snapshot.dirty?'Hay cambios pendientes en la partida actual.':!snapshot.writable?'Esta pestaña está en modo de lectura.':'';
    play.disabled=!!limitation;error.textContent=limitation;play.setAttribute('aria-describedby','setup-error');
   }else{
    summary.replaceChildren();
@@ -140,7 +141,7 @@ export function mountRunSetup(menu:HTMLElement,bridge:RunStartBridge){
   if(seeded.checked&&!seed.value.trim()){error.textContent='Introduce la semilla o desmarca «Con semilla».';seed.focus();return;}
   if(starting)return;
   starting=true;
-  const [deckId]=decks[deck]!;const problem=bridge.requestStart({deckId,profileConfirmed:true,replaceConfirmed:true,...(seeded.checked?{seed:seed.value.trim()}: {})},()=>{location.hash='blind';});if(problem){starting=false;error.textContent=problem;}
+  const [deckId]=decks[deck]!,[stakeId]=stakes[stake]!;const problem=bridge.requestStart({deckId,stakeId,profileConfirmed:true,replaceConfirmed:true,...(seeded.checked?{seed:seed.value.trim()}: {})},()=>{location.hash='blind';});if(problem){starting=false;error.textContent=problem;}
  };
  let drag:{id:number;x:number;y:number;moved:boolean}|null=null,suppressClick=false;
  function gestures(stage:HTMLElement,kind:'deck'|'stake'){
@@ -160,5 +161,5 @@ export function mountRunSetup(menu:HTMLElement,bridge:RunStartBridge){
   panel.style.setProperty('--setup-scale',String(scale));
  };
  const observer=new ResizeObserver(resize);observer.observe(menu);
- return {setOpen(value:boolean){if(open===value)return;open=value;starting=false;pasteRevision++;host.hidden=!value;for(const child of Array.from(menu.children))if(child!==host&&child instanceof HTMLElement&&!child.matches('canvas,.menu-vignette,.menu-scanlines'))child.inert=value;menu.dataset.setupOpen=String(value);if(value){tab='new';if(!initialized){const current=bridge.snapshot().record?.state.observed.deckId;if(current?.status==='known'){const index=decks.findIndex(([id])=>id===current.value);if(index>=0)deck=index;}initialized=true;}render();resize();buttons.get(tab)!.focus({preventScroll:true});}},focus(){buttons.get(tab)!.focus({preventScroll:true});}};
+ return {setOpen(value:boolean){if(open===value)return;open=value;starting=false;pasteRevision++;host.hidden=!value;for(const child of Array.from(menu.children))if(child!==host&&child instanceof HTMLElement&&!child.matches('canvas,.menu-vignette,.menu-scanlines'))child.inert=value;menu.dataset.setupOpen=String(value);if(value){tab='new';if(!initialized){const current=bridge.snapshot().record?.state.observed,deckId=known(current?.deckId),stakeId=known(current?.stakeId);const deckIndex=decks.findIndex(([id])=>id===deckId),stakeIndex=stakes.findIndex(([id])=>id===stakeId);if(deckIndex>=0)deck=deckIndex;if(stakeIndex>=0)stake=stakeIndex;initialized=true;}render();resize();buttons.get(tab)!.focus({preventScroll:true});}},focus(){buttons.get(tab)!.focus({preventScroll:true});}};
 }

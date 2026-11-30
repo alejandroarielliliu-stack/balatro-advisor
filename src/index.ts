@@ -66,3 +66,5 @@ export type {PackChange} from './rules/pack-shop.js';
 export type {PackAction,PackOffer,PackEntry,PackContext} from './state/pack-contract.js';
 export {applyPlanetUse,PLANET_HANDS} from './rules/planet.js';
 export type {PackCapability} from './advisor/decision.js';
+export {assessRunWithShopPlans} from './advisor/run-diagnosis.js';
+export type {RankedShopPlan,ShopPlanComparison,RunAssessment} from './advisor/run-diagnosis.js';

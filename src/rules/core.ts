@@ -3,9 +3,10 @@ import {historyBoss,historyResourceDelta} from './history-jokers.js';
 import {counterSpecs} from '../catalog/joker-counters.js';
 import {advancedJoker} from '../catalog/advanced-jokers.js';
 import {jokerResourceDelta} from '../catalog/joker-resources.js';
-import {supportedVouchers,voucherResources} from '../catalog/vouchers.js';
+import {supportedOwnedVouchers,voucherResources} from '../catalog/vouchers.js';
 import {blindRequirement,implementedBossEffects} from '../catalog/blinds.js';
 import {deckDefinition} from '../catalog/decks.js';
+import {PERISHABLE_ROUNDS,stakeDefinition} from '../catalog/stakes.js';
 import type { Fact, GameState, Issue, JokerInstance } from '../state/model.js';
 import { validateState } from '../state/validation.js';
 import { ENGINE_RULESET, ENGINE_VERSION, GAME_VERSION, jokerDefinition, standardDeck } from '../catalog/initial.js';
@@ -54,31 +55,59 @@ export function stateInput(input: unknown, use: (id:string)=>void = ()=>{}, allo
   if (!result.ok) { const first = result.errors[0]!; fail(first.path, first.code, first.message); }
   const state = result.value;
   const observed = state.observed;
-  for (const [key, expected] of [['gameVersion', GAME_VERSION], ['gamePlatform', 'pc-steam'], ['stakeId', 'white']] as const) {
+  for (const [key, expected] of [['gameVersion', GAME_VERSION], ['gamePlatform', 'pc-steam']] as const) {
     if (need(observed[key], '$.observed.' + key) !== expected) fail('$.observed.' + key, 'unsupported_context', `Este motor solo admite ${key}=${expected}. No migra versiones silenciosamente.`);
   }
-  if (!deckDefinition(need(observed.deckId,'$.observed.deckId'))) fail('$.observed.deckId','unsupported_context','Baraja catalogada pero aún sin integración en H2; no se sustituyen sus condiciones por las de Azul.');
+  if (!deckDefinition(need(observed.deckId,'$.observed.deckId'))) fail('$.observed.deckId','unsupported_context','Baraja fuera del juego base admitido.');
+  const stake=knownStake(state);
+  if(stake.level>1)use('stake.configuration');
   if (state.rulesetId !== ENGINE_RULESET) fail('$.rulesetId', 'unsupported_ruleset', `Se requiere ${ENGINE_RULESET}.`);
   if (need(observed.modsPresent, '$.observed.modsPresent')) fail('$.observed.modsPresent', 'unsupported_modifier', 'Mods fuera de cobertura.');
   if (!allowedPhases.includes(state.phase)) fail('$.phase', 'wrong_phase', 'Esta operación requiere la fase: '+allowedPhases.join(', ')+'.');
   const extra = need(observed.outOfScope, '$.observed.outOfScope');
-  if (!supportedVouchers(extra.vouchers)||extra.consumables.length||extra.pendingTags.length||extra.otherModifiers.length) fail('$.observed.outOfScope', 'unsupported_modifier', 'Hay vales, consumibles, tags u otros modificadores no implementados.');
+  if (!supportedOwnedVouchers(extra.vouchers)||extra.consumables.length||extra.pendingTags.length||extra.otherModifiers.length) fail('$.observed.outOfScope', 'unsupported_modifier', 'Hay vales, consumibles, tags u otros modificadores no implementados.');
   if(extra.vouchers.some(id=>!['v_seed_money','v_money_tree'].includes(id))) use('vouchers.resources');
   if(observed.jokers.status==='known'&&observed.jokers.value.some(j=>advancedJoker(j.catalogId)))use('jokers.context');
   return state;
+}
+export function knownStake(state:GameState){
+ const stake=stakeDefinition(need(state.observed.stakeId,'$.observed.stakeId'));
+ if(!stake)fail('$.observed.stakeId','unsupported_context','Selecciona una dificultad admitida del juego base.');
+ return stake;
+}
+export function profileResources(state:GameState){
+ return voucherResources(need(state.observed.deckId,'$.observed.deckId'),
+  need(state.observed.outOfScope,'$.observed.outOfScope').vouchers,need(state.observed.stakeId,'$.observed.stakeId'));
+}
+export function perishableRoundsLeft(joker:JokerInstance):number|undefined{
+ if(!need(joker.stickers,'$.observed.jokers.'+joker.instanceId+'.stickers').includes('perishable'))return undefined;
+ const path='$.observed.jokers.'+joker.instanceId+'.counters.perishTally';
+ const remaining=joker.counters.perishTally;
+ if(!remaining)fail(path,'unknown_data','Registra cuántas rondas le quedan a este Perecedero.');
+ const rounds=need(remaining,path);
+ if(!Number.isSafeInteger(rounds)||rounds<0||rounds>PERISHABLE_ROUNDS)fail(path,'invalid_counter','Contador de Perecedero fuera de rango.');
+ return rounds;
 }
 export function inventory(state: GameState,shopModifiers=false): JokerInstance[] {
   const jokers = need(state.observed.jokers, '$.observed.jokers');
   const slots = need(state.observed.resources.jokerSlots, '$.observed.resources.jokerSlots');
   const negatives=jokers.filter(j=>need(j.edition,'$.jokers.edition')==='negative').length;
-  if (slots !== voucherResources(need(state.observed.deckId, '$.observed.deckId'),need(state.observed.outOfScope,'$.observed.outOfScope').vouchers).jokerSlots+negatives || jokers.length > slots) fail('$.observed.jokers', 'unsupported_capacity', 'Los espacios deben coincidir con la baraja, sin sobreocupación.');
-  const seen = new Set<string>();
+  if (slots !== profileResources(state).jokerSlots+negatives || jokers.length > slots) fail('$.observed.jokers', 'unsupported_capacity', 'Los espacios deben coincidir con la baraja, sin sobreocupación.');
+  const stake=knownStake(state);
   for (const j of jokers) {
     if (!jokerDefinition(j.catalogId)) fail('$.observed.jokers.' + j.instanceId, 'unsupported_joker', `Comodín no implementado: ${j.catalogId}.`);
-    
-    seen.add(j.catalogId);
-    plain(j.edition, j.stickers, '$.observed.jokers.' + j.instanceId,shopModifiers);
-    if (Object.keys(j.counters).some(key => !(key === 'greenMult' && j.catalogId === 'green_joker') && key!=='extraSell' && !Object.hasOwn(counterSpecs(j.catalogId),key))) fail('$.observed.jokers.' + j.instanceId + '.counters', 'unsupported_counter', 'Contador no implementado.');
+    const path='$.observed.jokers.'+j.instanceId;
+    const stickers=need(j.stickers,path+'.stickers');
+    plain(j.edition,j.stickers,path,shopModifiers||stake.perishable||stake.rental);
+    if(stake.level>1&&(stickers.includes('rental')&&!stake.rental||stickers.includes('perishable')&&!stake.perishable||stickers.includes('eternal')&&!stake.eternal))
+      fail(path+'.stickers','unsupported_modifier','La pegatina no pertenece a la dificultad registrada.');
+    if(stickers.includes('eternal')&&stickers.includes('perishable')&&stake.level>1)
+      fail(path+'.stickers','unsupported_modifier','Eterno y Perecedero son incompatibles.');
+    if((!shopModifiers||j.counters.perishTally?.status==='known')&&perishableRoundsLeft(j)===0)
+      fail(path+'.stickers','unsupported_modifier','El inventario con Perecederos vencidos requiere confirmar sus efectos antes de proyectar cambios.');
+    if (Object.keys(j.counters).some(key => !(key === 'greenMult' && j.catalogId === 'green_joker') && key!=='extraSell' &&
+      !(key==='perishTally'&&stickers.includes('perishable'))&&!Object.hasOwn(counterSpecs(j.catalogId),key)))
+      fail(path+'.counters','unsupported_counter','Contador no implementado.');
   }
   return jokers;
 }
@@ -127,17 +156,16 @@ export function resources(state: GameState) {
   const hands = need(r.handsPerRound, '$.observed.resources.handsPerRound');
   const discards = need(r.discardsPerRound, '$.observed.resources.discardsPerRound');
   const handSize = need(r.handSize, '$.observed.resources.handSize');
-  const deck={...deckDefinition(need(state.observed.deckId,'$.observed.deckId')),...voucherResources(need(state.observed.deckId,'$.observed.deckId'),need(state.observed.outOfScope,'$.observed.outOfScope').vouchers)};
-  if(!deck) fail('$.observed.deckId','unsupported_context','Baraja no implementada.');
-  const physical=need(state.observed.jokers,'$.observed.jokers');const delta=jokerResourceDelta(physical.map(j=>j.catalogId));delta.handSize+=historyResourceDelta(physical).handSize;deck.hands+=delta.hands;deck.discards+=delta.discards;deck.handSize+=delta.handSize;
-  if (hands !== deck.hands || discards !== deck.discards || handSize !== deck.handSize) fail('$.observed.resources', 'unsupported_resources', `${deck.name}/White requiere bases ${deck.hands} manos, ${deck.discards} descartes, tamaño ${deck.handSize}; el jefe se aplica después.`);
+  const base=profileResources(state);
+  const physical=need(state.observed.jokers,'$.observed.jokers');const delta=jokerResourceDelta(physical.map(j=>j.catalogId));delta.handSize+=historyResourceDelta(physical).handSize;base.hands+=delta.hands;base.discards+=delta.discards;base.handSize+=delta.handSize;
+  if (hands !== base.hands || discards !== base.discards || handSize !== base.handSize) fail('$.observed.resources', 'unsupported_resources', `El perfil requiere ${base.hands} manos, ${base.discards} descartes y tamaño ${base.handSize}; el jefe se aplica después.`);
   return { hands, discards, handSize };
 }
 function recordedBlind(state: GameState, checkScoringSupport: boolean) {
   const blind = need(state.observed.nextBlind, '$.observed.nextBlind');
   const boss = need(blind.bossId, '$.observed.nextBlind.bossId');
   if(checkScoringSupport&&blind.kind==='boss'&&!implementedBossEffects(boss))fail('$.observed.nextBlind.bossId','unsupported_blind','Jefe catalogado con objetivo y premio; sus efectos sobre las manos todavía no están implementados.');
-  const expected=blindRequirement(blind.ante,blind.kind,boss,need(state.observed.deckId,'$.observed.deckId'));
+  const expected=blindRequirement(blind.ante,blind.kind,boss,need(state.observed.deckId,'$.observed.deckId'),need(state.observed.stakeId,'$.observed.stakeId'));
   if(!expected.ok)fail(expected.error.path,expected.error.code,expected.error.message);
   return {blind,boss,expected};
 }
@@ -162,7 +190,7 @@ export function scalar(value:number){if(!Number.isFinite(value)||value<0||value>
 
 /** Recompute persistent resource totals after a physical inventory change. Current-round counts are separate. */
 export function synchronizeResourceFacts(state:GameState){
- const physical=need(state.observed.jokers,'$.observed.jokers'),base=voucherResources(need(state.observed.deckId,'$.observed.deckId'),need(state.observed.outOfScope,'$.observed.outOfScope').vouchers);
+ const physical=need(state.observed.jokers,'$.observed.jokers'),base=profileResources(state);
  const delta=jokerResourceDelta(physical.map(j=>j.catalogId));delta.handSize+=historyResourceDelta(physical).handSize;
  const values={handsPerRound:base.hands+delta.hands,discardsPerRound:base.discards+delta.discards,handSize:base.handSize+delta.handSize,jokerSlots:base.jokerSlots+physical.filter(j=>need(j.edition,'$.edition')==='negative').length};
  for(const key of Object.keys(values) as (keyof typeof values)[])if(state.observed.resources[key].status==='known'&&state.observed.resources[key].value!==values[key])state.observed.resources[key]=valueFact(safe(values[key]));

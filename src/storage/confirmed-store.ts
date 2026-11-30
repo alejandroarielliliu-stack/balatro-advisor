@@ -1,4 +1,5 @@
 import {applyPackAction} from '../rules/pack-shop.js';
+import {applyShopConsumableAction} from '../rules/shop-consumable.js';
 import {applyTarotAction} from '../rules/tarot.js';
 import {applyVoucherPurchase} from '../rules/voucher-shop.js';
 import {createStateStore} from './state-store.js';
@@ -28,7 +29,7 @@ export interface PreparedMigration {record:ConfirmedRecord;expectedRaw:string;re
 const header={confirmationId:text(),confirmed:boolean,expected:bindingSchema,updatedAt:text()};
 // The observed balance has the same integer domain as H1. H2, not the receipt
 // schema, determines whether a negative balance is legal (e.g. Credit Card).
-const receiptSchema=object({money:integer(),jokerIds:array(text(),100),offerIds:array(text(),100)},{voucherOfferIds:array(text(),100),voucherIds:array(text(),32),packOfferIds:array(text(),100),phase:enumeration('unknown','blind_select','in_round','cashout','shop','open_pack','finished')});
+const receiptSchema=object({money:integer(),jokerIds:array(text(),100),offerIds:array(text(),100)},{voucherOfferIds:array(text(),100),voucherIds:array(text(),32),packOfferIds:array(text(),100),consumableIds:array(text(),100),phase:enumeration('unknown','blind_select','in_round','cashout','shop','open_pack','finished')});
 const confirmSchema=object({...header,action:currentActionSchema},{observedAfter:receiptSchema});
 const undoSchema=object({...header,targetEntryId:text(),reason:text(2000)});
 const observedFields=['gameVersion','gamePlatform','deckId','stakeId','modsPresent','money','lastCleared','nextBlind','visibleBoss','resources','deck','handBases','jokers','shop','outOfScope','jokerContext'];
@@ -41,6 +42,21 @@ export type ConfirmRequest=Infer<typeof confirmSchema>;
 export type CorrectionRequest=Infer<typeof correctSchema>;
 export type UndoRequest=Infer<typeof undoSchema>;
 export type ProgressRequest=Infer<typeof progressSchema>;
+
+function receiptMatches(receipt:Infer<typeof receiptSchema>,state:GameState):boolean{
+  const {money,jokers,shop,outOfScope,jokerContext}=state.observed;
+  if(money.status!=='known'||jokers.status!=='known'||shop.status!=='known')return false;
+  const current=state.schemaVersion==='0.2'&&state.observed.shop.status==='known'?state.observed.shop.value:undefined;
+  const consumables=jokerContext?.status==='known'?jokerContext.value.consumables:undefined;
+  return receipt.money===money.value &&
+    equal(receipt.jokerIds,jokers.value.map(joker=>joker.instanceId)) &&
+    equal(receipt.offerIds,shop.value.cardOffers.map(offer=>offer.offerId)) &&
+    (receipt.voucherOfferIds===undefined||equal(receipt.voucherOfferIds,(current?.voucherOffers??[]).map(offer=>offer.offerId))) &&
+    (receipt.voucherIds===undefined||equal(receipt.voucherIds,outOfScope.status==='known'?outOfScope.value.vouchers:[])) &&
+    (receipt.packOfferIds===undefined||equal(receipt.packOfferIds,(current?.packOffers??[]).map(offer=>offer.offerId))) &&
+    (receipt.consumableIds===undefined||consumables?.status==='known'&&equal(receipt.consumableIds,consumables.value.map(card=>card.instanceId))) &&
+    (receipt.phase===undefined||receipt.phase===state.phase);
+}
 
 /** Synchronous single-writer store. One atomic setItem stores state AND history. */
 export function createConfirmedStore(getStorage:()=>StoragePort){
@@ -130,6 +146,7 @@ export function createConfirmedStore(getStorage:()=>StoragePort){
       const mutation={expectedRevision:before.revision,updatedAt:r.updatedAt};
       const a=r.action;
       const changed=a.type==='buy_voucher'?applyVoucherPurchase(before,a,mutation,options)
+        :a.type==='buy_consumable'||a.type==='buy_use_consumable'?applyShopConsumableAction(before,a,mutation,options)
         :a.type==='observe_round_hand'||a.type==='use_tarot'?applyTarotAction(before,a,mutation,options)
         :a.type==='buy_pack'||a.type==='observe_pack'||a.type==='observe_pack_hand'||a.type==='choose_pack_item'||a.type==='skip_open_pack'||a.type==='sell_pack_joker'
           ?applyPackAction(before,a,mutation,options):applyShopAction(before,a,mutation,options);
@@ -138,10 +155,8 @@ export function createConfirmedStore(getStorage:()=>StoragePort){
       // Even a confirmed hold invalidates old analyses; replacement keeps H2's two increments.
       if(after.revision===before.revision)after.revision++;
       after.updatedAt=r.updatedAt;
-      if(r.observedAfter){
-        const m=after.observed.money,j=after.observed.jokers,s=after.observed.shop;
-        if(m.status!=='known'||j.status!=='known'||s.status!=='known'||r.observedAfter.money!==m.value || !equal(r.observedAfter.jokerIds,j.value.map(x=>x.instanceId)) || !equal(r.observedAfter.offerIds,s.value.cardOffers.map(x=>x.offerId)) || r.observedAfter.voucherOfferIds!==undefined&&!equal(r.observedAfter.voucherOfferIds,after.schemaVersion==='0.2'&&after.observed.shop.status==='known'?(after.observed.shop.value.voucherOffers??[]).map(x=>x.offerId):[]) || r.observedAfter.voucherIds!==undefined&&!equal(r.observedAfter.voucherIds,after.observed.outOfScope.status==='known'?after.observed.outOfScope.value.vouchers:[]) || r.observedAfter.packOfferIds!==undefined&&!equal(r.observedAfter.packOfferIds,after.schemaVersion==='0.2'&&after.observed.shop.status==='known'?(after.observed.shop.value.packOffers??[]).map(x=>x.offerId):[]) || r.observedAfter.phase!==undefined&&r.observedAfter.phase!==after.phase)
-          return issue('model_discrepancy','Lo observado no coincide con H2. No se guardó la transacción: registra una corrección manual con los datos reales y el motivo.');
+      if(r.observedAfter&&!receiptMatches(r.observedAfter,after)){
+        return issue('model_discrepancy','Lo observado no coincide con H2. No se guardó la transacción: registra una corrección manual con los datos reales y el motivo.');
       }
       const limitations='limitations' in changed.value?changed.value.limitations:[];
       const reason=a.type==='observe_round_hand'||a.type==='observe_pack_hand'

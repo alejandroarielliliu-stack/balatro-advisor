@@ -176,7 +176,7 @@ export function generationSellingSelf(input:FullEventInput,sold:JokerInstance):v
 }
 
 /** Base cashout bonus; root must place this beside Golden rather than after interest. */
-export function generationRoundIncome(state:GameState):number{let n=0;for(const j of physical(state))if(j.catalogId==='satellite'){const fact=field(state,'planetsUsed');if(!fact)fail('$.observed.jokerContext.planetsUsed','unknown_data','Satellite requiere historial de planetas únicos.');n+=new Set(need(fact,'$planetsUsed')).size;}return n;}
+export function generationRoundIncome(state:GameState,jokers:readonly JokerInstance[]=physical(state)):number{let n=0;for(const j of jokers)if(j.catalogId==='satellite'){const fact=field(state,'planetsUsed');if(!fact)fail('$.observed.jokerContext.planetsUsed','unknown_data','Satellite requiere historial de planetas únicos.');n+=new Set(need(fact,'$planetsUsed')).size;}return n;}
 export function generationShopPrice(state:GameState,kind:'joker'|'tarot'|'planet'|'spectral'|'celestial_pack'|'other_pack',basePrice:number):number{return physical(state).some(j=>j.catalogId==='astronomer')&&(kind==='planet'||kind==='celestial_pack')?0:basePrice;}
 export function generationAllowsDuplicatePool(state:GameState):boolean{return physical(state).some(j=>j.catalogId==='ring_master');}
 export function generationRerollCost(state:GameState):number{

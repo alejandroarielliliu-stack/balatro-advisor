@@ -151,7 +151,7 @@ test('save failure retains previous full record including its seed; retry saves 
 
 test('invalid seed, unsupported deck, reader, pending draft and load failure never write',()=>{
   for(const seed of ['', ' '.repeat(3),'x'.repeat(65)]){const h=harness();let started=0;assert.ok(h.bridge.requestStart({...request,seed},()=>{started++;}));assert.equal(h.storage.writes,0);assert.equal(started,0);}
-  const unsupported=harness();assert.ok(unsupported.bridge.requestStart({...request,deckId:'ghost'},()=>assert.fail('Unsupported start')));assert.equal(unsupported.storage.writes,0);
+  const unsupported=harness();assert.ok(unsupported.bridge.requestStart({...request,stakeId:'inventada'},()=>assert.fail('Unsupported start')));assert.equal(unsupported.storage.writes,0);
   for(const flag of ['writable','dirty','loadFailed'] as const){const h=harness();h.flags[flag]=flag!=='writable';assert.ok(h.bridge.requestStart(request,()=>assert.fail('Blocked start')));assert.equal(h.storage.writes,0);}
   const h=harness(initial());h.bridge.requestStart(request,()=>assert.fail('Lost control'));h.flags.writable=false;const writes=h.storage.writes;assert.equal(h.pending.confirm(true),false);assert.equal(h.storage.writes,writes);
 });

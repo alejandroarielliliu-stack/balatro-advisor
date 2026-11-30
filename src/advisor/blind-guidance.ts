@@ -5,6 +5,7 @@ import {analysisBinding,canonical,equal} from '../storage/confirmed-record.js';
 import type {AnalysisBinding} from '../storage/confirmed-record.js';
 import {ENGINE_RULESET,GAME_VERSION} from '../catalog/initial.js';
 import {deckDefinition} from '../catalog/decks.js';
+import {stakeDefinition} from '../catalog/stakes.js';
 import {currentDeckCards} from '../state/deck-material.js';
 import {bossDefinition} from '../catalog/bosses.js';
 import {tagDefinition} from '../catalog/tags.js';
@@ -172,7 +173,7 @@ export function guideBlindChoice(input:unknown,options:BlindGuidanceOptions={},e
   }
   return {ok:true,value:result};
  }
- if(state.rulesetId!==ENGINE_RULESET||value(state.observed.gameVersion)!==GAME_VERSION||value(state.observed.gamePlatform)!=='pc-steam'||value(state.observed.modsPresent)!==false||value(state.observed.stakeId)!=='white'||!deckDefinition(value(state.observed.deckId)??'')||!blind||blind.ante<1||blind.ante>8){
+ if(state.rulesetId!==ENGINE_RULESET||value(state.observed.gameVersion)!==GAME_VERSION||value(state.observed.gamePlatform)!=='pc-steam'||value(state.observed.modsPresent)!==false||!stakeDefinition(value(state.observed.stakeId)??'')||!deckDefinition(value(state.observed.deckId)??'')||!blind||blind.ante<1||blind.ante>8){
   recommend('abstain',null,policy.compatibility,'Revisa el contexto de la ciega','Falta un contexto compatible de versión, baraja, dificultad o ciega; no se presupone su equivalencia.');return {ok:true,value:result};
  }
  if(settings.requireObserved){recommend('abstain',null,policy.strict,'Falta evidencia de partida','El modo estricto conserva la abstención: estas reglas y la orientación heurística todavía no están contrastadas en una partida.');return {ok:true,value:result};}

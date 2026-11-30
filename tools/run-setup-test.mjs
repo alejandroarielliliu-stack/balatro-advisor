@@ -41,8 +41,8 @@ try{
  const heights=[];
  for(const id of ['blue','red','yellow','green','black','magic','nebula','ghost','abandoned','checkered','zodiac','painted','anaglyph','plasma','erratic']){await deck(p,id);await p.locator('#setup-decks .deck-art[data-art-status=loaded]').waitFor();assert.equal(await p.locator('#setup-decks .deck-art').getAttribute('data-art-source'),'balatro-game-atlas-1.0.1o');heights.push((await p.locator('.run-setup-panel').boundingBox()).height);}
  assert.ok(Math.max(...heights)-Math.min(...heights)<=1,'All 15 descriptions preserve panel size');
- await deck(p,'ghost');assert.equal(await p.locator('#setup-play').isDisabled(),true);await p.locator('#setup-seeded').check();assert.match(await p.locator('#setup-error').innerText(),/baraja/i);await p.locator('#setup-seeded').uncheck();await deck(p,'blue');
- await stake(p,'red');assert.equal(await p.locator('#setup-play').isDisabled(),true);await deck(p,'yellow');assert.equal(await p.locator('#setup-stake-dots input[value=red]').isChecked(),true);await stake(p,'white');assert.equal(await p.locator('#setup-play').isEnabled(),true);
+ await deck(p,'ghost');assert.equal(await p.locator('#setup-play').isEnabled(),true);await deck(p,'blue');
+ await stake(p,'red');assert.equal(await p.locator('#setup-play').isEnabled(),true);await deck(p,'yellow');assert.equal(await p.locator('#setup-stake-dots input[value=red]').isChecked(),true);await stake(p,'white');assert.equal(await p.locator('#setup-play').isEnabled(),true);
  await p.locator('#setup-stake-dots input[value=white]').focus();await p.keyboard.press('ArrowLeft');assert.equal(await p.locator('#setup-stake-dots input[value=gold]').isChecked(),true);await p.keyboard.press('Home');assert.equal(await p.locator('#setup-stake-dots input[value=white]').isChecked(),true);
  await p.locator('#setup-tab-challenges').click();assert.match(await p.locator('#setup-summary').innerText(),/Aún no disponibles/);assert.equal(await p.locator('#setup-play').isDisabled(),true);
  await p.locator('#setup-tab-continue').click();assert.match(await p.locator('#setup-summary').innerText(),/Sin partida/);assert.equal(await p.locator('#setup-play').isDisabled(),true);
@@ -58,6 +58,22 @@ try{
  const started=await current(n);assert.equal(started.state.schemaVersion,'0.2');assert.equal(started.state.seed,'SYNTHETIC42');assert.equal(started.initialState.seed,'SYNTHETIC42');assert.equal(started.state.observed.money.value,4);assert.equal(started.state.observed.resources.handsPerRound.value,5);assert.equal(started.state.observed.jokers.value.length,0);assert.equal(started.history.length,0);assert.equal(await writes(n),1);
  const saved=await raw(n);await n.reload();await n.waitForFunction(()=>location.hash==='#menu');assert.equal(await raw(n),saved);await setup(n);await n.locator('#setup-tab-continue').click();assert.match(await n.locator('#setup-summary').innerText(),/SYNTHETIC42/);assert.deepEqual(await n.locator('.setup-save-stats dd').allTextContents(),['0','1','$4','—']);assert.equal(await n.locator('#setup-summary .stake-art').getAttribute('data-stake'),'white');await start(n);assert.equal(await raw(n),saved);assert.equal(await writes(n),0);
  pass('direct-atomic-seeded-start-blind-screen-reload-and-continue',{startingMoney:4,hands:5,seed:'manual reference, not RNG'});await seeded.context.close();
+
+ const higher=await session(),h=higher.page;await setup(h);await deck(h,'zodiac');await stake(h,'gold');await start(h);
+ const gold=await current(h);assert.equal(gold.state.observed.deckId.value,'zodiac');assert.equal(gold.state.observed.stakeId.value,'gold');
+ assert.equal(gold.state.observed.resources.discardsPerRound.value,2);assert.equal(gold.state.observed.nextBlind.value.reward.value,0);
+ assert.deepEqual(gold.state.observed.outOfScope.value.vouchers,['v_tarot_merchant','v_planet_merchant','v_overstock_norm']);
+ assert.equal(await writes(h),1);
+ await h.locator('#blind-select-small').click();await h.locator('#round-cashout').waitFor();
+ const reloadGold=h.locator('#round-cashout-reload');if(await reloadGold.isVisible())await reloadGold.click();
+ await h.locator('#round-cashout-amount').fill('0');await h.locator('#round-cashout-submit').click();await h.locator('#game-shop').waitFor();
+ await h.locator('#game-shop-next').click();await h.waitForFunction(()=>document.querySelector('#blind-screen')?.dataset.mode==='select');
+ const advancedGold=await current(h);
+ assert.equal(advancedGold.state.observed.stakeId.value,'gold');
+ assert.equal(advancedGold.state.observed.resources.discardsPerRound.value,2);
+ assert.equal(advancedGold.state.observed.nextBlind.value.target.value,450);
+ assert.equal(advancedGold.state.observed.nextBlind.value.reward.value,4);
+ pass('gold-zodiac-start-and-round-preserve-stake-resources-and-vouchers');await higher.context.close();
 
  const anaglyph=await session(),a=anaglyph.page;await setup(a);await deck(a,'anaglyph');await start(a);
  const tagQueue=async()=> (await current(a)).state.observed.jokerContext.value.tags.value;

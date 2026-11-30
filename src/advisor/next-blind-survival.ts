@@ -2,10 +2,13 @@ import {HAND_BASES,cardChips} from '../catalog/initial.js';
 import {handCapacityForBoss} from '../catalog/blinds.js';
 import type {Card,HandId} from '../catalog/initial.js';
 import {simpleJoker} from '../catalog/simple-jokers.js';
+import {MISPRINT_MAX_MULT} from '../catalog/random-jokers.js';
 import {blindInfo,deckCards,run} from '../rules/core.js';
 import type {Cashout} from '../rules/economy.js';
+import {effectKey} from '../rules/effect-choices.js';
+import type {EffectChoice} from '../rules/full-joker-contract.js';
 import {suitMatches} from '../rules/hand-patterns.js';
-import {face} from '../rules/joker-context.js';
+import {effectiveJokers,face} from '../rules/joker-context.js';
 import {applyRoundEvent,beginRound,finishRound,previewProjectedRoundPlay} from '../rules/round.js';
 import type {RoundEvent,RoundState} from '../rules/round.js';
 import {classifyHand,scoreInternal} from '../rules/scoring.js';
@@ -39,6 +42,8 @@ export interface BlindSurvivalOptions {
  sampling?:'adaptive'|'comparison';
  comparisonSamples?:32|64|128;
  enteringFromShop?:boolean;
+ /** Optional projected Luchador sale just after entering a known boss. */
+ bossSale?:string;
 }
 
 const samples=8,initialAdaptiveSamples=32,maxAdaptiveSamples=128,maxHandSize=10,maxActions=18;
@@ -66,15 +71,33 @@ function cardSeed(id:string):number {
  return seed;
 }
 
+function mixedWord(word:number):number {
+ word=Math.imul(word^(word>>>16),0x85ebca6b);
+ word=Math.imul(word^(word>>>13),0xc2b2ae35);
+ return (word^(word>>>16))>>>0;
+}
+
+function misprintKeys(round:RoundState):string[]{
+ const {jokers}=round.game.observed;
+ if(jokers.status!=='known'||!jokers.value.some(joker=>joker.catalogId==='misprint'))return [];
+ return effectiveJokers(jokers.value).flatMap(joker=>joker.catalogId==='misprint'
+  ?[effectKey('main',joker.catalogId,joker.instanceId)]:[]);
+}
+
+function misprintChoices(keys:readonly string[],trial:number,hand:number,preview=false):EffectChoice[]{
+ const salt=Math.imul(trial+1,0xb5297a4d)^Math.imul(hand+1,0x68e31da4);
+ return keys.map(key=>({
+  key,kind:'integer',knowledge:'hypothetical',
+  value:preview?Math.round(MISPRINT_MAX_MULT/2):Math.floor(mixedWord(cardSeed(key)^salt)/0x100000000*(MISPRINT_MAX_MULT+1)),
+  basis:preview?'Valor intermedio para elegir jugada sin conocer la tirada.':'Tirada uniforme simulada por comodín y mano jugada.',
+ }));
+}
+
 /** Use the same random priority for the same physical card in every branch. */
 function comparisonDeckOrder(cards:readonly {id:string;seed:number}[],trial:number):string[]{
  const salt=Math.imul(trial+1,0x9e3779b9);
- return cards.map(({id,seed})=>{
-  let priority=seed^salt;
-  priority=Math.imul(priority^(priority>>>16),0x85ebca6b);
-  priority=Math.imul(priority^(priority>>>13),0xc2b2ae35);
-  return {id,priority:(priority^(priority>>>16))>>>0};
- }).sort((a,b)=>a.priority-b.priority||(a.id<b.id?-1:a.id>b.id?1:0)).map(card=>card.id);
+ return cards.map(({id,seed})=>({id,priority:mixedWord(seed^salt)}))
+  .sort((a,b)=>a.priority-b.priority||(a.id<b.id?-1:a.id>b.id?1:0)).map(card=>card.id);
 }
 
 function hookDiscardOrder(hand:readonly string[],sample:number,action:number,stream:number):string[]{
@@ -180,14 +203,14 @@ function shortlist(round:RoundState,held:readonly Card[],psychic:boolean,adaptiv
 
 interface RankedPlay { hand:HandScore; expectedScore:number }
 
-function rankPlays(round:RoundState,candidates:readonly Candidate[],hookOrders:readonly string[][],comparison:boolean){
+function rankPlays(round:RoundState,candidates:readonly Candidate[],hookOrders:readonly string[][],comparison:boolean,choices:EffectChoice[]){
  return run<RankedPlay>([],{},()=>{
   let best:RankedPlay|undefined;
   for(const candidate of candidates){
    const cardIds=candidate.ids;
    let hand:HandScore,expectedScore:number;
    if(hookOrders.length){
-    const scores=hookOrders.map(order=>previewProjectedRoundPlay(round,{cardIds,bossDiscardedCardIds:hookDiscarded(order,cardIds)},[],()=>{}));
+    const scores=hookOrders.map(order=>previewProjectedRoundPlay(round,{cardIds,bossDiscardedCardIds:hookDiscarded(order,cardIds),choices},[],()=>{}));
     hand=scores[0]!;
     expectedScore=scores.reduce((total,outcome)=>total+outcome.score/scores.length,0);
    }else{
@@ -197,7 +220,7 @@ function rankPlays(round:RoundState,candidates:readonly Candidate[],hookOrders:r
      handsRemaining:round.handsLeft-1,handsUsed:round.initialHands-round.handsLeft,
      discardsUsed:round.initialDiscards-round.discardsLeft,roundInitialHands:round.initialHands,
      roundInitialDiscards:round.initialDiscards,generatedHandIds:round.generatedHandIds,
-     capacityOverflow:round.capacityOverflow},[],()=>{});
+     capacityOverflow:round.capacityOverflow,choices},[],()=>{});
     expectedScore=hand.score;
    }
    const otherSize=best?.hand.playedCardIds.length??0;
@@ -353,6 +376,16 @@ export function estimateBlindSurvival(state:GameStateV02,options:BlindSurvivalOp
   const started=beginRound(state,order.slice(0,initialSize),{enteringFromShop:options.enteringFromShop??false});
   if(!started.ok)return unavailable(started.errors[0]!.message);
   let round=started.value;
+  if(options.bossSale){
+   const owned=round.game.observed.jokers;
+   if(blindInfo(round.game).kind!=='boss'||owned.status!=='known'||
+      !owned.value.some(joker=>joker.instanceId===options.bossSale&&joker.catalogId==='luchador'))
+    return unavailable('La venta prevista requiere un Luchador en la ciega jefe.');
+   const sold=applyRoundEvent(round,{type:'sell_joker',instanceId:options.bossSale,cardIds:[],drawnCardIds:[]},
+    {expectedRevision:round.game.revision,updatedAt:round.game.updatedAt});
+   if(!sold.ok)return unavailable(sold.errors[0]!.message);
+   round=sold.value.round;
+  }
   const blind=blindInfo(round.game);
   if(trial===0){target=blind.target;hands=round.handsLeft;}
   if(target!==blind.target||hands!==round.handsLeft||hands<1||hands+round.discardsLeft>maxActions)
@@ -372,7 +405,9 @@ export function estimateBlindSurvival(state:GameStateV02,options:BlindSurvivalOp
    const plainHook=hook&&inventory.status==='known'&&inventory.value.length===0&&held.every(card=>card.enhancement!=='steel'&&card.seal!=='purple');
    const hookOrders=hook?[hookDiscardOrder(round.hand,trial,action,0)]:[];
    if(hook&&!plainHook)hookOrders.push(hookDiscardOrder(round.hand,trial,action,1));
-   const preview=rankPlays(round,candidates,hookOrders,comparison);
+   const keys=comparison&&state.phase==='shop'?misprintKeys(round):[],handNumber=round.initialHands-round.handsLeft;
+   // Choose the play without seeing the sampled multiplier.
+   const preview=rankPlays(round,candidates,hookOrders,comparison,misprintChoices(keys,trial,handNumber,true));
    if(!preview.ok)return unavailable(preview.errors[0]!.message);
    const {hand:best,expectedScore}=preview.value;
    const pace=(target-round.score)/round.handsLeft;
@@ -381,9 +416,11 @@ export function estimateBlindSurvival(state:GameStateV02,options:BlindSurvivalOp
    const cardIds=discarded.length?discarded:best.playedCardIds;
    const type=discarded.length?'discard':'play';
    const bossDiscardedCardIds=hook&&type==='play'?hookDiscarded(hookDiscardOrder(round.hand,trial,action,2),cardIds):undefined;
+   const choices=type==='play'?misprintChoices(keys,trial,handNumber):[];
    let playScore=best.score;
-   if(bossDiscardedCardIds&&!plainHook){
-    const outcome=run([],{},(trace,use)=>previewProjectedRoundPlay(round,{cardIds,bossDiscardedCardIds},trace,use));
+   if(choices.length||bossDiscardedCardIds&&!plainHook){
+    const outcome=run([],{},(trace,use)=>previewProjectedRoundPlay(round,{cardIds,choices,
+     ...(bossDiscardedCardIds?{bossDiscardedCardIds}:{})},trace,use));
     if(!outcome.ok)return unavailable(outcome.errors[0]!.message);
     playScore=outcome.value.score;
    }
@@ -395,6 +432,7 @@ export function estimateBlindSurvival(state:GameStateV02,options:BlindSurvivalOp
    const draws=terminal?0:Math.max(0,Math.min(round.remaining.length,capacity-round.hand.length+removedCount));
    const remaining=new Set(round.remaining);
    const event:RoundEvent={type,cardIds,drawnCardIds:order.filter(id=>remaining.has(id)).slice(0,draws),
+    ...(choices.length?{choices}:{}),
     ...(bossDiscardedCardIds?{bossDiscardedCardIds}:{})};
    const applied=applyRoundEvent(round,event,{expectedRevision:round.game.revision,updatedAt:round.game.updatedAt});
    if(!applied.ok)return unavailable(applied.errors[0]!.code==='invalid_draws'

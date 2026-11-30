@@ -20,25 +20,27 @@ export function mountWorkspace(bridge:RunStartBridge){
  mountLandscape();
  const menu=mountMainMenu(bridge);
  const screens={menu:['','Balatro Advisor'],blind:['','Selección de ciega'],collection:['COMODINES Y CIEGAS · 1.0.1o','Colección'],table:['ENCAJE EN VIVO','Mesa'],evaluation:['MANOS Y ESCENARIOS','Análisis'],archive:['PARTIDA REGISTRADA','Registro y copias']} as const;
- const show=()=>{const hash=location.hash.slice(1);const screen=hash==='pack'?'table':Object.hasOwn(screens,hash)?hash as keyof typeof screens:'menu';
+ const show=()=>{const hash=location.hash.slice(1),pack=hash==='pack';const screen=pack?'table':Object.hasOwn(screens,hash)?hash as keyof typeof screens:'menu';
   document.body.dataset.view=screen;
+  document.body.toggleAttribute('data-pack-open',pack);
   const home=screen==='menu',game=screen==='blind',collection=screen==='collection';
   menu.setSetupOpen(home&&hash==='setup');
   document.getElementById('main')!.hidden=home||game||collection;
-  document.querySelector<HTMLElement>('.app-header')!.hidden=home||game||collection;
-  document.title=home?'Balatro Advisor':`${screens[screen][1]} · Balatro Advisor`;
+  document.querySelector<HTMLElement>('.app-header')!.hidden=home||game||collection||pack;
+  document.title=home?'Balatro Advisor':`${pack?'Sobre abierto':screens[screen][1]} · Balatro Advisor`;
   menu.setActive(home||collection);
   document.querySelectorAll<HTMLElement>('[data-page]').forEach(e=>e.hidden=e.dataset.page!==screen&&!(collection&&e.dataset.page==='menu'));
   document.querySelectorAll<HTMLElement>('[data-screen]').forEach(e=>{if(e.dataset.screen===screen)e.setAttribute('aria-current','page');else e.removeAttribute('aria-current');});
   document.getElementById('view-kicker')!.textContent=screens[screen][0];document.getElementById('view-title')!.textContent=screens[screen][1];
   const next=document.getElementById('next-view') as HTMLAnchorElement;next.hidden=home||screen==='archive'||screen==='collection';next.href=screen==='table'?'#evaluation':'#table';next.textContent=screen==='table'?'Calcular manos →':'← Volver a la mesa';next.onclick=null;
-  const skip=document.querySelector<HTMLAnchorElement>('.skip-link')!;skip.href=home?'#menu-play':game?'#blind-screen':'#main';skip.onclick=event=>{event.preventDefault();if(home&&hash==='setup')menu.focusSetup();else document.getElementById(home?'menu-play':game?'blind-screen':'main')!.focus();};
+  const skip=document.querySelector<HTMLAnchorElement>('.skip-link')!,focusId=pack?'pack-panel':home?'menu-play':game?'blind-screen':'main';
+  skip.href='#'+focusId;skip.onclick=event=>{event.preventDefault();if(home&&hash==='setup')menu.focusSetup();else document.getElementById(focusId)?.focus();};
  };
  window.addEventListener('hashchange',()=>{
   show();
   if(location.hash==='#pack'){
    const panel=document.getElementById('pack-panel');
-   if(panel&&!panel.hidden){panel.tabIndex=-1;panel.focus({preventScroll:true});panel.scrollIntoView({block:'start'});return;}
+   if(panel&&!panel.hidden){document.getElementById('app-shell')!.scrollTo(0,0);panel.tabIndex=-1;panel.focus({preventScroll:true});return;}
    location.hash='table';return;
   }
   if(location.hash==='#setup')menu.focusSetup();else document.getElementById(document.body.dataset.view==='menu'?'menu-play':document.body.dataset.view==='blind'?'blind-screen':'main')!.focus({preventScroll:true});

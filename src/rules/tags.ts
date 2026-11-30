@@ -41,7 +41,7 @@ export function projectSkipBlind(input:unknown,options:EngineOptions={}){
   const skips=context.blindsSkipped;context.blindsSkipped=skips?.status==='known'?valueFact(skips.value+1):unknown('No se conoce el total previo de saltos.');
   state.observed.jokerContext=valueFact(context);
   const next=nextBlindAfter(state,{ante:blind.ante,kind:blind.kind})!;
-  const bases=blindRequirement(next.ante,next.kind,next.bossId.status==='known'?next.bossId.value:'',need(state.observed.deckId,'$.observed.deckId'));
+  const bases=blindRequirement(next.ante,next.kind,next.bossId.status==='known'?next.bossId.value:'',need(state.observed.deckId,'$.observed.deckId'),need(state.observed.stakeId,'$.observed.stakeId'));
   if(bases.ok){use('blind.effects');if(next.target.status==='unknown')next.target={status:'known',source:'confirmedPreset',value:bases.target};if(next.reward.status==='unknown')next.reward={status:'known',source:'confirmedPreset',value:bases.reward};}
   state.observed.nextBlind=valueFact(next);state.observed.shop=unknown('El salto no incluye tienda.');
   state.phaseData={skipTag:unknown('No se conoce la siguiente etiqueta.')};

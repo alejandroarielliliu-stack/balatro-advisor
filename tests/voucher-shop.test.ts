@@ -207,7 +207,7 @@ test('Datos necesarios desconocidos y modificadores no implementados producen er
  for(const key of ['money','shop','jokers','outOfScope'] as const){const state=fixture();state.observed[key]=missing;rejected(state,'unknown_data');}
  const slots=fixture('v_antimatter',['v_blank']);slots.observed.resources.jokerSlots=missing;rejected(slots,'unknown_data');
  const hands=fixture();hands.observed.resources.handsPerRound=missing;rejected(hands,'unknown_data');
- const unsupported=fixture();unsupported.observed.outOfScope=known({vouchers:['v_overstock_norm'],consumables:[],pendingTags:[],otherModifiers:[]});
+ const unsupported=fixture();unsupported.observed.outOfScope=known({vouchers:['v_magic_trick'],consumables:[],pendingTags:[],otherModifiers:[]});
  rejected(unsupported,'unsupported_modifier');
  const tags=fixture();tags.observed.jokerContext=known({tags:known(['tag_handy'])});rejected(tags,'unsupported_tag');
 });

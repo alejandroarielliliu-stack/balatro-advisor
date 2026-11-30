@@ -1,6 +1,6 @@
 import {HAND_BASES} from '../catalog/initial.js';
 import type {Card,HandId} from '../catalog/initial.js';
-import {randomJoker} from '../catalog/random-jokers.js';
+import {MISPRINT_MAX_MULT,randomJoker} from '../catalog/random-jokers.js';
 import type {GameState,JokerInstance} from '../state/model.js';
 import {fail,need,safe,valueFact} from './core.js';
 import {booleanChance,effectKey,randomRule,requireChoice} from './effect-choices.js';
@@ -94,8 +94,8 @@ export function randomMain(input:FullJokerInput,j:JokerInstance):EffectBonus {
   if(j.catalogId==='cavendish'){input.use(randomRule);return {xmult:3};}
   if(j.catalogId==='misprint'){
     const key=effectKey('main',j.catalogId,j.instanceId),choice=requireChoice(input,key,'integer');
-    if(typeof choice.value!=='number'||!Number.isSafeInteger(choice.value)||choice.value<0||choice.value>23)
-      fail('$choices.'+key,'invalid_outcome','Misprint necesita un entero explícito entre 0 y 23 inclusive.');
+    if(typeof choice.value!=='number'||!Number.isSafeInteger(choice.value)||choice.value<0||choice.value>MISPRINT_MAX_MULT)
+      fail('$choices.'+key,'invalid_outcome','Misprint necesita un entero explícito entre 0 y '+MISPRINT_MAX_MULT+' inclusive.');
     return {mult:choice.value};
   }
   return {};

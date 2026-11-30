@@ -10,4 +10,5 @@ export const RANDOM_JOKERS = {
   bloodstone: {name:'Bloodstone',artId:'j_bloodstone',price:7,sell:3,blueprint:true},
   oops: {name:'Oops! All 6s',artId:'j_oops',price:4,sell:2,blueprint:false}
 } as const;
+export const MISPRINT_MAX_MULT=23;
 export const randomJoker=(id:string)=>Object.hasOwn(RANDOM_JOKERS,id)?RANDOM_JOKERS[id as keyof typeof RANDOM_JOKERS]:undefined;

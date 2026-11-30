@@ -18,7 +18,7 @@ test('Vales documentales se pueden transcribir sin activar reglas H2, con requis
  assert.equal(cataloguedVouchers(['v_telescope','v_observatory']),true);
  for(const ids of [['v_observatory'],['unknown'],['v_tarot_merchant','v_tarot_merchant']])assert.equal(cataloguedVouchers(ids),false);
  assert.equal(supportedVouchers(['v_tarot_merchant']),false);
- const state=withVouchers(['v_tarot_merchant']),before=structuredClone(state);
+ const state=withVouchers(['v_telescope','v_observatory']),before=structuredClone(state);
  assert.equal(parseState(JSON.stringify(state)).ok,true);
  assert.equal(applyShopAction(state,{type:'hold'},{expectedRevision:state.revision,updatedAt:state.updatedAt}).ok,false);
  assert.equal(beginRound(state,cards.slice(0,8)).ok,false);

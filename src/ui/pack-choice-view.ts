@@ -13,18 +13,19 @@ const sign=(n:number)=>n>0?'▲ +'+number(n):n<0?'▼ '+number(n):'◆ 0.0';
 
 /** Read-only presentation of H2 projections and the advisor's separate policy.
  * A declared hand is session-only evaluation context, never a recorded fact. */
-export function mountPackComparison(host:HTMLElement,state:GameState){
+export function mountPackComparison(host:HTMLElement,state:GameState,celestial?:{guide:HTMLElement;highlight:(entryId:string|null)=>void}){
  const panel=el('section','','pack-comparison');panel.id='pack-comparison';panel.setAttribute('aria-label','Comparación de opciones visibles');
  const heading=el('div','','pack-comparison-heading'),title=el('h3','Qué elegir'),status=el('p','','pack-choice-status');status.id='pack-choice-status';status.setAttribute('aria-live','polite');
- heading.append(title);panel.append(heading,el('small','Encaje heurístico · próxima elección','muted'),status);host.append(panel);
+ heading.append(title);panel.append(heading,el('small','Encaje heurístico · próxima elección','muted'));host.append(panel);
+ (celestial?.guide??panel).append(status);
  const details=el('details','','pack-comparison-details'),body=el('div');details.append(el('summary','Criterios y límites'),body);panel.append(details);
  const entryHosts=new Map<string,HTMLElement>();let report:PackChoiceReport|null=null;
  let intendedHand=preferences.get(state.runId);
  if(state.schemaVersion==='0.2'&&state.phase==='open_pack'&&state.phaseData.context?.catalogId.startsWith('celestial-')){
-  const label=el('label','Mano que buscas'),select=el('select');select.id='pack-intended-hand';select.setAttribute('aria-label','Mano que buscas');
+  const label=el('label','Mano que quieres mejorar'),select=el('select');select.id='pack-intended-hand';select.setAttribute('aria-label','Mano que buscas');
   const empty=el('option','Sin preferencia');empty.value='';select.append(empty);
   for(const id of Object.values(PLANET_HANDS)){const option=el('option',handNames[id]);option.value=id;select.append(option);}
-  select.value=intendedHand??'';label.append(select);heading.append(label);
+  select.value=intendedHand??'';label.append(select);(celestial?.guide??heading).prepend(label);
   select.onchange=()=>{intendedHand=select.value?select.value as HandId:undefined;if(intendedHand)preferences.set(state.runId,intendedHand);else preferences.delete(state.runId);refresh();};
  }
  const entry=(id:string,target:HTMLElement)=>{
@@ -53,6 +54,9 @@ export function mountPackComparison(host:HTMLElement,state:GameState){
  const explain=(next:PackChoiceReport)=>{
   const r=next.recommendation,names=r.optionIds.map(id=>consumableLabel(next.options.find(o=>o.id===id)?.label??id)).join(' / ');
   status.dataset.kind=r.kind;status.textContent=r.kind==='conditional'?`${names} · preferencia condicional`:r.kind==='tie'?`Empate${names?': '+names:''}`:r.kind==='tradeoff'?'Hay ventajas distintas; no hay una opción dominante.':'Sin recomendación concluyente.';
+  if(celestial&&r.kind==='abstain')status.textContent=intendedHand
+   ?r.reasons[0]??'Sin recomendación concluyente.'
+   :'Elige la mano que quieres subir de nivel para comparar los planetas.';
   body.replaceChildren();for(const reason of r.reasons)body.append(el('p',reason));
   for(const option of next.options.filter(o=>!o.projection.ok))body.append(el('small',`${consumableLabel(option.label)}: ${option.errors.map(e=>e.message).join(' ')}`));
   const skip=next.options.find(o=>o.id==='skip');if(skip)appendSkip(body,skip);
@@ -62,6 +66,12 @@ export function mountPackComparison(host:HTMLElement,state:GameState){
   const result=comparePackChoices(state,intendedHand?{intendedHand}:{});
   body.replaceChildren();report=result.ok?result.value:null;
   if(report)explain(report);else{status.dataset.kind='abstain';status.textContent='Sin comparación disponible.';for(const error of result.ok?[]:result.errors)body.append(el('small',error.message));}
+  if(celestial){
+   const recommendation=report?.recommendation;
+   const preferred=recommendation?.kind==='conditional'&&recommendation.optionIds.length===1
+    ?report?.options.find(option=>option.id===recommendation.optionIds[0]&&option.projection.ok):undefined;
+   celestial.highlight(preferred?.action.type==='choose_pack_item'?preferred.action.entryId:null);
+  }
   for(const [id,target]of entryHosts)entry(id,target);
  };
  refresh();

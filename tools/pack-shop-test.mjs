@@ -104,13 +104,18 @@ try{
   await page.locator('#confirmation').waitFor({state:'hidden'});
  };
  const buy=async(page,id)=>{await begin(page,id);await finish(page);await opened(page);};
+ const openSlot=async(page,index)=>{
+  const slot=page.locator(`[data-pack-slot="${index}"]`);
+  if(await slot.getAttribute('aria-expanded')!=='true')await slot.click();
+ };
  const fillBuffoon=async(page,ids=['joker','greedy_joker','lusty_joker','wrathful_joker'],editions=[])=>{
   for(let index=0;index<ids.length;index++){
+   await openSlot(page,index);
    await page.locator(`[data-pack-joker-index="${index}"]`).selectOption(ids[index]);
    if(editions[index])await page.locator(`[data-pack-edition-index="${index}"]`).selectOption(editions[index]);
   }
  };
- const fillPlanets=async(page,ids=['c_mercury','c_pluto','c_mars'])=>{for(let index=0;index<ids.length;index++)await page.locator(`[data-pack-planet-index="${index}"]`).selectOption(ids[index]);};
+ const fillPlanets=async(page,ids=['c_mercury','c_pluto','c_mars'])=>{for(let index=0;index<ids.length;index++){await openSlot(page,index);await page.locator(`[data-pack-planet-index="${index}"]`).selectOption(ids[index]);}};
  const observe=async page=>{await page.locator('#pack-observe').click();await finish(page);};
  const choose=async(page,entryId,{twice=false}={})=>{await page.locator(`[data-pack-choose="${entryId}"]`).click();await finish(page,{twice});};
  const skip=async page=>{await page.locator('#pack-skip').click();await finish(page);};

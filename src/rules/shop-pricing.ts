@@ -1,5 +1,6 @@
 import {ALL_JOKER_FACTS} from '../catalog/all-joker-facts.js';
 import {BOOSTER_CATALOG} from '../catalog/booster-catalog.js';
+import {CONSUMABLE_KINDS} from '../catalog/generation-jokers.js';
 import {VOUCHER_CATALOG} from '../catalog/voucher-catalog.js';
 import type {Fact,GameState} from '../state/model.js';
 
@@ -54,8 +55,9 @@ export function repriceShopOffers(state:GameState):void {
  if(state.schemaVersion==='0.2'&&state.observed.shop.status==='known'){
   const shop=state.observed.shop.value;
   for(const offer of shop.cardOffers){
-   if(offer.kind!=='joker')continue;
-   offer.price=quoteShopPrice(state,{kind:'joker',catalogId:offer.catalogId,edition:value(offer.edition)??'unknown',stickers:value(offer.stickers)??['unknown'],couponed:offer.couponed??false}).price;
+   const kind=offer.kind==='joker'?'joker':CONSUMABLE_KINDS[offer.catalogId];
+   if(!kind)continue;
+   offer.price=quoteShopPrice(state,{kind,catalogId:offer.catalogId,edition:value(offer.edition)??'unknown',stickers:value(offer.stickers)??['unknown'],couponed:offer.couponed??false}).price;
   }
   for(const offer of shop.voucherOffers??[])offer.price=quoteShopPrice(state,{kind:'voucher',catalogId:offer.catalogId}).price;
   for(const offer of shop.packOffers??[])offer.price=quoteShopPrice(state,{kind:'pack',catalogId:offer.catalogId,couponed:offer.couponed??false}).price;

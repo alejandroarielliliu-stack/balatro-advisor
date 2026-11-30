@@ -7,6 +7,7 @@ import type {ConfirmedRecord} from '../storage/confirmed-store.js';
 
 export interface RunStartRequest {
   deckId:string;
+  stakeId?:string;
   profileConfirmed:boolean;
   /** The New Run panel treats pressing Play as the replacement action. */
   replaceConfirmed?:boolean;
@@ -58,8 +59,9 @@ export function createRunStartBridge(dependencies:RunStartDependencies):RunStart
         const current=dependencies.context(),unavailable=blocked(current);
         if(unavailable){fail(unavailable);return false;}
         if(current.raw!==context.raw){fail('La partida cambió desde que abriste esta selección. Vuelve a revisarla.');return false;}
-        if(!profileConfirmed){fail('Confirma Steam 1.0.1o-FULL sin mods y White Stake antes de iniciar.');return false;}
-        const created=createNewRun({runId:dependencies.runId(),updatedAt:dependencies.now(),deckId:request.deckId,profileConfirmed});
+        if(!profileConfirmed){fail('Confirma Steam 1.0.1o-FULL sin mods antes de iniciar.');return false;}
+        const created=createNewRun({runId:dependencies.runId(),updatedAt:dependencies.now(),deckId:request.deckId,profileConfirmed,
+          ...(request.stakeId===undefined?{}:{stakeId:request.stakeId})});
         if(!created.ok){fail(created.errors.map(error=>error.message).join(' '));return false;}
         const valid=validateCurrentState({...created.value,...(seed===undefined?{}:{seed})});
         if(!valid.ok){fail(valid.errors.map(error=>error.message).join(' '));return false;}

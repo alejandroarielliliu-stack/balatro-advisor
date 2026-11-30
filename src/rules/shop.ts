@@ -6,10 +6,12 @@ import {generationEvent,generationSellingSelf,generationShopInventoryChanged} fr
 import {effectiveJokers} from './joker-context.js';
 import {initialCounters} from '../catalog/joker-counters.js';
 import {jokerResourceDelta} from '../catalog/joker-resources.js';
+import {voucherShopSlots} from '../catalog/vouchers.js';
+import {PERISHABLE_ROUNDS} from '../catalog/stakes.js';
 import type { GameState, JokerInstance } from '../state/model.js';
 import { validateState } from '../state/validation.js';
 import { jokerDefinition } from '../catalog/initial.js';
-import { fail, inventory, need, plain, run, safe, stateInput, valueFact, synchronizeResourceFacts } from './core.js';
+import { fail, inventory, knownStake, need, plain, run, safe, stateInput, valueFact, synchronizeResourceFacts } from './core.js';
 import type { EngineOptions, Trace } from './core.js';
 import {quoteShopPrice,repriceShopOffers} from './shop-pricing.js';
 
@@ -38,7 +40,8 @@ export function applyShopAction(input: unknown, action: ShopAction, mutation: Mu
         sellObservedJoker(state,step.instanceId,selected.value,trace,use,options);
       } else {
         const shop = need(state.observed.shop, '$.observed.shop');
-        if (shop.cardOffers.length > 2) fail('$.observed.shop', 'unsupported_shop', 'Más de dos ofertas de cartas requiere modificadores fuera de cobertura.');
+        const slots=voucherShopSlots(need(state.observed.outOfScope,'$.observed.outOfScope').vouchers);
+        if (shop.cardOffers.length > slots) fail('$.observed.shop', 'unsupported_shop', 'El número de ofertas supera la capacidad de tienda del perfil y sus vales.');
         const index = shop.cardOffers.findIndex(o => o.offerId === step.offerId);
         if (index < 0) fail('$action.offerId', 'missing_offer', 'La oferta ya no existe.');
         const offer = shop.cardOffers[index]!;
@@ -114,7 +117,12 @@ export function acquireObservedJoker(state:GameState,joker:JokerInstance,trace:T
  if(typeof joker.instanceId!=='string'||!joker.instanceId.trim()||joker.instanceId.length>200||jokers.some(j=>j.instanceId===joker.instanceId))fail('$joker.instanceId','invalid_id','La instancia adquirida necesita un ID nuevo y único.');
  if(need(joker.edition,'$joker.edition')!=='negative'&&jokers.length>=need(state.observed.resources.jokerSlots,'$.observed.resources.jokerSlots'))fail('$action','no_slots','No hay espacios; vende antes de elegir o comprar.');
  if(joker.catalogId==='green_joker')use('green.changes');
- const created=structuredClone(joker);generationShopInventoryChanged(state,created,'add',trace,use);jokers.push(created);adjustResources(state,created,1);
+ const created=structuredClone(joker);
+ if(knownStake(state).perishable&&need(created.stickers,'$joker.stickers').includes('perishable')){
+  use('stake.stickers');
+  created.counters.perishTally=valueFact(PERISHABLE_ROUNDS);
+ }
+ generationShopInventoryChanged(state,created,'add',trace,use);jokers.push(created);adjustResources(state,created,1);
  if(created.catalogId==='astronomer'){repriceShopOffers(state);use('jokers.generation');}
 }
 /** Shared physical sale: no phase switch, revision change or end-shop hook. */

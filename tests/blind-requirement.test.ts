@@ -7,5 +7,5 @@ test('Objetivos White: oráculos literales del alcance documentado, no observaci
  }
 });
 test('Objetivos desconocidos o fuera de cobertura no se inventan',()=>{
- for(const [ante,kind,boss,deck] of [[0,'small','none','blue'],[9,'small','none','blue'],[1,'','none','blue'],[1,'boss','','blue'],[1,'boss','invented_boss','blue'],[1,'boss','the_wall','blue'],[1,'boss','the_needle','blue'],[5,'boss','the_ox','blue'],[7,'boss','amber_acorn','blue'],[8,'boss','the_water','blue'],[1,'small','none','ghost'],[1,'small','the_wall','blue']] as const)assert.equal(blindRequirement(ante,kind,boss,deck).ok,false);
+ for(const [ante,kind,boss,deck] of [[0,'small','none','blue'],[9,'small','none','blue'],[1,'','none','blue'],[1,'boss','','blue'],[1,'boss','invented_boss','blue'],[1,'boss','the_wall','blue'],[1,'boss','the_needle','blue'],[5,'boss','the_ox','blue'],[7,'boss','amber_acorn','blue'],[8,'boss','the_water','blue'],[1,'small','none','invented_deck'],[1,'small','the_wall','blue']] as const)assert.equal(blindRequirement(ante,kind,boss,deck).ok,false);
 });

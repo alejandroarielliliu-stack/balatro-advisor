@@ -14,10 +14,10 @@ const d6Budget=reserve+rerollBudget+jokerBudget;
 
 /** One cashout on the path after skipping. No subsequent shop transactions or round actions. */
 function projectNextShop(state:GameStateV02){
- if(state.phase!=='blind_select'||state.observed.nextBlind.status!=='known'||state.observed.deckId.status!=='known')return null;
+ if(state.phase!=='blind_select'||state.observed.nextBlind.status!=='known'||state.observed.deckId.status!=='known'||state.observed.stakeId.status!=='known')return null;
  const next=nextBlindAfter(state,state.observed.nextBlind.value);
  if(!next||next.bossId.status!=='known')return null;
- const requirement=blindRequirement(next.ante,next.kind,next.bossId.value,state.observed.deckId.value);
+ const requirement=blindRequirement(next.ante,next.kind,next.bossId.value,state.observed.deckId.value,state.observed.stakeId.value);
  if(!requirement.ok)return null;
  if(next.reward.status==='unknown')next.reward=valueFact(requirement.reward);
  const projected=selectionScenarioState(state);
