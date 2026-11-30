@@ -858,7 +858,16 @@ const blindScreen=mountBlindScreen({
   },
   confirm:(kind,offerId,binding)=>{
    const problem=gameShopBinding(binding);if(problem)return problem;
-   return requestMesaAction(kind==='voucher'?{type:'buy_voucher',offerId}:kind==='pack'?{type:'buy_pack',offerId}:{type:'buy',offerId,instanceId:uuid()});
+   return requestMesaAction(kind==='voucher'?{type:'buy_voucher',offerId}:{type:'buy',offerId,instanceId:uuid()});
+  },
+  openPack:(offerId,binding)=>{
+   const problem=gameShopBinding(binding);if(problem)return problem;
+   if(demoMode)return 'Sal de la demostración para registrar acciones de tu partida.';
+   const expected=analysisBinding(record!.state);
+   const opened=commit(()=>shopSession.confirm({
+    confirmationId:uuid(),confirmed:true,expected,updatedAt:now(),action:{type:'buy_pack',offerId},
+   }));
+   return opened?null:$('message').textContent||'No se pudo registrar la apertura.';
   },
   confirmConsumable:(offerId,useNow,binding)=>{
    const problem=gameShopBinding(binding);if(problem)return problem;

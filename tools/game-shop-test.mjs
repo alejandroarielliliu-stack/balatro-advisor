@@ -629,13 +629,20 @@ try{
  await outdated.context.close();pass('stale-joker-detail-keeps-newer-record-and-original-offer');
 
  const purchases=await session(undefined,shopFixture()),v=purchases.page;await continueRun(v);const paidVoucher=await observe(v,'voucher','v_seed_money',10);await beginPurchase(v,paidVoucher);await confirmPurchase(v);await shopReady(v);assert.equal((await record(v)).state.observed.money.value,15);assert.ok((await record(v)).state.observed.outOfScope.value.vouchers.includes('v_seed_money'));
- const paidPack=await observe(v,'pack','buffoon-normal',4);await beginPurchase(v,paidPack);await confirmPurchase(v);const opened=await record(v);assert.equal(opened.state.observed.money.value,11);assert.equal(opened.state.phase,'open_pack');assert.equal(opened.state.observed.jokers.value.length,0,'Buying a closed pack does not invent its contents');
- await v.waitForFunction(()=>location.hash==='#pack'&&document.activeElement?.id==='pack-panel');const beforeResume=await raw(v);
+ const paidPack=await observe(v,'pack','buffoon-normal',4);await openOffer(v,paidPack);
+ await activeEditor(v).locator('#game-shop-buy').click();
+ await v.waitForFunction(()=>location.hash==='#pack'&&document.activeElement?.id==='pack-panel');
+ assert.equal(await v.locator('#confirmation').isVisible(),false,'Opening a pack from the shelf goes directly to its slots');
+ const opened=await record(v);assert.equal(opened.state.observed.money.value,11);assert.equal(opened.state.phase,'open_pack');
+ assert.equal(opened.history.filter(entry=>entry.action?.type==='buy_pack').length,1);
+ assert.equal(opened.state.phaseData.context.contents.status,'unknown');
+ assert.equal(await v.locator('[data-pack-slot][data-filled="false"]').count(),2);
+ const beforeResume=await raw(v);
  await v.reload();await v.locator('#menu-play').click();await v.locator('#setup-tab-continue').click();await v.locator('#setup-play').click();
  await v.waitForFunction(()=>location.hash==='#pack');assert.equal(await raw(v),beforeResume);
  await v.locator('#pack-skip').click();await v.locator('#performed').check();await v.locator('#dialog-accept').click();await shopReady(v);
  assert.equal(await v.evaluate(()=>location.hash),'#blind');assert.equal((await record(v)).state.observed.money.value,11);
- pass('voucher-and-pack-purchases-use-existing-confirmations-and-pack-flow');await purchases.context.close();
+ pass('voucher-confirms-and-pack-opens-directly-to-observed-slots');await purchases.context.close();
 
  const animated=await session(undefined,null,'no-preference'),a=animated.page;await start(a);await enterCashout(a);
  await a.locator('.blind-cards,#round-cashout').evaluateAll(async elements=>Promise.all(elements.flatMap(element=>element.getAnimations()).map(animation=>animation.finished.catch(()=>{}))));const beforeMotion=await shellBounds(a);

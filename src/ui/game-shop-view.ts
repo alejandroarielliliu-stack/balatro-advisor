@@ -32,7 +32,8 @@ const consumableKinds={planet:'Planeta',tarot:'Tarot',spectral:'Espectral'};
 interface GameShopOptions {
  observe(snapshot:ShopSnapshot,binding:Binding):string|null;
  observeQuote(price:number|null,binding:Binding,complete?:boolean):string|null;
- confirm(kind:Kind,offerId:string,binding:Binding):string|null;
+ confirm(kind:Exclude<Kind,'pack'>,offerId:string,binding:Binding):string|null;
+ openPack(offerId:string,binding:Binding):string|null;
  confirmConsumable(offerId:string,useNow:boolean,binding:Binding):string|null;
  next(binding:Binding):string|null;
  reroll(binding:Binding):void;
@@ -316,7 +317,8 @@ export function mountGameShop(stage:HTMLElement,options:GameShopOptions){
   actions.setAttribute('role','group');actions.setAttribute('aria-label','Acciones de '+name);
   buy.setAttribute('aria-label',buy.textContent+' '+name+(unavailable?'. '+unavailable:''));
   if(unavailable){actions.title=unavailable;actions.setAttribute('aria-description',unavailable);}
-  buy.onclick=()=>fail(options.confirm(kind,offerId,binding));
+  if(kind==='pack')buy.title='Registra que ya abriste este sobre en Balatro';
+  buy.onclick=()=>fail(kind==='pack'?options.openPack(offerId,binding):options.confirm(kind,offerId,binding));
   const tool=(text:string,label:string,id:string,action:()=>void)=>{
    const button=el('button',text,'game-shop-extra-tool');button.type='button';button.id=id;button.disabled=!writable;
    button.title=label;button.setAttribute('aria-label',label);button.onclick=action;return button;
