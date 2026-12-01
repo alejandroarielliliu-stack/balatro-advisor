@@ -256,7 +256,11 @@ export function openBlindDeckDialog(options:BlindDeckDialogOptions):void {
  const resize=()=>{
   const frame=document.getElementById('app-viewport');
   if(!frame)return;
-  const scale=Math.min(frame.clientWidth/1280,frame.clientHeight/600);
+  const w=frame.clientWidth,h=frame.clientHeight;
+  const compact=w<960||h<540||matchMedia('(pointer: coarse)').matches;
+  const scale=compact
+   ?Math.min((w-16)/1116,(h-14)/548)
+   :Math.min(w/1280,h/600);
   stage.style.setProperty('--blind-deck-scale',String(scale));
  };
 

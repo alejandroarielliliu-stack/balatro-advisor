@@ -505,3 +505,208 @@ dialog.pack-card-picker .collection-item[data-used-elsewhere="true"] {
 @media (prefers-reduced-motion:reduce) {
   .shop-to-pack #game-shop,.shop-to-pack .blind-pack-scene,.pack-to-shop #game-shop {animation:none;}
 }
+
+/* Mobile / touch full-bleed landscape layout: removes dead side margins and
+   uses a compact 910×510 minimum frame so cards and buttons render much larger
+   without altering the Balatro table composition or laptop desktop layout. */
+.blind-stage[data-layout="compact"] {
+  width: var(--blind-stage-width, 910px);
+}
+.blind-stage[data-layout="compact"] .blind-sidebar {
+  left: 8px;
+  width: 224px;
+}
+.blind-stage[data-layout="compact"] .blind-advisor {
+  left: 7px;
+  right: 7px;
+  top: 10px;
+  height: 284px;
+  gap: 9px;
+  padding: 0 4px;
+}
+.blind-stage[data-layout="compact"] .blind-advisor-avatar {
+  width: 54px;
+  height: 74px;
+}
+.blind-stage[data-layout="compact"] .blind-advisor-avatar .joker-art {
+  transform: scale(.38);
+}
+.blind-stage[data-layout="compact"] .blind-speech {
+  max-height: 201px;
+  padding: 9px;
+}
+.blind-stage[data-layout="compact"] .blind-speech strong { font-size: 24px; }
+.blind-stage[data-layout="compact"] .blind-speech p { font-size: 18px; margin: 5px 0 2px; }
+.blind-stage[data-layout="compact"] .blind-hud-button {
+  left: 7px;
+  width: 70px;
+  height: 82px;
+  padding: 5px;
+  font-size: 21px;
+}
+.blind-stage[data-layout="compact"] .blind-info { bottom: 118px; }
+.blind-stage[data-layout="compact"] .blind-options { bottom: 28px; }
+.blind-stage[data-layout="compact"] .blind-hud {
+  left: 83px;
+  right: 6px;
+  bottom: 28px;
+  gap: 5px;
+}
+.blind-stage[data-layout="compact"] .blind-stat {
+  height: 54px;
+  border-width: 4px;
+}
+.blind-stage[data-layout="compact"] .blind-stat span { font-size: 17px; }
+.blind-stage[data-layout="compact"] .blind-stat b { font-size: 31px; }
+.blind-stage[data-layout="compact"] .blind-stat.money { height: 54px; }
+.blind-stage[data-layout="compact"] .blind-stat.money b { font-size: 38px; }
+.blind-stage[data-layout="compact"] .blind-menu-link {
+  left: 22px;
+  bottom: 6px;
+  z-index: 3;
+  font-size: 16px;
+}
+.blind-stage[data-layout="compact"] :is(.blind-joker-tray, .blind-consumable-tray) {
+  top: 10px;
+  height: 98px;
+  padding: 6px 8px;
+  gap: 8px;
+}
+.blind-stage[data-layout="compact"] .blind-joker-tray {
+  left: 244px;
+  right: 196px;
+  width: auto;
+}
+.blind-stage[data-layout="compact"] .blind-consumable-tray {
+  left: auto;
+  right: 10px;
+  width: 176px;
+}
+.blind-stage[data-layout="compact"] .blind-owned-card {
+  width: 62px;
+  height: 84px;
+}
+.blind-stage[data-layout="compact"] .blind-owned-card .joker-art {
+  transform: scale(.4366);
+}
+.blind-stage[data-layout="compact"] .blind-tray-count {
+  bottom: -17px;
+  font-size: 16px;
+}
+.blind-stage[data-layout="compact"] .blind-deck {
+  left: auto;
+  right: 48px;
+  bottom: 14px;
+  --deck-art-width: 78px;
+  gap: 6px;
+}
+.blind-stage[data-layout="compact"] .blind-deck > span:last-child {
+  font-size: 18px;
+}
+.blind-stage[data-layout="compact"] .blind-tag-tray {
+  left: auto;
+  right: 7px;
+  bottom: 14px;
+  max-height: 350px;
+  gap: 5px;
+}
+.blind-stage[data-layout="compact"] .blind-queued-tag {
+  width: 35px;
+  height: 35px;
+  --tag-art-size: 32px;
+}
+.blind-stage[data-layout="compact"] .blind-screen-error {
+  left: 244px;
+  right: 138px;
+  top: 112px;
+  font-size: 16px;
+}
+.blind-stage[data-layout="compact"] .blind-cards {
+  left: 244px;
+  right: 138px;
+  top: 132px;
+  bottom: 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-rows: minmax(0, 1fr);
+  align-items: start;
+  gap: 12px;
+}
+.blind-stage[data-layout="compact"] .blind-card {
+  width: 100%;
+  height: 100%;
+  padding: 10px 8px 6px;
+  gap: 5px;
+}
+.blind-stage[data-layout="compact"] :is(.blind-card-big, .blind-card-boss) {
+  margin-top: 20px;
+  height: calc(100% - 20px);
+}
+.blind-stage[data-layout="compact"] .blind-select {
+  height: 46px;
+  font-size: 27px;
+}
+.blind-stage[data-layout="compact"] .blind-select:disabled {
+  font-size: 22px;
+}
+.blind-stage[data-layout="compact"] .blind-name {
+  min-height: 25px;
+  font-size: 20px;
+}
+.blind-stage[data-layout="compact"] :is(.blind-chip, .blind-boss-portrait) {
+  height: 52px;
+  --blind-art-size: 48px;
+}
+.blind-stage[data-layout="compact"] .blind-card-boss .blind-boss-portrait {
+  height: 46px;
+  --blind-art-size: 44px;
+}
+.blind-stage[data-layout="compact"] .blind-amounts {
+  min-height: 58px;
+  padding: 5px 3px;
+  gap: 2px;
+  font-size: 17px;
+}
+.blind-stage[data-layout="compact"] .blind-score-target {
+  font-size: 28px;
+}
+.blind-stage[data-layout="compact"] .blind-score-target::before {
+  font-size: 22px;
+  margin-right: 5px;
+}
+.blind-stage[data-layout="compact"] .blind-boss-effect {
+  min-height: 31px;
+  font-size: 14px;
+  line-height: 1.05;
+  margin: 0 2px 3px !important;
+}
+.blind-stage[data-layout="compact"] .blind-or {
+  font-size: 22px;
+  line-height: 18px;
+}
+.blind-stage[data-layout="compact"] .blind-skip-row {
+  gap: 6px;
+}
+.blind-stage[data-layout="compact"] .blind-tag-slot {
+  width: 38px;
+  height: 38px;
+  --tag-art-size: 29px;
+}
+.blind-stage[data-layout="compact"] .blind-skip {
+  height: 41px;
+  font-size: 19px;
+}
+.blind-stage[data-layout="compact"] .blind-card-boss .blind-up-ante {
+  font-size: 15px;
+  gap: 2px;
+}
+.blind-stage[data-layout="compact"] .blind-card-boss .blind-up-ante strong {
+  font-size: 23px;
+}
+.blind-stage[data-layout="compact"] .blind-pack-scene {
+  inset: 132px 138px 8px 244px;
+}
+.blind-stage[data-layout="compact"] .blind-pack-scene .pack-hand-box {
+  min-height: 86px;
+  padding: 7px 10px;
+}

@@ -115,6 +115,27 @@
   }
 }
 /* Highlight the recommended offer with a clear 3px emerald frame matching advised shop buttons. */
+.blind-stage[data-layout="compact"] {
+  .game-shop {
+    left: 246px;
+    right: 138px;
+    top: 136px;
+    bottom: 0;
+    width: auto;
+    min-height: 0;
+    padding: 10px 11px 0;
+    grid-template-columns: 128px minmax(0, 1fr);
+    grid-template-rows: 156px minmax(168px, 1fr) 8px;
+    gap: 13px 8px;
+  }
+  .game-shop-next, .game-shop-reroll { height: 70px; font-size: 23px; }
+  .game-shop-reroll > b { font-size: 30px; }
+  .game-shop-voucher-well { width: 43%; padding: 4px 4px 2px 22px; }
+  .game-shop-pack-well { margin-left: calc(43% + 8px); }
+  .game-shop-pack-well .game-shop-offer { width: 102px; height: 150px; }
+  .game-shop-pack-well .game-shop-offer-art { width: 89px; height: 126px; }
+  .game-shop-pack-well .game-shop-offer-art .booster-art { transform: scale(1.78); }
+}
 .game-shop-offer[data-offer-preference] {
   --offer-edge: #4df294;
   outline: 3px solid var(--offer-edge);

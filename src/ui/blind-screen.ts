@@ -362,12 +362,15 @@ export function mountBlindScreen(options:BlindScreenOptions){
   const frame=document.getElementById('app-viewport')!;
   const width=frame.clientWidth,height=frame.clientHeight;
   if(!width||!height)return;
-  // Fit one uniformly scaled table. The desktop reference uses a 16:10 board;
-  // the mobile reference uses the wider 1280×600 landscape composition.
+  // Fit one uniformly scaled table. Desktop keeps the 960×600 reference board;
+  // mobile uses a tighter 910×510 base and stretches across the full viewport width.
   const desktop=width>=960&&height>=540&&!touchLayout.matches;
-  const scale=Math.min(width/(desktop?960:1280),height/600);
+  const scale=desktop
+   ?Math.min(width/960,height/600)
+   :Math.min(width/910,height/510);
   stage.dataset.layout=desktop?'desktop':'compact';
   stage.style.setProperty('--blind-scale',String(scale));
+  stage.style.setProperty('--blind-stage-width',desktop?'960px':`${width/scale}px`);
   stage.style.setProperty('--blind-stage-height',`${height/scale}px`);
  };
  touchLayout.addEventListener('change',resize);

@@ -4,7 +4,7 @@ import {ALL_JOKER_FACTS} from '../catalog/all-joker-facts.js';
 import {counterSpecs,initialCounters} from '../catalog/joker-counters.js';
 import type {CounterSpec} from '../catalog/joker-counters.js';
 import type {Fact} from '../state/model.js';
-import {jokerArt} from './collection.js';
+import {jokerArt,resizeCollectionStage} from './collection.js';
 import {COLLECTION_EDITIONS,collectionArt} from './collection-data.js';
 import {jokerStickerArt} from './joker-sticker-art.js';
 
@@ -92,10 +92,18 @@ export function openShopJokerPicker(options:ShopJokerPickerOptions,trigger?:HTML
   if(inline)return;
   const frame=document.getElementById('app-viewport');
   if(!frame)return;
-  const detail=dialog.dataset.mode==='detail',desktop=detail&&document.querySelector<HTMLElement>('.blind-stage')?.dataset.layout==='desktop';
-  const width=desktop?960:1280,scale=Math.min(frame.clientWidth/width,frame.clientHeight/600);
-  stage.dataset.layout=desktop?'desktop':'compact';
-  stage.style.width=width+'px';stage.style.height=(detail?frame.clientHeight/scale:600)+'px';
+  const w=frame.clientWidth,h=frame.clientHeight;
+  const detail=dialog.dataset.mode==='detail',desktop=w>=960&&h>=540&&!matchMedia('(pointer: coarse)').matches;
+  if(!detail&&!desktop){
+   const scale=Math.min((w-16)/540,(h-12)/560);
+   stage.dataset.layout='compact';
+   stage.style.width='1280px';stage.style.height='600px';
+   stage.style.setProperty('--shop-picker-scale',String(scale));
+   return;
+  }
+  const width=detail&&desktop?960:1280,scale=Math.min(w/width,h/600);
+  stage.dataset.layout=detail&&desktop?'desktop':'compact';
+  stage.style.width=width+'px';stage.style.height=(detail?h/scale:600)+'px';
   stage.style.setProperty('--shop-picker-scale',String(scale));
  };
  const onRoute=()=>{if(location.hash!==initialHash)dialog.close();};
@@ -271,7 +279,7 @@ export function openShopJokerPicker(options:ShopJokerPickerOptions,trigger?:HTML
   unknown.setAttribute('aria-pressed',String(kind==='edition'?draft.edition==='unknown':draft.stickers.includes('unknown')));unknown.disabled=!options.canWrite();
   const back=button('Volver','collection-back',()=>picker.close());back.id='shop-modifier-back';
   body.append(title,well,unknown,problem,back);stage.append(body);picker.append(stage);
-  const resizePicker=()=>{const frame=document.getElementById('app-viewport');if(frame)stage.style.setProperty('--collection-scale',String(Math.min(frame.clientWidth/1280,frame.clientHeight/600)));};
+  const resizePicker=()=>resizeCollectionStage(stage);
   picker.addEventListener('click',event=>{if(event.target===picker||event.target===stage)picker.close();});
   picker.addEventListener('close',()=>{
    window.removeEventListener('resize',resizePicker);picker.remove();if(modifierPicker===picker)modifierPicker=undefined;

@@ -1,6 +1,5 @@
 import {collectionArt,COLLECTION_PLANETS,COLLECTION_SPECTRAL,COLLECTION_TAROT} from './collection-data.js';
 import type {CollectionEntry} from './collection-data.js';
-import {resizeCollectionStage} from './collection.js';
 
 export type PackCardFamily='arcana'|'celestial'|'spectral';
 
@@ -158,7 +157,14 @@ export function openPackCardPicker(options:PackCardPickerOptions):void {
   originalChoose(catalogId);
  };
 
- const resize=()=>resizeCollectionStage(stage);
+ const resize=()=>{
+  const frame=document.getElementById('app-viewport');
+  if(!frame)return;
+  const w=frame.clientWidth,h=frame.clientHeight;
+  const compact=w<960||h<540||matchMedia('(pointer: coarse)').matches;
+  const scale=compact?Math.min((w-16)/740,(h-12)/596):Math.min(w/1280,h/600);
+  stage.style.setProperty('--collection-scale',String(scale));
+ };
  const viewport=document.getElementById('app-viewport');
  const observer=typeof ResizeObserver!=='undefined'&&viewport?new ResizeObserver(resize):null;
  observer?.observe(viewport!);

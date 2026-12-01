@@ -36,3 +36,4 @@
 .round-cashout input:focus-visible,.round-cashout button:focus-visible{outline:3px solid #fff2be;outline-offset:2px}
 @keyframes round-cashout-enter{from{transform:translateY(-24px);opacity:0}to{transform:translateY(0);opacity:1}}
 @media(prefers-reduced-motion:reduce){.round-cashout{animation:none}}
+.blind-stage[data-layout="compact"] .round-cashout{left:246px;right:138px;top:136px;bottom:0;width:auto}
