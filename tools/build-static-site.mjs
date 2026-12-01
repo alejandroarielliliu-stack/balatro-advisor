@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import {cp,mkdir,readFile,readdir,rename,rm,stat,writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -35,14 +36,45 @@ if(path.dirname(output)!==path.resolve(root)||path.dirname(pending)!==path.resol
 await rm(pending,{recursive:true,force:true});await mkdir(pending,{recursive:true});
 try{
  await webFiles();
- for(const file of [...allowed].sort())await copyFile(file);
+ const sortedModules=[...allowed].sort();
+ const hasher=createHash('sha256');
+ for(const item of await readdir(path.join(root,'web'),{withFileTypes:true})){
+  if(item.isFile()&&item.name.endsWith('.css')){
+   hasher.update(item.name);
+   hasher.update(await readFile(path.join(root,'web',item.name)));
+  }
+ }
+ for(const file of sortedModules){
+  hasher.update(file);
+  hasher.update(await readFile(path.join(root,file)));
+ }
+ const version=hasher.digest('hex').slice(0,10);
+ for(const file of sortedModules){
+  const target=path.join(pending,file);
+  await mkdir(path.dirname(target),{recursive:true});
+  const js=(await readFile(path.join(root,file),'utf8'))
+   .replace(/(\bfrom\s*['"])(\.[^'"?\n]+\.js)(['"])/g,`$1$2?v=${version}$3`)
+   .replace(/(\bimport\s*['"])(\.[^'"?\n]+\.js)(['"])/g,`$1$2?v=${version}$3`);
+  await writeFile(target,js);
+ }
  for(const file of ['examples/shop-purchase.json','examples/round-plan.json'])await copyFile(file);
  let html=await readFile(path.join(root,'web/index.html'),'utf8');
  if(/(?:href|src)=["']\/(?:web|dist)\//.test(html))throw Error('The HTML still depends on domain-root asset paths.');
- html=html.replace('<i></i> Local','<i></i> Guardado local');
+ html=html
+  .replace('<i></i> Local','<i></i> Guardado local')
+  .replace(/href="(\.\/web\/[^"?]+\.css)"/g,`href="$1?v=${version}"`)
+  .replace(/src="(\.\/dist\/src\/ui\/app\.js)"/g,`src="$1?v=${version}"`);
  await writeFile(path.join(pending,'index.html'),html);
  await writeFile(path.join(pending,'.nojekyll'),'');
- await rm(output,{recursive:true,force:true});await rename(pending,output);
+ await rm(output,{recursive:true,force:true});
+ try{
+  await rename(pending,output);
+ }catch(err){
+  if(err?.code==='EPERM'||err?.code==='EBUSY'){
+   await cp(pending,output,{recursive:true});
+   await rm(pending,{recursive:true,force:true});
+  }else throw err;
+ }
  const size=(await stat(path.join(output,'index.html'))).size;
  console.log(JSON.stringify({directory:'out',browserModules:allowed.size,indexBytes:size,storage:'browser-local',serverRequired:false}));
 }catch(error){await rm(pending,{recursive:true,force:true});throw error;}

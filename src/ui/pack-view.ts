@@ -25,6 +25,7 @@ import {tarotDefinition,tarotUseDefinition} from '../rules/tarot.js';
 import {tarotCardButton,tarotCardLabel,renderTarotOutcome} from './tarot-view.js';
 import {evaluateComposition} from '../advisor/composition.js';
 import {openPackHandPicker} from './pack-hand-picker.js';
+import {openPackCardPicker} from './pack-card-picker.js';
 
 const el=<K extends keyof HTMLElementTagNameMap>(tag:K,text='',cls='')=>{const e=document.createElement(tag);e.textContent=text;e.className=cls;return e;};
 const known=<T>(value:T):Fact<T>=>({status:'known',source:'manual',value});
@@ -182,13 +183,38 @@ export function renderPackView(host:HTMLElement,options:PackViewOptions){
  const buildForm=()=>{
   const grid=el('div','','pack-slots'),editors=el('div','','pack-slot-editors');
   grid.setAttribute('role','group');grid.setAttribute('aria-label','Cartas visibles del sobre');
-  const readers:(()=>PackEntry)[]=[],buttons:HTMLButtonElement[]=[],rows:HTMLElement[]=[];
+  const readers:(()=>PackEntry)[]=[],buttons:HTMLButtonElement[]=[],rows:HTMLElement[]=[],cardSelects=new Map<number,HTMLSelectElement>();
   const save=write(el('button','Registrar opciones'));save.id='pack-observe';save.type='submit';
   let active=-1;
   const pickSlot=(index:number,focus=false)=>{
    active=index;
    rows.forEach((row,i)=>{row.hidden=i!==index;buttons[i]?.setAttribute('aria-expanded',String(i===index));});
    if(focus)rows[index]?.querySelector<HTMLElement>('input,select')?.focus();
+  };
+  const openVisualSlotPicker=(index:number,slot:HTMLButtonElement)=>{
+   if(family!=='arcana'&&family!=='celestial'&&family!=='spectral')return false;
+   if(!host.closest('#blind-pack-scene'))return false;
+   const selectControl=cardSelects.get(index);
+   if(!selectControl)return false;
+   const usedIds=new Set<string>();
+   cardSelects.forEach((ctrl,otherIndex)=>{if(otherIndex!==index&&ctrl.value)usedIds.add(ctrl.value);});
+   openPackCardPicker({
+    family,
+    slotNumber:index+1,
+    selected:selectControl.value||undefined,
+    usedIds,
+    canWrite:()=>options.writable&&!options.dirty,
+    choose:catalogId=>{
+     selectControl.value=catalogId;
+     selectControl.dispatchEvent(new Event('change'));
+     error.textContent='';
+     const nextEmpty=buttons.find((btn,idx)=>idx>index&&btn.dataset.filled==='false')
+      ??buttons.find(btn=>btn.dataset.filled==='false');
+     (nextEmpty??save).focus({preventScroll:true});
+    },
+    restoreFocus:()=>slot.focus({preventScroll:true}),
+   });
+   return true;
   };
   const updateSlot=(index:number,entry:PackEntry|null)=>{
    const button=buttons[index]!,face=button.querySelector('span')!,name=entry?packEntryLabel(entry):'Carta '+(index+1);
@@ -200,7 +226,11 @@ export function renderPackView(host:HTMLElement,options:PackViewOptions){
    const old=draft.removed===index?undefined:contents[index],entryId=contents[index]?.entryId??crypto.randomUUID(),row=el('fieldset','','pack-observation-card');
    row.id='pack-slot-editor-'+index;row.hidden=true;row.append(el('legend','Carta '+(index+1)));
    const slot=el('button','','pack-slot');slot.type='button';slot.dataset.packSlot=String(index);slot.setAttribute('aria-controls',row.id);slot.setAttribute('aria-expanded','false');
-   slot.append(el('span','','pack-slot-face'),el('b'));slot.onclick=()=>pickSlot(active===index?-1:index,active!==index);
+   slot.append(el('span','','pack-slot-face'),el('b'));
+   slot.onclick=()=>{
+    if(openVisualSlotPicker(index,slot))return;
+    pickSlot(active===index?-1:index,active!==index);
+   };
    row.onkeydown=event=>{if(event.key==='Escape'){event.preventDefault();pickSlot(-1);slot.focus({preventScroll:true});}};
    rows.push(row);buttons.push(slot);grid.append(slot);updateSlot(index,old??null);
    if(family==='buffoon'){
@@ -273,15 +303,19 @@ export function renderPackView(host:HTMLElement,options:PackViewOptions){
     if(!spectral)choices.push(['c_soul',consumableLabel('c_soul')+' · uso pendiente']);
     const previous=old?.kind==='spectral'||old?.kind==='tarot'||old?.kind==='unsupported'?old.catalogId:'';
     const choice=select([['','Seleccionar carta'],...choices],draft.cards.get(index)??previous);
+    cardSelects.set(index,choice);
     if(spectral)choice.dataset.packSpectralIndex=String(index);else choice.dataset.packTarotIndex=String(index);
     choice.setAttribute('aria-label',(spectral?'Espectral ':'Tarot ')+(index+1));row.append(choice);
     const read=():PackEntry|null=>choice.value?{entryId,kind:spectral?'spectral':tarotUseDefinition(choice.value)?'tarot':'unsupported',catalogId:choice.value}:null;
     choice.onchange=()=>{draft.cards.set(index,choice.value);updateSlot(index,read());};updateSlot(index,read());
     readers.push(()=>{const entry=read();if(!entry)throw Error('Selecciona la carta '+(index+1)+'.');return entry;});
    }else{
-    const choice=select([['','Seleccionar carta'],...Object.entries(planets)],old?.kind==='planet'||old?.kind==='unsupported'?old.catalogId:'');choice.dataset.packPlanetIndex=String(index);choice.setAttribute('aria-label','Planeta '+(index+1));row.append(choice);
+    const previousPlanet=old?.kind==='planet'||old?.kind==='unsupported'?old.catalogId:'';
+    const choice=select([['','Seleccionar carta'],...Object.entries(planets)],draft.cards.get(index)??previousPlanet);
+    cardSelects.set(index,choice);
+    choice.dataset.packPlanetIndex=String(index);choice.setAttribute('aria-label','Planeta '+(index+1));row.append(choice);
     const read=():PackEntry|null=>choice.value?{entryId,kind:choice.value==='c_black_hole'?'unsupported':'planet',catalogId:choice.value}:null;
-    choice.onchange=()=>updateSlot(index,read());
+    choice.onchange=()=>{draft.cards.set(index,choice.value);updateSlot(index,read());};updateSlot(index,read());
     readers.push(()=>{const entry=read();if(!entry)throw Error('Selecciona la carta '+(index+1)+'.');return entry;});
    }
    editors.append(row);
@@ -291,7 +325,12 @@ export function renderPackView(host:HTMLElement,options:PackViewOptions){
    e.preventDefault();const entries:PackEntry[]=[];
    for(const [index,read] of readers.entries()){
     try{entries.push(read());}
-    catch(err){error.textContent=err instanceof Error?err.message:'Revisa las cartas.';pickSlot(index,true);return;}
+    catch(err){
+     error.textContent=err instanceof Error?err.message:'Revisa las cartas.';
+     if(host.closest('#blind-pack-scene')&&cardSelects.has(index))buttons[index]?.focus({preventScroll:true});
+     else pickSlot(index,true);
+     return;
+    }
    }
    request({type:'observe_pack',contents:entries});
   };

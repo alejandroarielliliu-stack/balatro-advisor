@@ -4,16 +4,33 @@ import type {Card} from '../catalog/initial.js';
 import {currentDeckCards,summarizeDeckCards} from '../state/deck-material.js';
 import type {CardOperation} from '../state/inventory-changes.js';
 import type {Fact,GameState} from '../state/model.js';
-import {tarotCardButton} from './tarot-view.js';
+import {COLLECTION_DECKS} from './collection-data.js';
 
 const suits=[
- {id:'S',symbol:'♠',name:'Picas'},
- {id:'H',symbol:'♥',name:'Corazones'},
- {id:'C',symbol:'♣',name:'Tréboles'},
- {id:'D',symbol:'♦',name:'Diamantes'},
+ {id:'S',symbol:'♠',name:'Picas',atlasY:3},
+ {id:'H',symbol:'♥',name:'Corazones',atlasY:0},
+ {id:'C',symbol:'♣',name:'Tréboles',atlasY:1},
+ {id:'D',symbol:'♦',name:'Diamantes',atlasY:2},
 ] as const;
 
 const ranksHighFirst=[...RANKS].reverse();
+const enhancementCells:Readonly<Record<string,readonly [number,number]>>={
+ none:[1,0],
+ bonus:[1,1],
+ mult:[2,1],
+ wild:[3,1],
+ lucky:[4,1],
+ glass:[5,1],
+ steel:[6,1],
+ stone:[5,0],
+ gold:[6,0],
+};
+const sealCells:Readonly<Record<string,readonly [number,number]>>={
+ gold:[2,0],
+ purple:[4,4],
+ red:[5,4],
+ blue:[6,4],
+};
 const enhancementChoices:ReadonlyArray<readonly [string,string]>=[
  ['none','Sin mejora'],
  ['bonus','Bonificación (+30 fichas)'],
@@ -38,9 +55,15 @@ const sealChoices:ReadonlyArray<readonly [string,string]>=[
  ['gold','Dorado'],
  ['purple','Morado'],
 ];
+const enhancementLabels:Readonly<Record<string,string>>={
+ none:'Sin mejora',bonus:'Bonificación',mult:'Mult',wild:'Comodín',
+ glass:'Cristal',steel:'Acero',stone:'Piedra',gold:'Oro',lucky:'Suerte',
+};
 const editionLabels:Readonly<Record<string,string>>=Object.fromEntries(editionChoices);
 const sealLabels:Readonly<Record<string,string>>={red:'rojo',blue:'azul',gold:'dorado',purple:'morado'};
+const suitSymbols:Readonly<Record<Card['suit'],string>>={S:'♠',H:'♥',C:'♣',D:'♦'};
 
+const SVG_NS='http://www.w3.org/2000/svg';
 const el=<K extends keyof HTMLElementTagNameMap>(tag:K,text='',className='')=>{
  const node=document.createElement(tag);
  node.textContent=text;
@@ -49,6 +72,160 @@ const el=<K extends keyof HTMLElementTagNameMap>(tag:K,text='',className='')=>{
 };
 const value=<T>(fact:Fact<T>|undefined)=>fact?.status==='known'?fact.value:undefined;
 
+function pixelSvg(viewBox:string,rects:ReadonlyArray<readonly [number,number,number,number,string]>):SVGSVGElement {
+ const svg=document.createElementNS(SVG_NS,'svg');
+ svg.setAttribute('viewBox',viewBox);
+ svg.setAttribute('shape-rendering','crispEdges');
+ svg.setAttribute('aria-hidden','true');
+ for(const [x,y,w,h,fill] of rects){
+  const rect=document.createElementNS(SVG_NS,'rect');
+  rect.setAttribute('x',String(x));
+  rect.setAttribute('y',String(y));
+  rect.setAttribute('width',String(w));
+  rect.setAttribute('height',String(h));
+  rect.setAttribute('fill',fill);
+  svg.append(rect);
+ }
+ return svg;
+}
+
+function baseTypeIcon(kind:'ace'|'face'|'number'):HTMLElement {
+ const tile=el('span','','blind-deck-icon-tile');
+ tile.setAttribute('aria-hidden','true');
+ if(kind==='ace'){
+  tile.append(el('span','A','blind-deck-glyph'));
+  return tile;
+ }
+ if(kind==='number'){
+  tile.append(el('span','#','blind-deck-glyph'));
+  return tile;
+ }
+ // Pixel royal crown + bust icon matching Balatro's Base Cards face counter.
+ tile.append(pixelSvg('0 0 13 13',[
+  [2,2,1,4,'#f0a419'],[4,3,1,3,'#f0a419'],[6,1,1,5,'#f0a419'],[8,3,1,3,'#f0a419'],[10,2,1,4,'#f0a419'],
+  [2,5,9,2,'#d9820f'],[6,3,1,1,'#f2443d'],
+  [4,7,5,3,'#f4d4b2'],[3,7,1,3,'#27383e'],[9,7,1,3,'#27383e'],
+  [5,8,1,1,'#27383e'],[7,8,1,1,'#27383e'],
+  [2,10,9,2,'#f2443d'],[4,10,5,1,'#f0a419'],[3,11,7,1,'#27383e'],
+ ]));
+ return tile;
+}
+
+function suitIconTile(suit:Card['suit']):HTMLElement {
+ const tile=el('span','',`blind-deck-icon-tile blind-deck-suit-tile suit-${suit}`);
+ tile.setAttribute('aria-hidden','true');
+ const color=suit==='S'?'#233339':suit==='H'?'#f2443d':suit==='C'?'#008ae6':'#eb8c14';
+ if(suit==='S'){
+  tile.append(pixelSvg('0 0 13 13',[
+   [6,1,1,1,color],[5,2,3,1,color],[4,3,5,1,color],[3,4,7,1,color],
+   [2,5,9,3,color],[3,8,3,1,color],[7,8,3,1,color],[6,8,1,2,color],
+   [5,10,3,1,color],[4,11,5,1,color],
+  ]));
+ }else if(suit==='H'){
+  tile.append(pixelSvg('0 0 13 13',[
+   [3,2,3,1,color],[7,2,3,1,color],[2,3,9,3,color],[3,6,7,2,color],
+   [4,8,5,1,color],[5,9,3,1,color],[6,10,1,1,color],
+  ]));
+ }else if(suit==='C'){
+  tile.append(pixelSvg('0 0 13 13',[
+   [5,1,3,1,color],[4,2,5,2,color],[5,4,3,1,color],
+   [2,5,4,3,color],[7,5,4,3,color],[5,5,3,3,color],
+   [6,8,1,2,color],[5,10,3,1,color],[4,11,5,1,color],
+  ]));
+ }else{
+  tile.append(pixelSvg('0 0 13 13',[
+   [6,1,1,1,color],[5,2,3,2,color],[4,4,5,1,color],[3,5,7,3,color],
+   [4,8,5,1,color],[5,9,3,2,color],[6,11,1,1,color],
+  ]));
+ }
+ return tile;
+}
+
+function deckDescriptionText(deckId:string):string {
+ const localized:Readonly<Record<string,string>>={
+  red:'+1 descarte en cada ronda',
+  blue:'+1 mano en cada ronda',
+  yellow:'Comienza con $10 extra',
+  green:'$2 por mano y $1 por descarte restante. Sin interés',
+  black:'+1 ranura de comodín, -1 mano en cada ronda',
+  magic:'Comienza con Bola de cristal y 2 copias de El loco',
+  nebula:'Comienza con Telescopio, -1 ranura de consumible',
+  ghost:'Cartas espectrales en tienda; comienza con Maleficio',
+  abandoned:'Comienza sin cartas de figura en tu baraja',
+  checkered:'Comienza con 26 picas y 26 corazones',
+  zodiac:'Comienza con Mercader de tarot, planetas y Excedente',
+  painted:'+2 tamaño de mano, -1 ranura de comodín',
+  anaglyph:'Tras cada ciega jefe gana 1 Etiqueta doble',
+  plasma:'Equilibra fichas y multi; tamaño base de ciega X2',
+  erratic:'Todas las categorías y palos se aleatorizan',
+ };
+ return localized[deckId]
+  ??COLLECTION_DECKS.find(entry=>entry.id===deckId)?.description
+  ??deckDefinition(deckId)?.effect
+  ??DECK_PROFILES[deckId as keyof typeof DECK_PROFILES]?.effect
+  ??'Baraja de la partida actual';
+}
+
+function renderDeckEffect(deckId:string):HTMLElement {
+ const box=el('p','','blind-deck-effect');
+ const text=deckDescriptionText(deckId);
+ const pattern=/(\+\$\d+|\$\d+|[+−-]\d+|X\d+(?:\.\d+)?|×\d+(?:\.\d+)?|\b26\b)/g;
+ let cursor=0;
+ for(const match of text.matchAll(pattern)){
+  const index=match.index??0;
+  if(index>cursor)box.append(document.createTextNode(text.slice(cursor,index)));
+  const token=match[0];
+  const rest=text.slice(index+token.length,index+token.length+20).toLocaleLowerCase();
+  const tone=token.includes('$')
+   ?'gold'
+   :(token.startsWith('+')&&/mano|tamaño/.test(rest))
+    ?'blue'
+    :'red';
+  box.append(el('span',token,`blind-deck-token tone-${tone}`));
+  cursor=index+token.length;
+ }
+ if(cursor<text.length)box.append(document.createTextNode(text.slice(cursor)));
+ return box;
+}
+
+function spriteLayer(src:string,x:number,y:number,cols:number,rows:number,className:string):HTMLImageElement {
+ const img=document.createElement('img');
+ img.className=className;
+ img.alt='';
+ img.setAttribute('aria-hidden','true');
+ img.draggable=false;
+ img.decoding='async';
+ img.style.width=`${cols*100}%`;
+ img.style.height=`${rows*100}%`;
+ img.style.left=`${x*-100}%`;
+ img.style.top=`${y*-100}%`;
+ img.src=src;
+ return img;
+}
+
+function createBalatroDeckCard(card:Card,suitAtlasY:number):HTMLButtonElement {
+ const button=el('button','','balatro-deck-card');
+ button.type='button';
+ button.dataset.deckCard=card.instanceId;
+ button.dataset.enhancement=card.enhancement;
+ button.dataset.edition=card.edition;
+ button.dataset.seal=card.seal;
+
+ const [bgX,bgY]=enhancementCells[card.enhancement]??enhancementCells.none!;
+ button.append(spriteLayer('./web/assets/decks/enhancers.png',bgX,bgY,7,5,'balatro-card-bg'));
+
+ if(card.enhancement!=='stone'){
+  const rankX=Math.max(0,RANKS.indexOf(card.rank));
+  button.append(spriteLayer('./web/assets/decks/playing-cards-hc.png',rankX,suitAtlasY,13,4,'balatro-card-face'));
+ }
+
+ const sealCell=sealCells[card.seal];
+ if(sealCell){
+  button.append(spriteLayer('./web/assets/decks/enhancers.png',sealCell[0],sealCell[1],7,5,'balatro-card-seal'));
+ }
+ return button;
+}
+
 export interface BlindDeckDialogOptions {
  snapshot():{state:GameState|null;writable:boolean;dirty:boolean};
  changeCard(operation:CardOperation,binding:Pick<GameState,'runId'|'revision'>):string|null;
@@ -56,20 +233,32 @@ export interface BlindDeckDialogOptions {
 
 type EditorState={mode:'edit';instanceId:string}|{mode:'add'}|null;
 
-/** Displays and optionally reconciles the current deck without leaving the game table. */
+/** Displays and optionally reconciles the full deck in Balatro's native Full Deck layout. */
 export function openBlindDeckDialog(options:BlindDeckDialogOptions):void {
  if(document.getElementById('blind-deck-dialog'))return;
  const initial=options.snapshot().state;
  if(!initial)return;
 
- const dialog=el('dialog','','pack-hand-dialog blind-deck-dialog');
+ const dialog=el('dialog','','blind-deck-dialog');
  dialog.id='blind-deck-dialog';
  dialog.setAttribute('closedby','any');
  dialog.setAttribute('aria-labelledby','blind-deck-title');
 
+ const stage=el('div','','blind-deck-stage');
+ const panel=el('div','','blind-deck-panel');
+ stage.append(panel);
+ dialog.append(stage);
+
  const initialHash=location.hash;
  let editing:EditorState=null;
  let errorMessage='';
+
+ const resize=()=>{
+  const frame=document.getElementById('app-viewport');
+  if(!frame)return;
+  const scale=Math.min(frame.clientWidth/1280,frame.clientHeight/600);
+  stage.style.setProperty('--blind-deck-scale',String(scale));
+ };
 
  const selectControl=(id:string,labelText:string,choices:ReadonlyArray<readonly [string,string]>,selected:string)=>{
   const wrap=el('label','');
@@ -99,107 +288,149 @@ export function openBlindDeckDialog(options:BlindDeckDialogOptions):void {
   const editingId=editing?.mode==='edit'?editing.instanceId:null;
   if(editingId&&!cards?.some(card=>card.instanceId===editingId))editing=null;
 
-  const header=el('header','','pack-hand-dialog-header blind-deck-header');
-  const titleWrap=el('div','','blind-deck-heading');
-  const title=el('h1','Mazo actual');
+  const top=el('header','','blind-deck-top');
+  const pointer=el('span','','blind-deck-pointer');
+  pointer.setAttribute('aria-hidden','true');
+  const tab=el('div','','blind-deck-tab');
+  const title=el('h1','Mazo completo');
   title.id='blind-deck-title';
-  const deckId=value(state.observed.deckId)??'';
-  const deckName=deckDefinition(deckId)?.name??DECK_PROFILES[deckId as keyof typeof DECK_PROFILES]?.name??'Baraja';
-  const drawn=drawnCardIds(state);
-  const subtitleText=cards===undefined
-   ?`${deckName} · Composición sin registrar`
-   :drawn.size
-    ?`${deckName} · ${Math.max(0,cards.length-drawn.size)}/${cards.length} restantes`
-    :`${deckName} · ${cards.length} ${cards.length===1?'carta':'cartas'}`;
-  titleWrap.append(title,el('p',subtitleText,'blind-deck-subtitle'));
+  tab.append(title);
+  top.append(pointer,tab);
+
+  const add=el('button','+ Carta','blind-deck-add');
+  add.type='button';
+  add.id='blind-deck-add';
+  add.disabled=!canEdit||!cards||cards.length>=200;
+  add.title='Añadir una carta al mazo';
+  add.onclick=()=>{
+   errorMessage='';
+   editing=editing?.mode==='add'?null:{mode:'add'};
+   render();
+   panel.querySelector<HTMLElement>('#blind-deck-card-rank')?.focus({preventScroll:true});
+  };
 
   const close=el('button','Volver','blind-deck-close');
   close.type='button';
   close.id='blind-deck-close';
-  close.autofocus=true;
   close.onclick=()=>dialog.close();
-  header.append(titleWrap,close);
 
-  const deckBody=el('div','','pack-hand-dialog-deck blind-deck-suits');
-  const footer=el('footer','','pack-hand-dialog-footer blind-deck-footer');
+  const deckId=value(state.observed.deckId)??'';
+  const deckName=deckDefinition(deckId)?.name??DECK_PROFILES[deckId as keyof typeof DECK_PROFILES]?.name??'Baraja';
+  const main=el('div','','blind-deck-main');
+  const sidebar=el('aside','','blind-deck-sidebar');
+  sidebar.setAttribute('aria-label',' Estadísticas de la baraja');
+  const leftCards=el('div','','blind-deck-left-cards');
+
+  const profile=el('div','','blind-deck-profile');
+  profile.append(el('strong',deckName,'blind-deck-name'),renderDeckEffect(deckId));
+  leftCards.append(profile);
 
   if(!cards){
-   const empty=el('p','La composición actual de este mazo todavía no está registrada.','blind-deck-empty');
-   deckBody.append(empty);
-   dialog.replaceChildren(header,deckBody);
+   const baseBox=el('div','','blind-deck-base-box');
+   baseBox.append(el('h2','Cartas base','blind-deck-base-title'),el('p','Sin registrar','blind-deck-empty-small'));
+   leftCards.append(baseBox);
+   sidebar.append(leftCards,el('div','','blind-deck-ranks'));
+   const well=el('div','','blind-deck-well blind-deck-well-empty');
+   well.append(el('p','La composición actual de este mazo todavía no está registrada.','blind-deck-empty'));
+   main.append(sidebar,well);
+   panel.replaceChildren(top,add,main,close);
    return;
   }
 
+  const drawn=drawnCardIds(state);
   const summary=summarizeDeckCards(cards);
   const aces=summary.full.ranks.A;
   const faces=summary.full.faces;
   const stones=summary.full.enhancements.stone??0;
-  const numbers=cards.length-aces-faces-stones;
-  const stats=el('div','','blind-deck-stats');
-  stats.setAttribute('aria-label','Resumen del mazo');
-  const pill=(label:string,count:number,tone='')=>{
-   const badge=el('span','',`blind-deck-stat ${tone}`.trim());
-   badge.append(el('small',label),el('b',String(count)));
-   return badge;
+  const numbers=Math.max(0,cards.length-aces-faces-stones);
+
+  const baseBox=el('div','','blind-deck-base-box');
+  const baseTitle=el('h2','Cartas base','blind-deck-base-title');
+  const typeRow=el('div','','blind-deck-type-row');
+  const statCell=(icon:HTMLElement,count:number,label:string)=>{
+   const item=el('div','','blind-deck-counter');
+   item.setAttribute('aria-label',`${label}: ${count}`);
+   item.append(icon,el('b',String(count)));
+   return item;
   };
-  stats.append(
-   pill('Ases',aces),
-   pill('Figuras',faces),
-   pill('Números',numbers),
-   ...(stones?[pill('Piedra',stones)]:[]),
-   pill('♠',summary.full.suits.S,'suit-dark'),
-   pill('♥',summary.full.suits.H,'suit-red'),
-   pill('♣',summary.full.suits.C,'suit-dark'),
-   pill('♦',summary.full.suits.D,'suit-red'),
+  typeRow.append(
+   statCell(baseTypeIcon('ace'),aces,'Ases'),
+   statCell(baseTypeIcon('face'),faces,'Figuras'),
+   statCell(baseTypeIcon('number'),numbers,'Cartas numeradas'),
   );
 
+  const suitGrid=el('div','','blind-deck-suit-grid');
+  suitGrid.append(
+   statCell(suitIconTile('S'),summary.full.suits.S,'Picas'),
+   statCell(suitIconTile('H'),summary.full.suits.H,'Corazones'),
+   statCell(suitIconTile('C'),summary.full.suits.C,'Tréboles'),
+   statCell(suitIconTile('D'),summary.full.suits.D,'Diamantes'),
+  );
+  baseBox.append(baseTitle,typeRow,suitGrid);
+  leftCards.append(baseBox);
+
+  const rankCol=el('div','','blind-deck-ranks');
+  rankCol.setAttribute('aria-label','Conteo por categoría');
+  for(const rank of ranksHighFirst){
+   const row=el('div','','blind-deck-rank-row');
+   const count=summary.full.ranks[rank]??0;
+   row.append(el('span',rank,'blind-deck-rank-badge'),el('b',String(count),'blind-deck-rank-count'));
+   rankCol.append(row);
+  }
+  sidebar.append(leftCards,rankCol);
+
+  const well=el('div','','blind-deck-well');
   for(const suit of suits){
    const suitCards=cards.filter(card=>card.suit===suit.id)
     .sort((a,b)=>RANKS.indexOf(b.rank)-RANKS.indexOf(a.rank));
-   const row=el('section','','pack-hand-suit');
-   const suitTitle=el('h2',`${suit.symbol} ${suit.name} (${suitCards.length})`,'pack-hand-suit-title');
-   suitTitle.id=`blind-deck-suit-${suit.id}`;
-   row.setAttribute('aria-labelledby',suitTitle.id);
-   const rowCards=el('div','','pack-hand-suit-cards');
+   const row=el('section','','blind-deck-suit-row');
+   row.setAttribute('aria-label',`${suit.name} (${suitCards.length})`);
+   const rowCards=el('div','','blind-deck-row-cards');
+   rowCards.style.setProperty('--suit-count',String(Math.max(1,suitCards.length)));
    if(!suitCards.length){
-    rowCards.append(el('span','Sin cartas','blind-deck-suit-empty'));
+    rowCards.append(el('span',`Sin ${suit.name.toLocaleLowerCase()}`,'blind-deck-suit-empty'));
    }
-   for(const card of suitCards){
-    const button=tarotCardButton(card);
-    button.classList.add('pack-hand-card','blind-deck-card');
-    button.dataset.deckCard=card.instanceId;
-    button.dataset.edition=card.edition;
-    button.dataset.seal=card.seal;
+   suitCards.forEach((card,index)=>{
+    const button=createBalatroDeckCard(card,suit.atlasY);
+    const midpoint=(suitCards.length-1)/2;
+    const norm=suitCards.length>1?(index-midpoint)/midpoint:0;
+    button.style.setProperty('--card-tilt',`${(norm*1.8).toFixed(2)}deg`);
+    button.style.setProperty('--card-arc',`${(Math.abs(norm)*2.4-0.8).toFixed(2)}px`);
+    button.style.setProperty('--card-z',String(index+1));
+
     const isDrawn=drawn.has(card.instanceId);
     if(isDrawn)button.dataset.drawn='true';
     const selected=editing?.mode==='edit'&&editing.instanceId===card.instanceId;
     button.setAttribute('aria-pressed',String(selected));
-    const extras=[
+
+    const parts=[
+     `${card.rank}${suitSymbols[card.suit]}`,
+     enhancementLabels[card.enhancement]??card.enhancement,
      card.edition==='base'?'':editionLabels[card.edition]??card.edition,
      card.seal==='none'?'':`Sello ${sealLabels[card.seal]??card.seal}`,
      card.extraChips?`+${card.extraChips} fichas`:'',
      card.debuff?'Debilitada':'',
      isDrawn?'En mano actual':'',
     ].filter(Boolean);
-    if(extras.length)button.title+=' · '+extras.join(' · ');
-    button.setAttribute('aria-label',button.title);
-    if(card.seal!=='none'){
-     const seal=el('span','','pack-hand-card-seal');
-     seal.setAttribute('aria-hidden','true');
-     button.append(seal);
-    }
+    const label=parts.join(' · ');
+    button.title=label;
+    button.setAttribute('aria-label',label);
+
     button.onclick=()=>{
      errorMessage='';
      editing=selected?null:{mode:'edit',instanceId:card.instanceId};
      render();
-     (dialog.querySelector<HTMLElement>('#blind-deck-card-rank')
-      ??dialog.querySelector<HTMLElement>(`[data-deck-card="${CSS.escape(card.instanceId)}"]`))?.focus({preventScroll:true});
+     (panel.querySelector<HTMLElement>('#blind-deck-card-enhancement')
+      ??panel.querySelector<HTMLElement>(`[data-deck-card="${CSS.escape(card.instanceId)}"]`))?.focus({preventScroll:true});
     };
     rowCards.append(button);
-   }
-   row.append(suitTitle,rowCards);
-   deckBody.append(row);
+   });
+   row.append(rowCards);
+   well.append(row);
   }
+
+  main.append(sidebar,well);
+  panel.replaceChildren(top,add,main,close);
 
   const binding={runId:state.runId,revision:state.revision};
   if(editing){
@@ -207,9 +438,10 @@ export function openBlindDeckDialog(options:BlindDeckDialogOptions):void {
    const currentCard=activeEdit.mode==='edit'?cards.find(card=>card.instanceId===activeEdit.instanceId):undefined;
    const form=el('form','','blind-deck-editor');
    form.noValidate=true;
-   form.setAttribute('aria-label',editing.mode==='add'?'Añadir carta al mazo':'Editar carta seleccionada');
+   form.setAttribute('aria-label',activeEdit.mode==='add'?'Añadir carta al mazo':'Editar carta seleccionada');
+
    const fields=el('div','','blind-deck-editor-fields');
-   const rank=selectControl('blind-deck-card-rank','Rango',ranksHighFirst.map(r=>[r,r] as const),currentCard?.rank??'A');
+   const rank=selectControl('blind-deck-card-rank','Categoría',ranksHighFirst.map(r=>[r,r] as const),currentCard?.rank??'A');
    const suit=selectControl('blind-deck-card-suit','Palo',suits.map(s=>[s.id,`${s.symbol} ${s.name}`] as const),currentCard?.suit??'S');
    const enhancement=selectControl('blind-deck-card-enhancement','Mejora',enhancementChoices,currentCard?.enhancement??'none');
    const edition=selectControl('blind-deck-card-edition','Edición',editionChoices,currentCard?.edition??'base');
@@ -218,14 +450,16 @@ export function openBlindDeckDialog(options:BlindDeckDialogOptions):void {
     control.select.disabled=!canEdit;
     fields.append(control.wrap);
    }
+
    const actions=el('div','','blind-deck-editor-actions');
-   const save=el('button',editing.mode==='add'?'Añadir al mazo':'Guardar carta','blind-picker-item top-up-save');
+   const save=el('button',activeEdit.mode==='add'?'Añadir al mazo':'Guardar carta','blind-deck-btn blind-deck-save-btn');
    save.type='submit';
    save.id='blind-deck-save';
-   save.disabled=!canEdit||(editing.mode==='add'&&cards.length>=200);
+   save.disabled=!canEdit||(activeEdit.mode==='add'&&cards.length>=200);
    actions.append(save);
-   if(editing.mode==='edit'&&currentCard){
-    const remove=el('button','Eliminar carta','blind-picker-item blind-deck-remove');
+
+   if(activeEdit.mode==='edit'&&currentCard){
+    const remove=el('button','Eliminar','blind-deck-btn blind-deck-remove-btn');
     remove.type='button';
     remove.id='blind-deck-remove';
     remove.disabled=!canEdit;
@@ -233,19 +467,23 @@ export function openBlindDeckDialog(options:BlindDeckDialogOptions):void {
      const problem=options.changeCard({type:'remove',instanceId:currentCard.instanceId},binding);
      if(problem){errorMessage=problem;render();return;}
      editing=null;errorMessage='';render();
-     dialog.querySelector<HTMLElement>('#blind-deck-close')?.focus({preventScroll:true});
+     panel.querySelector<HTMLElement>('#blind-deck-close')?.focus({preventScroll:true});
     };
     actions.append(remove);
    }
-   const cancelEdit=el('button','Cancelar','blind-picker-item');
+
+   const cancelEdit=el('button','Cancelar','blind-deck-btn blind-deck-cancel-btn');
    cancelEdit.type='button';
    cancelEdit.id='blind-deck-cancel-edit';
    cancelEdit.onclick=()=>{
-    const previousId=editing?.mode==='edit'?editing.instanceId:null;
+    const previousId=activeEdit.mode==='edit'?activeEdit.instanceId:null;
     editing=null;errorMessage='';render();
-    (previousId?dialog.querySelector<HTMLElement>(`[data-deck-card="${CSS.escape(previousId)}"]`):dialog.querySelector<HTMLElement>('#blind-deck-add'))?.focus({preventScroll:true});
+    (previousId
+     ?panel.querySelector<HTMLElement>(`[data-deck-card="${CSS.escape(previousId)}"]`)
+     :panel.querySelector<HTMLElement>('#blind-deck-add'))?.focus({preventScroll:true});
    };
    actions.append(cancelEdit);
+
    form.onsubmit=event=>{
     event.preventDefault();
     if(!canEdit)return;
@@ -258,48 +496,37 @@ export function openBlindDeckDialog(options:BlindDeckDialogOptions):void {
      extraChips:currentCard?.extraChips??0,
      ...(currentCard?.debuff?{debuff:true}:{}),
     };
-    const operation:CardOperation=editing?.mode==='add'
+    const operation:CardOperation=activeEdit.mode==='add'
      ?{type:'add',card:{...values,instanceId:'card-'+crypto.randomUUID()}}
      :{type:'update',instanceId:currentCard!.instanceId,changes:values};
     const problem=options.changeCard(operation,binding);
     if(problem){errorMessage=problem;render();return;}
     const targetId=operation.type==='update'?operation.instanceId:null;
     editing=null;errorMessage='';render();
-    (targetId?dialog.querySelector<HTMLElement>(`[data-deck-card="${CSS.escape(targetId)}"]`):dialog.querySelector<HTMLElement>('#blind-deck-add'))?.focus({preventScroll:true});
+    (targetId
+     ?panel.querySelector<HTMLElement>(`[data-deck-card="${CSS.escape(targetId)}"]`)
+     :panel.querySelector<HTMLElement>('#blind-deck-add'))?.focus({preventScroll:true});
    };
-   const errorNode=el('p',errorMessage,'pack-hand-dialog-error');
+
+   const errorNode=el('p',errorMessage,'blind-deck-error');
    errorNode.setAttribute('role','alert');
    form.append(fields,errorNode,actions);
-   footer.append(form);
-  }else{
-   const hint=el('p',dirty?'Guarda o descarta la edición pendiente antes de modificar el mazo.':'Pulsa cualquier carta para editar su mejora, sello, edición o eliminarla.','blind-deck-hint');
-   const errorNode=el('p',errorMessage,'pack-hand-dialog-error');
-   errorNode.setAttribute('role','alert');
-   const add=el('button','＋ Añadir carta','blind-picker-item blind-deck-add');
-   add.type='button';
-   add.id='blind-deck-add';
-   add.disabled=!canEdit||cards.length>=200;
-   add.onclick=()=>{
-    errorMessage='';
-    editing={mode:'add'};
-    render();
-    dialog.querySelector<HTMLElement>('#blind-deck-card-rank')?.focus({preventScroll:true});
-   };
-   footer.append(hint,errorNode,add);
+   panel.insertBefore(form,close);
   }
-
-  dialog.replaceChildren(header,stats,deckBody,footer);
  }
 
- // Fallback light-dismiss for browsers without native dialog.closedBy support.
- if(!('closedBy' in HTMLDialogElement.prototype)){
-  dialog.addEventListener('click',event=>{
-   if(event.target!==dialog||editing)return;
-   const rect=dialog.getBoundingClientRect();
-   const inside=rect.top<=event.clientY&&event.clientY<=rect.top+rect.height&&rect.left<=event.clientX&&event.clientX<=rect.left+rect.width;
-   if(!inside)dialog.close();
-  });
- }
+ // Light-dismiss when clicking outside the inner Balatro panel (works across all browsers).
+ dialog.addEventListener('click',event=>{
+  if(event.target===dialog||event.target===stage){
+   if(editing){
+    editing=null;
+    errorMessage='';
+    render();
+    return;
+   }
+   dialog.close();
+  }
+ });
 
  dialog.addEventListener('cancel',event=>{
   if(editing){
@@ -312,13 +539,16 @@ export function openBlindDeckDialog(options:BlindDeckDialogOptions):void {
 
  const onRoute=()=>{if(location.hash!==initialHash)dialog.close();};
  window.addEventListener('hashchange',onRoute);
+ window.addEventListener('resize',resize);
  dialog.addEventListener('close',()=>{
   window.removeEventListener('hashchange',onRoute);
+  window.removeEventListener('resize',resize);
   dialog.remove();
  },{once:true});
 
  render();
  (document.getElementById('app-shell')??document.body).append(dialog);
+ resize();
  dialog.showModal();
- dialog.querySelector<HTMLElement>('#blind-deck-close')?.focus({preventScroll:true});
+ panel.querySelector<HTMLElement>('#blind-deck-close')?.focus({preventScroll:true});
 }

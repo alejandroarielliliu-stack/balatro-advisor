@@ -728,6 +728,16 @@ try{
  assert.equal(await packStage.locator('[data-pack-slot]').count(),3);
  assert.equal(await packStage.locator('#pack-hand-open').isVisible(),true);
  await x.screenshot({path:dir+'/desktop-arcana-open.png'});
+ await packStage.locator('[data-pack-slot="0"]').click();
+ const packCardPicker=x.locator('#pack-card-picker');
+ await packCardPicker.waitFor({state:'visible'});
+ await x.evaluate(()=>Promise.all([...document.querySelectorAll('#pack-card-picker img')].map(img=>img.complete?Promise.resolve():new Promise(r=>{img.onload=img.onerror=r;}))));
+ await x.screenshot({path:dir+'/desktop-arcana-picker.png'});
+ await packCardPicker.locator('[data-pack-card-choice="c_chariot"]').click();
+ await packCardPicker.waitFor({state:'hidden'});
+ assert.equal(await packStage.locator('[data-pack-slot="0"]').getAttribute('data-filled'),'true');
+ assert.match(await packStage.locator('[data-pack-slot="0"]').innerText(),/carro/i);
+ await x.screenshot({path:dir+'/desktop-arcana-slot-filled.png'});
  await packStage.locator('#pack-skip').click();await x.locator('#performed').check();await x.locator('#dialog-accept').click();await shopReady(x);
  assert.deepEqual(await shellBounds(x),shopShell);
  assert.equal(await x.evaluate(()=>getComputedStyle(window.__packCanvas).filter===window.__shopFilter),true);

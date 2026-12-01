@@ -55,8 +55,16 @@ try{
  assert.equal(await p.evaluate(()=>location.hash),'#blind','Clicking the deck never leaves #blind for #table');
  const deckModal=p.locator('#blind-deck-dialog');
  await deckModal.waitFor({state:'visible'});
- assert.equal(await deckModal.locator('#blind-deck-title').innerText(),'Mazo actual');
+ assert.equal(await deckModal.locator('#blind-deck-title').innerText(),'Mazo completo');
+ assert.equal(await deckModal.locator('.blind-deck-base-title').innerText(),'Cartas base');
+ assert.equal(await deckModal.locator('.blind-deck-rank-row').count(),13);
+ assert.equal(await deckModal.locator('.blind-deck-suit-row').count(),4);
  assert.equal(await deckModal.locator('[data-deck-card]').count(),52);
+ await deckModal.locator('[data-deck-card="AS"]').hover();
+ assert.equal(await deckModal.locator('[data-deck-card="AS"]').evaluate(el=>getComputedStyle(el).backgroundColor),'rgba(0, 0, 0, 0)','Hovering a playing card never paints salmon');
+ await p.evaluate(()=>Promise.all([...document.querySelectorAll('#blind-deck-dialog img')].map(img=>img.complete?Promise.resolve():new Promise(r=>{img.onload=img.onerror=r;}))));
+ await p.mouse.move(10,10);
+ await p.screenshot({path:dir+'/full-deck-modal.png'});
  await p.locator('#blind-deck-close').click();
  await deckModal.waitFor({state:'hidden'});
  assert.deepEqual(await record(p),initial,'Inspecting the current deck modal is read-only');

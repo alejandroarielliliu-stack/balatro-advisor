@@ -48,34 +48,75 @@ body[data-view="blind"] #app-shell{overflow:hidden;background:#246d50}body[data-
 .blind-picker-item.top-up-save{justify-content:center;background:#2fb88b;border-color:#6edbb5;color:#fffdf6}
 .blind-picker-item.top-up-save:hover:not(:disabled){background:#3ec99b;border-color:#fff2be}
 .blind-picker-item.top-up-save:disabled{opacity:.5;cursor:default}
-dialog.blind-deck-dialog:modal{overscroll-behavior:contain;border:3px solid #95a8aa;background:#22383e;font-family:'Balatro Pixel',monospace}
-dialog.blind-deck-dialog::backdrop{overflow:hidden;overscroll-behavior:contain;background:#081a1fcc}
-.blind-deck-header{align-items:center}
-.blind-deck-heading{display:flex;flex-direction:column;gap:3px}
-.blind-deck-heading h1{margin:0;font:clamp(26px,3.5cqw,36px)/1 'Balatro Pixel',monospace;color:#fff8e7}
-.blind-deck-subtitle{margin:0;font:18px/1.1 'Balatro Pixel',monospace;color:#c9dcd2}
-.blind-deck-close{min-height:38px;padding:6px 16px;border:0;border-radius:8px;background:#ffa500;box-shadow:0 4px #a96b00;color:#fff8e7;font:22px/1 'Balatro Pixel',monospace;cursor:pointer}
-.blind-deck-close:hover:not(:disabled){background:#ffb528}
-.blind-deck-stats{display:flex;flex-wrap:wrap;gap:6px;flex:none}
-.blind-deck-stat{display:inline-flex;align-items:center;gap:6px;padding:4px 9px;border:2px solid #486468;border-radius:7px;background:#16292e;font:17px/1 'Balatro Pixel',monospace;color:#eef2df}
-.blind-deck-stat small{font:16px/1 'Balatro Pixel',monospace;color:#bfd1c7}
-.blind-deck-stat b{font:20px/1 'Balatro Pixel',monospace;color:#fff8e7}
-.blind-deck-stat.suit-red small{color:#ff6b63}
-.blind-deck-suits .pack-hand-suit{background:#172a30;border:1px solid #395458}
-.blind-deck-suits .pack-hand-suit-title{font:18px/1.1 'Balatro Pixel',monospace;color:#e4efe6}
-.blind-deck-suit-empty,.blind-deck-empty,.blind-deck-hint{margin:0;font:17px/1.15 'Balatro Pixel',monospace;color:#bfd1c7}
-.blind-deck-card:hover:not(:disabled){filter:brightness(1.04);transform:translateY(-2px)}
-.blind-deck-card[data-drawn="true"]{opacity:.52}
-.blind-deck-footer{border-top-color:#496568}
-.blind-deck-add{min-height:38px;padding:5px 12px}
-.blind-deck-editor{width:100%;display:grid;gap:8px}
-.blind-deck-editor-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:8px}
-.blind-deck-editor-fields label{display:flex;flex-direction:column;gap:4px;margin:0;font:16px/1 'Balatro Pixel',monospace;color:#dce8de}
-.blind-deck-editor-fields select{min-height:34px;padding:4px 7px;border:2px solid #6b8684;border-radius:6px;background:#15282d;color:#fff8e7;font:17px/1 'Balatro Pixel',monospace}
+dialog.blind-deck-dialog{position:fixed;inset:auto;left:50%;top:50%;transform:translate(-50%,-50%);width:var(--app-width);height:var(--app-height);max-width:none;max-height:none;padding:0;margin:0;border:0;border-radius:0;overflow:hidden;overscroll-behavior:contain;background:transparent;color:#fff8e7;box-shadow:none;animation:none;font:22px/1 'Balatro Pixel',monospace}
+dialog.blind-deck-dialog::backdrop{overflow:hidden;overscroll-behavior:contain;background:#10232896;backdrop-filter:none}
+@media (orientation:portrait){dialog.blind-deck-dialog[open]{transform:translate(-50%,-50%) rotate(90deg)}}
+.blind-deck-stage{position:absolute;width:1280px;height:600px;left:50%;top:50%;transform:translate(-50%,-50%) scale(var(--blind-deck-scale,1));transform-origin:center}
+.blind-deck-panel{position:absolute;width:1116px;height:548px;left:50%;top:50%;transform:translate(-50%,-50%);border:4px solid #bccad0;border-radius:15px;background:#33464b;box-shadow:inset 0 -6px #233338,inset 0 2px #587077,0 6px #18272b,0 18px 40px #061317aa;color:#fff8e7;isolation:isolate}
+.blind-deck-panel::after{content:'';position:absolute;inset:0;pointer-events:none;border-radius:inherit;opacity:.05;background:repeating-linear-gradient(0deg,#000 0 1px,transparent 1px 3px)}
+.blind-deck-panel :is(button,select){font-family:'Balatro Pixel',monospace}
+.blind-deck-panel :is(button,select):focus-visible{outline:3px solid #ffe08a;outline-offset:3px;z-index:35}
+.blind-deck-top{position:absolute;top:5px;left:50%;transform:translateX(-50%);display:flex;flex-direction:column;align-items:center;gap:3px;z-index:2}
+.blind-deck-pointer{width:16px;height:13px;background:#ff4d45;clip-path:polygon(0 0,100% 0,50% 100%);filter:drop-shadow(0 2px 0 #1b2b30)}
+.blind-deck-tab{min-width:162px;padding:6px 22px 5px;border-radius:9px;background:#ff4d45;box-shadow:0 5px #9b312d;text-align:center}
+.blind-deck-tab h1{margin:0;font:25px/1 'Balatro Pixel',monospace;color:#ffffff;text-shadow:0 2px #8a2723;white-space:nowrap}
+.blind-deck-panel button.blind-deck-add{position:absolute;top:21px;right:22px;min-height:0;height:32px;padding:0 12px;border:2px solid #5a747a;border-radius:8px;background:#233439;box-shadow:0 3px #162327;color:#dce8ea;font:18px/1 'Balatro Pixel',monospace;cursor:pointer;z-index:2}
+.blind-deck-panel button.blind-deck-add:hover:not(:disabled){background:#2e444b;border-color:#93aeb5;color:#ffffff}
+.blind-deck-panel button.blind-deck-add:disabled{opacity:.4;cursor:default}
+.blind-deck-main{position:absolute;inset:68px 22px 64px;display:grid;grid-template-columns:250px minmax(0,1fr);gap:14px}
+.blind-deck-sidebar{display:grid;grid-template-columns:minmax(0,1fr) 58px;gap:7px;padding:7px;border:3px solid #142125;border-radius:12px;background:#1b2a2e;box-shadow:inset 0 3px #111c20,0 2px #465d63;min-height:0}
+.blind-deck-left-cards{display:flex;flex-direction:column;gap:8px;min-height:0}
+.blind-deck-profile{display:flex;flex-direction:column;gap:6px;padding:8px 8px 9px;border-radius:9px;background:#2c3e43;box-shadow:inset 0 -3px #202e32;text-align:center}
+.blind-deck-name{display:block;font:22px/1 'Balatro Pixel',monospace;color:#ffffff;text-shadow:0 2px #172428}
+.blind-deck-effect{margin:0;padding:8px 7px;min-height:58px;display:block;align-content:center;border-radius:7px;background:#f4f6f5;box-shadow:0 4px #94a2a5;color:#2c3e43;font:16px/1.08 'Balatro Pixel',monospace;text-wrap:balance}
+.blind-deck-token.tone-red{color:#f04840}
+.blind-deck-token.tone-blue{color:#008ae6}
+.blind-deck-token.tone-gold{color:#df8d00}
+.blind-deck-base-box{flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:space-between;padding:8px 7px 7px;border-radius:9px;background:#2c3e43;box-shadow:inset 0 -3px #202e32}
+.blind-deck-base-title{margin:0;font:21px/1 'Balatro Pixel',monospace;color:#ff554c;text-shadow:0 2px #172428}
+.blind-deck-type-row{width:100%;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;justify-items:center}
+.blind-deck-suit-grid{width:100%;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 6px;justify-items:center;padding-inline:10px}
+.blind-deck-counter{display:flex;flex-direction:column;align-items:center;gap:5px}
+.blind-deck-counter b{font:22px/1 'Balatro Pixel',monospace;color:#ffffff;text-shadow:0 2px #142024}
+.blind-deck-icon-tile{width:34px;height:34px;display:grid;place-items:center;border-radius:7px;background:#9eadb2;box-shadow:0 3px #5c6c71,inset 0 1px #c6d3d7}
+.blind-deck-suit-tile{background:#a6b5ba}
+.blind-deck-glyph{font:26px/1 'Balatro Pixel',monospace;color:#25353a;transform:translateY(1px)}
+.blind-deck-icon-tile svg{width:24px;height:24px;display:block}
+.blind-deck-ranks{display:grid;grid-template-rows:repeat(13,minmax(0,1fr));align-items:center;padding:2px 1px}
+.blind-deck-rank-row{display:grid;grid-template-columns:28px minmax(0,1fr);align-items:center;gap:4px}
+.blind-deck-rank-badge{width:28px;height:23px;display:grid;place-items:center;border-radius:8px;background:#3c5157;box-shadow:inset 0 -2px #27373c;color:#e7eff0;font:16px/1 'Balatro Pixel',monospace}
+.blind-deck-rank-count{text-align:center;font:22px/1 'Balatro Pixel',monospace;color:#ffffff;text-shadow:0 2px #111d21}
+.blind-deck-well{position:relative;display:grid;grid-template-rows:repeat(4,minmax(0,1fr));align-items:center;padding:8px 16px;border:3px solid #121e22;border-radius:12px;background:#172529;box-shadow:inset 0 4px #0e191c,0 2px #455c62;overflow:clip;overflow-clip-margin:6px}
+.blind-deck-well-empty{grid-template-rows:1fr;place-items:center}
+.blind-deck-suit-row{min-width:0;display:flex;align-items:center;justify-content:center}
+.blind-deck-row-cards{display:flex;align-items:center;justify-content:center;max-width:100%}
+.blind-deck-panel button.balatro-deck-card{position:relative;flex:0 0 71px;width:71px;height:95px;min-width:0;min-height:0;padding:0;margin:0;border:0;border-radius:5px;background:transparent;box-shadow:none;overflow:hidden;isolation:isolate;cursor:pointer;z-index:var(--card-z,1);transform:translateY(var(--card-arc,0px)) rotate(var(--card-tilt,0deg));filter:drop-shadow(-2px 3px 2px #09141899);transition:transform 110ms ease,filter 110ms ease}
+.blind-deck-row-cards>button.balatro-deck-card+button.balatro-deck-card{margin-left:min(-12px,calc((772px - var(--suit-count,13) * 71px) / max(1,var(--suit-count,13) - 1)))}
+.blind-deck-panel button.balatro-deck-card:hover:not(:disabled){background:transparent;box-shadow:none;transform:translateY(-8px) rotate(0deg);z-index:30;filter:drop-shadow(0 8px 10px #061013cc)}
+.blind-deck-panel button.balatro-deck-card[aria-pressed="true"]{transform:translateY(-9px) rotate(0deg);z-index:31;outline:3px solid #4df294;outline-offset:1px;filter:drop-shadow(0 8px 12px #061013dd)}
+.blind-deck-panel button.balatro-deck-card[data-drawn="true"]{opacity:.48}
+.balatro-card-bg,.balatro-card-face,.balatro-card-seal{position:absolute;display:block;max-width:none;image-rendering:pixelated;pointer-events:none;user-select:none}
+.balatro-deck-card[data-edition="foil"]::after{content:'';position:absolute;inset:0;pointer-events:none;border-radius:5px;background:repeating-linear-gradient(125deg,#c4ddff 0 4px,#708bb833 5px 10px,#e2e9ff 11px 13px);opacity:.44;mix-blend-mode:screen}
+.blind-deck-panel .balatro-deck-card[data-edition="holographic"]::after{content:'';position:absolute;inset:0;pointer-events:none;border-radius:5px;background:repeating-conic-gradient(from 30deg,#ffa9e1 0 12%,#abddff 20%,#ffe8ad 34%,#b8b5fc 47%);opacity:.48;mix-blend-mode:hard-light}
+.blind-deck-panel .balatro-deck-card[data-edition="polychrome"]::after{content:'';position:absolute;inset:0;pointer-events:none;border-radius:5px;background:linear-gradient(125deg,#e2dd1b,#6dff24 25%,#38efff 45%,#a62bff 68%,#ed217f 90%);opacity:.52;mix-blend-mode:multiply}
+.blind-deck-suit-empty,.blind-deck-empty,.blind-deck-empty-small{margin:0;font:19px/1.1 'Balatro Pixel',monospace;color:#8fa6ac;text-align:center}
+.blind-deck-panel button.blind-deck-close{position:absolute;left:16px;right:16px;bottom:12px;width:calc(100% - 32px);height:40px;min-height:0;padding:0 16px;border:0;border-radius:9px;background:#ff9800;box-shadow:0 5px #a65f00;color:#ffffff;font:25px/1 'Balatro Pixel',monospace;text-shadow:0 2px #874d00;cursor:pointer;z-index:2}
+.blind-deck-panel button.blind-deck-close:hover:not(:disabled){background:#ffad1f}
+.blind-deck-panel button.blind-deck-close:active:not(:disabled){transform:translateY(2px);box-shadow:0 3px #a65f00}
+.blind-deck-editor{position:absolute;left:286px;right:22px;bottom:64px;z-index:40;display:grid;gap:9px;padding:12px 14px;border:3px solid #bccad0;border-radius:11px;background:#26393ef7;box-shadow:0 10px 26px #061216dd}
+.blind-deck-editor-fields{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px}
+.blind-deck-editor-fields label{display:flex;flex-direction:column;gap:4px;margin:0;font:16px/1 'Balatro Pixel',monospace;color:#dce8ea}
+.blind-deck-editor-fields select{min-height:34px;height:34px;padding:3px 7px;border:2px solid #6b868a;border-radius:6px;background:#16262a;color:#fff8e7;font:17px/1 'Balatro Pixel',monospace}
+.blind-deck-error{margin:0;font:16px/1.1 'Balatro Pixel',monospace;color:#ffbaab}
+.blind-deck-error:empty{display:none}
 .blind-deck-editor-actions{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end}
-.blind-deck-editor-actions .blind-picker-item{min-height:36px;padding:5px 12px;font-size:18px}
-.blind-picker-item.blind-deck-remove{background:#b54440;border-color:#e07c76;color:#fff6ee}
-.blind-picker-item.blind-deck-remove:hover:not(:disabled){background:#cc524d;border-color:#ffd7cf}
+.blind-deck-panel .blind-deck-editor-actions button.blind-deck-btn{min-height:0;height:34px;padding:0 14px;border:0;border-radius:7px;font:19px/1 'Balatro Pixel',monospace;color:#ffffff;cursor:pointer}
+.blind-deck-panel .blind-deck-editor-actions button.blind-deck-save-btn{background:#2fb88b;box-shadow:0 4px #186e54}
+.blind-deck-panel .blind-deck-editor-actions button.blind-deck-save-btn:hover:not(:disabled){background:#3dca9c}
+.blind-deck-panel .blind-deck-editor-actions button.blind-deck-remove-btn{background:#e54b43;box-shadow:0 4px #8f2a25}
+.blind-deck-panel .blind-deck-editor-actions button.blind-deck-remove-btn:hover:not(:disabled){background:#f7625a}
+.blind-deck-panel .blind-deck-editor-actions button.blind-deck-cancel-btn{background:#486066;box-shadow:0 4px #29393d}
+.blind-deck-panel .blind-deck-editor-actions button.blind-deck-cancel-btn:hover:not(:disabled){background:#59757c}
 .blind-tag-tray .blind-queued-tag-button:hover:enabled{background:#f9f0d52b}
 .blind-tag-tray .blind-queued-tag-button:disabled{opacity:1;cursor:default}
 .blind-screen button:focus-visible,.blind-screen a:focus-visible{outline:3px solid #fff8d7;outline-offset:3px}
@@ -221,6 +262,106 @@ dialog.blind-deck-dialog::backdrop{overflow:hidden;overscroll-behavior:contain;b
   padding:9px 12px;
   border-color:#c1aad182;
   background:#1a172d61;
+}
+.blind-pack-scene button.pack-hand-box:hover:not(:disabled) {
+  background:#28214499;
+  border-color:#e2cdf2;
+}
+.blind-pack-scene .pack-table:is([data-family="arcana"],[data-family="celestial"],[data-family="spectral"]) .pack-slot-editors {
+  position:absolute;
+  width:1px;
+  height:1px;
+  padding:0;
+  margin:-1px;
+  overflow:hidden;
+  clip-path:inset(50%);
+  white-space:nowrap;
+  border:0;
+}
+.blind-pack-scene #pack-observe {
+  background:#ff9800;
+  border:0;
+  border-radius:8px;
+  box-shadow:0 4px #9e5b00;
+  color:#fff8eb;
+  padding:7px 18px;
+  font:21px/1 'Balatro Pixel',monospace;
+}
+.blind-pack-scene #pack-observe:hover:not(:disabled) {
+  background:#ffb024;
+}
+dialog.pack-card-picker .collection-panel[data-category="planet"][data-collection-pages="2"] {
+  height:444px;
+}
+dialog.pack-card-picker .collection-panel[data-category="planet"][data-collection-pages="2"] .collection-well {
+  bottom:136px;
+}
+dialog.pack-card-picker .collection-panel {
+  padding-top:8px;
+}
+dialog.pack-card-picker .collection-well {
+  top:26px;
+}
+.pack-card-picker-header {
+  position:absolute;
+  top:-18px;
+  left:50%;
+  transform:translateX(-50%);
+  z-index:4;
+}
+.pack-card-picker-tab {
+  display:inline-block;
+  padding:5px 18px 4px;
+  border-radius:8px;
+  background:#a56bd4;
+  box-shadow:0 4px #65468f;
+  color:#ffffff;
+  font:22px/1 'Balatro Pixel',monospace;
+  white-space:nowrap;
+  text-shadow:0 2px #4c326e;
+}
+dialog.pack-card-picker .collection-panel[data-category="planet"] .pack-card-picker-tab {
+  background:#00b5ce;
+  box-shadow:0 4px #007d9c;
+  text-shadow:0 2px #005f77;
+}
+dialog.pack-card-picker .collection-panel[data-category="spectral"] .pack-card-picker-tab {
+  background:#2775ee;
+  box-shadow:0 4px #1551a8;
+  text-shadow:0 2px #0f3d80;
+}
+dialog.pack-card-picker .collection-item[aria-pressed="true"] .collection-item-art {
+  border-radius:6px;
+  outline:3px solid #4df294;
+  outline-offset:2px;
+  box-shadow:0 0 0 2px #10252a,0 0 14px #4df29480;
+}
+dialog.pack-card-picker .collection-item[data-used-elsewhere="true"] {
+  opacity:.62;
+}
+.collection-stage>.pack-card-picker-note {
+  top:calc(50% + 232px);
+  width:720px;
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  gap:4px;
+  padding:7px 14px;
+  border:2px solid #8ea5ad;
+  border-radius:9px;
+  background:#1c2e33eb;
+  box-shadow:0 6px 16px #071418aa;
+}
+.pack-card-picker-note strong {
+  color:#ffe28a;
+  font:22px/1 'Balatro Pixel',monospace;
+}
+.pack-card-picker-note span {
+  color:#eef4f5;
+  font:18px/1.1 'Balatro Pixel',monospace;
+}
+.pack-card-picker-note span:empty {
+  display:none;
 }
 .blind-pack-scene .pack-hand-box:has(.pack-hand-cards) {
   background:#1a172d38;

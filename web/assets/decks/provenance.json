@@ -49,6 +49,26 @@
         5,
         2
       ]
+    },
+    {
+      "file": "playing-cards-hc.png",
+      "url": "https://raw.githubusercontent.com/Jofr3/balatro-source/f081d0e41508d9dcc7a01cba5bffcccfbb115af1/resources/textures/2x/8BitDeck_opt2.png",
+      "sha256": "e554adc8536e53508958e0d148ac08e97608c48b4f6972847d9ba1efc9fa496f",
+      "bytes": 80570,
+      "width": 1846,
+      "height": 760,
+      "logicalCell": [
+        71,
+        95
+      ],
+      "physicalCell": [
+        142,
+        190
+      ],
+      "grid": [
+        13,
+        4
+      ]
     }
   ],
   "mappingSource": {
