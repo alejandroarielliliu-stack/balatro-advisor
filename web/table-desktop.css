@@ -88,6 +88,19 @@
   --deck-art-width: 82px;
 }
 .blind-stage[data-layout="desktop"] .blind-deck > span:last-child { font-size: 16px; }
+.blind-stage[data-layout="desktop"] .blind-tag-tray {
+  left: auto;
+  right: 12px;
+  bottom: 33px;
+  max-height: 360px;
+  flex-wrap: wrap-reverse;
+  gap: 5px;
+}
+.blind-stage[data-layout="desktop"] .blind-queued-tag {
+  width: 34px;
+  height: 34px;
+  --tag-art-size: 32px;
+}
 .blind-stage[data-layout="desktop"] .blind-screen-error {
   left: 260px;
   top: 178px;
@@ -101,10 +114,10 @@
   width: 470px;
 }
 
-.blind-screen:has(.blind-stage[data-layout="desktop"]) {
+.blind-screen:has(.blind-stage[data-layout="desktop"]):not([data-mode="pack"]) {
   background: #377c60;
 }
-.blind-screen:has(.blind-stage[data-layout="desktop"]) #blind-background {
+.blind-screen:has(.blind-stage[data-layout="desktop"]):not([data-mode="pack"]) #blind-background {
   opacity: .18;
 }
 .blind-screen:has(.blind-stage[data-layout="desktop"])::after { opacity: .14; }

@@ -32,9 +32,12 @@ export function validateCurrentState(input: unknown): Result<GameStateV02> {
     const context=state.phaseData.context,path='$.phaseData.context';
     if(state.phaseData.packId.status!=='known'||state.phaseData.packId.value!==context.offerId)
       issue(errors,`${path}.offerId`,'conflicting_reference','El sobre abierto debe identificar la misma oferta que phaseData.packId.');
-    if(state.phaseData.returnTo!=='shop')issue(errors,'$.phaseData.returnTo','conflicting_reference','Un sobre con contexto de tienda debe regresar a shop.');
-    if(state.observed.shop.status!=='known'||state.observed.shop.value.shopId!==context.shopId)
-      issue(errors,`${path}.shopId`,'conflicting_reference','El contexto del sobre no coincide con la tienda registrada.');
+    if(state.phaseData.returnTo==='shop'){
+      if(state.observed.shop.status!=='known'||state.observed.shop.value.shopId!==context.shopId)
+        issue(errors,`${path}.shopId`,'conflicting_reference','El contexto del sobre no coincide con la tienda registrada.');
+    }else if(context.shopId!=='blind_select'||context.paid!==0){
+      issue(errors,'$.phaseData.returnTo','conflicting_reference','Un sobre con contexto de tienda debe regresar a shop.');
+    }
     if(context.heldCardIds?.status==='known'){
       const seen=new Set<string>(),deck=state.observed.deck;
       const ids=deck.status==='known'&&'cards' in deck.value?new Set(deck.value.cards.map(card=>card.instanceId)):undefined;

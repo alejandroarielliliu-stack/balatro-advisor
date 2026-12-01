@@ -1,5 +1,6 @@
 import {BOOSTER_CATALOG} from '../catalog/booster-catalog.js';
 import {ALL_JOKER_FACTS} from '../catalog/all-joker-facts.js';
+import {CONSUMABLE_KINDS} from '../catalog/generation-jokers.js';
 import {counterSpecs} from '../catalog/joker-counters.js';
 import {PERISHABLE_ROUNDS} from '../catalog/stakes.js';
 import type {GameStateV02,JokerInstance} from '../state/model.js';
@@ -23,29 +24,57 @@ import type {MoneyTarotChange} from './tarot-money.js';
 
 export interface PackChange {state:GameStateV02;limitations:string[];cardChanges:TarotCardChange[];steps:GameStateV02[];moneyChange?:MoneyTarotChange}
 type Definition=typeof BOOSTER_CATALOG[number];
-const packCardKind={buffoon:'joker',celestial:'planet',arcana:'tarot',standard:'playing_card'} as const;
-type SupportedPack=Exclude<Definition,{family:'spectral'}>;
-function definition(id:string):SupportedPack{
+const packCardKind={buffoon:'joker',celestial:'planet',arcana:'tarot',spectral:'spectral',standard:'playing_card'} as const;
+/** These packs draw playing cards before the player chooses an option. */
+export function packDrawsHand(family?:Definition['family']):boolean{
+ return family==='arcana'||family==='spectral';
+}
+function definition(id:string):Definition{
  const pack=BOOSTER_CATALOG.find(item=>item.id===id);
- if(!pack||pack.family==='spectral')fail('$pack.catalogId','unsupported_pack','Se pueden abrir sobres de Bufón, Celestial, Arcano y Estándar.');
+ if(!pack)fail('$pack.catalogId','unsupported_pack','Identifica el sobre en el catálogo para registrar su apertura.');
  return pack;
 }
 function opened(state:GameStateV02):PackContext{
  if(state.phase!=='open_pack')fail('$.phase','wrong_phase','Primero compra y abre el sobre observado.');
  if(!state.phaseData.context)fail('$.phaseData.context','missing_pack_context','Esta apertura antigua no tiene contexto de compra y elecciones. Corrige sus datos explícitamente; no se reconstruye el pago.');
  const context=state.phaseData.context;
- if(state.phaseData.returnTo!=='shop'||need(state.phaseData.packId,'$.phaseData.packId')!==context.offerId)fail('$.phaseData','incompatible_pack_context','La apertura no coincide con la oferta original de la tienda.');
- const shop=need(state.observed.shop,'$.observed.shop');
- if(shop.shopId!==context.shopId)fail('$.observed.shop','incompatible_pack_context','La tienda registrada no corresponde al sobre abierto.');
- if(shop.packOffers?.some(offer=>offer.offerId===context.offerId))fail('$.observed.shop.packOffers','incompatible_pack_context','La oferta del sobre abierto todavía figura disponible; corrige el registro antes de continuar.');
+ if(need(state.phaseData.packId,'$.phaseData.packId')!==context.offerId)fail('$.phaseData','incompatible_pack_context','La apertura no coincide con la oferta original de la tienda.');
+ if(state.phaseData.returnTo==='shop'){
+  const shop=need(state.observed.shop,'$.observed.shop');
+  if(shop.shopId!==context.shopId)fail('$.observed.shop','incompatible_pack_context','La tienda registrada no corresponde al sobre abierto.');
+  if(shop.packOffers?.some(offer=>offer.offerId===context.offerId))fail('$.observed.shop.packOffers','incompatible_pack_context','La oferta del sobre abierto todavía figura disponible; corrige el registro antes de continuar.');
+ }else if(context.shopId!=='blind_select'||context.paid!==0){
+  fail('$.phaseData','incompatible_pack_context','La apertura gratuita de salto requiere origen de selección y coste $0.');
+ }
  const pack=definition(context.catalogId);
  if(context.remainingChoices<1||context.remainingChoices>pack.choose||context.selectedEntryIds.length+context.remainingChoices!==pack.choose)fail('$.phaseData.context','incompatible_pack_context','Las elecciones restantes no coinciden con el tamaño del sobre.');
  return context;
 }
 function close(state:GameStateV02,context:PackContext){
+ const returnTo=state.phase==='open_pack'?state.phaseData.returnTo:'shop';
+ const [nextCatalogId,...rest]=context.queuedPackCatalogIds??[];
+ if(nextCatalogId){
+  const nextPack=definition(nextCatalogId),nextOfferId=`${context.offerId}:next`;
+  const nextContext:PackContext={
+   offerId:nextOfferId,shopId:context.shopId,catalogId:nextCatalogId,paid:0,
+   remainingChoices:nextPack.choose,
+   contents:{status:'unknown',reason:'El sobre se abrió; todavía no se transcribieron sus cartas visibles.'},
+   selectedEntryIds:[],shopOrigin:structuredClone(context.shopOrigin),
+   ...(packDrawsHand(nextPack.family)?{heldCardIds:{status:'unknown' as const,reason:'Todavía no se registró la mano que mostró el juego al abrir el sobre.'}}:{}),
+   ...(rest.length?{queuedPackCatalogIds:rest}:{})
+  };
+  Object.assign(state,{phase:'open_pack',phaseData:{packId:valueFact(nextOfferId),returnTo,context:nextContext}});
+  return;
+ }
+ if(returnTo==='blind_select'){
+  const upcoming=state.observed.nextBlind.status==='known'?state.observed.nextBlind.value:undefined;
+  const observed=upcoming?state.blindTags?.find(entry=>entry.ante===upcoming.ante&&entry.kind===upcoming.kind):undefined;
+  Object.assign(state,{phase:'blind_select',phaseData:{skipTag:observed?structuredClone(observed.tag):{status:'unknown',reason:'Transcribe la etiqueta de la nueva ciega.'}}});
+  return;
+ }
  Object.assign(state,{phase:'shop',phaseData:{origin:structuredClone(context.shopOrigin)}});
 }
-function validateContents(contents:PackEntry[],pack:SupportedPack){
+function validateContents(contents:PackEntry[],pack:Definition){
  if(contents.length!==pack.offered)fail('$action.contents','incomplete_pack_contents',`Transcribe las ${pack.offered} entradas visibles del sobre; no se genera su contenido.`);
  const entries=new Set<string>(),instances=new Set<string>();
  for(const entry of contents){
@@ -58,6 +87,7 @@ function validateContents(contents:PackEntry[],pack:SupportedPack){
   if(entry.kind!==packCardKind[pack.family])fail('$action.contents','incompatible_pack_item','El tipo de carta no coincide con la familia del sobre.');
   if(entry.kind==='planet'&&!PLANET_HANDS[entry.catalogId])fail('$action.contents','unsupported_planet','Registra este contenido como no compatible; no es uno de los doce Planet implementados.');
   if(entry.kind==='tarot'&&!tarotUseDefinition(entry.catalogId))fail('$action.contents','unsupported_tarot','Registra este contenido como no compatible; no es uno de los catorce Tarot implementados.');
+  if(entry.kind==='spectral'&&CONSUMABLE_KINDS[entry.catalogId]!=='spectral')fail('$action.contents','unsupported_spectral','Elige una carta Espectral del catálogo.');
   if(entry.kind==='joker'||entry.kind==='playing_card'){
    const instanceId=entry.kind==='joker'?entry.joker.instanceId:entry.card.instanceId;
    if(instances.has(instanceId))fail('$action.contents','duplicate_id','Dos cartas del sobre no pueden tener la misma instancia.');
@@ -75,10 +105,9 @@ function packHand(state:GameStateV02,cardIds:readonly string[],path='$action.car
  const size=state.observed.resources.handSize;
  if(size.status==='known'){
   if(cardIds.length>size.value)fail(path,'hand_too_large','La mano del sobre supera el tamaño registrado. Corrige los datos explícitamente.');
-  // SHOP-origin Arcana draws once from the returned full deck. These twelve
-  // effects neither draw nor destroy cards, so Mega keeps this exact count.
+  // Arcana and Spectral open from the returned full deck after cash-out.
   const expected=Math.min(cards.length,size.value);
-  if(cardIds.length!==expected)fail(path,'incomplete_pack_hand',`Registra las ${expected} cartas visibles de la mano de Arcana; se recibieron ${cardIds.length}. No se completan con robos hipotéticos.`);
+  if(cardIds.length!==expected)fail(path,'incomplete_pack_hand',`Registra las ${expected} cartas visibles de la mano del sobre. Se recibieron ${cardIds.length}.`);
  }
 }
 // Steam 1.0.1o: game.lua has these two center compatibility flags.
@@ -144,6 +173,7 @@ export function applyPackAction(input:unknown,action:PackAction,mutation:Mutatio
    if(index<0)fail('$action.offerId','missing_offer','La oferta de sobre ya no existe.');
    const offer=offers[index]!,pack=definition(offer.catalogId),price=need(offer.price,'$.observed.shop.packOffers.'+offer.offerId+'.price');
    if(pack.family==='standard')use('packs.standard');
+   if(pack.family==='spectral')use('packs.spectral');
    const expected=need(quoteShopPrice(state,{kind:'pack',catalogId:offer.catalogId,couponed:offer.couponed??false}).price,'$.pack.price');
    if(expected===0)use('jokers.generation');
    if(price!==expected)fail('$action.offerId','unsupported_price',`El precio observado no coincide con el precio admitido ($${expected}); no se sustituye.`);
@@ -153,10 +183,10 @@ export function applyPackAction(input:unknown,action:PackAction,mutation:Mutatio
    const origin=structuredClone(state.phaseData.origin);
    state.observed.money=valueFact(after);offers.splice(index,1);
    const context:PackContext={offerId:offer.offerId,shopId:shop.shopId,catalogId:offer.catalogId,paid:price,remainingChoices:pack.choose,contents:{status:'unknown',reason:'El sobre se abrió; todavía no se transcribieron sus cartas visibles.'},selectedEntryIds:[],shopOrigin:origin};
-   if(pack.family==='arcana'){
-    use('packs.arcana');
-    context.heldCardIds={status:'unknown',reason:'Todavía no se transcribieron las cartas que el juego robó al abrir el sobre Arcana.'};
-    limitations.push('La mano de Arcana se roba en el juego. El asesor no elige sus cartas ni copia una mano de ronda anterior.');
+   if(packDrawsHand(pack.family)){
+    if(pack.family==='arcana')use('packs.arcana');
+    context.heldCardIds={status:'unknown',reason:'Todavía no se registró la mano que mostró el juego al abrir el sobre.'};
+    limitations.push('Registra la mano que mostró el juego al abrir el sobre.');
    }
    Object.assign(state,{phase:'open_pack',phaseData:{packId:valueFact(offer.offerId),returnTo:'shop',context}});
    generationEvent({state,stage:'open_pack',cards:[],trace,use,...(action.choices?{choices:action.choices}:{})},effectiveJokers(physical));
@@ -164,19 +194,21 @@ export function applyPackAction(input:unknown,action:PackAction,mutation:Mutatio
   }else{
    const context=opened(state),pack=definition(context.catalogId);
    if(pack.family==='standard')use('packs.standard');
+   if(pack.family==='spectral')use('packs.spectral');
    if(action.type==='observe_pack'){
     use('packs.contents');
     if(context.selectedEntryIds.length)fail('$action.contents','pack_already_selected','Después de elegir no se sustituye el contenido restante; corrige explícitamente el registro equivocado.');
     validateContents(action.contents,pack);context.contents=valueFact(structuredClone(action.contents));
     trace.push({ruleId:'packs.contents',label:'Contenido visible transcrito',values:{offerId:context.offerId,count:action.contents.length}});
    }else if(action.type==='observe_pack_hand'){
-    use('packs.arcana');
-    if(pack.family!=='arcana')fail('$action','incompatible_pack_action','Solo los sobres Arcana de este lote registran una mano de cartas objetivo.');
+    if(!packDrawsHand(pack.family))fail('$action','incompatible_pack_action','La mano observada se registra en sobres Arcanos y Espectrales.');
+    const rule=pack.family==='arcana'?'packs.arcana':'packs.spectral';
+    use(rule);
     if(context.selectedEntryIds.length&&context.heldCardIds?.status==='known')fail('$action.cardIds','pack_already_selected','Después de elegir no se sustituye la mano del sobre. Corrige el registro mediante deshacer.');
     packHand(state,action.cardIds);context.heldCardIds=valueFact(structuredClone(action.cardIds));
     if(state.observed.resources.handSize.status==='unknown')limitations.push('Tamaño de mano desconocido: se registraron las cartas visibles sin comprobar la cantidad total que debía robar el juego.');
     limitations.push('Mano transcrita del sobre real; no se predijo el orden de robo ni se dedujo de una jugada hipotética.');
-    trace.push({ruleId:'packs.arcana',label:'Mano visible de Arcana registrada',values:{offerId:context.offerId,cardIds:action.cardIds.join(', '),count:action.cardIds.length}});
+    trace.push({ruleId:rule,label:'Mano visible del sobre registrada',values:{offerId:context.offerId,cardIds:action.cardIds.join(', '),count:action.cardIds.length}});
    }else if(action.type==='choose_pack_item'){
     use('packs.choose');
     const contents=need(context.contents,'$.phaseData.context.contents');validateContents(contents,pack);
@@ -184,6 +216,7 @@ export function applyPackAction(input:unknown,action:PackAction,mutation:Mutatio
     const entry=contents.find(item=>item.entryId===action.entryId);if(!entry)fail('$action.entryId','missing_pack_item','La carta elegida no figura en el contenido observado.');
     if(entry.kind==='unsupported'&&entry.catalogId===UNRESOLVED_STANDARD_STONE)
      fail('$action.entryId','unknown_data','Confirma el rango y el palo de la Piedra antes de añadirla al mazo.');
+    if(entry.kind==='spectral')fail('$action.entryId','unsupported_pack_item','La carta Espectral está registrada. Sus efectos todavía requieren registro manual.');
     if(entry.kind==='unsupported')fail('$action.entryId','unsupported_pack_item','Esta carta se conserva como observada, pero su elección todavía no está implementada. Puedes omitir el resto del sobre.');
     if(entry.kind!=='tarot'&&action.targetCardIds!==undefined)fail('$action.targetCardIds','unexpected_targets','Esta elección no usa cartas objetivo.');
     if(entry.kind==='joker'){
@@ -219,10 +252,10 @@ export function applyPackAction(input:unknown,action:PackAction,mutation:Mutatio
     trace.push({ruleId:'packs.choose',label:'Carta del sobre elegida',values:{entryId:entry.entryId,kind:entry.kind,remaining:context.remainingChoices}});
     if(!context.remainingChoices)close(state,context);
    }else if(action.type==='skip_open_pack'){
-    if(pack.family==='arcana'){
-     use('packs.arcana');
+    if(packDrawsHand(pack.family)){
+     if(pack.family==='arcana')use('packs.arcana');
      const held=context.heldCardIds,size=state.observed.resources.handSize;
-     if(held?.status==='known'&&!held.value.length&&size.status==='known'&&size.value>0)fail('$action','pack_hand_not_ready','El juego no habilita omitir Arcana con una mano vacía y tamaño positivo. Registra la mano visible cuando termine el robo.');
+     if(held?.status==='known'&&!held.value.length&&size.status==='known'&&size.value>0)fail('$action','pack_hand_not_ready','El juego habilita omitir cuando aparece la mano. Registra las cartas visibles cuando termine el robo.');
      if(held?.status!=='known'||context.contents.status!=='known')limitations.push('No se comprobó que el botón omitir estuviera habilitado: faltan la mano o el contenido. Esta proyección solo registra la acción que confirmas haber realizado.');
     }
     use('packs.skip');generationEvent({state,stage:'skip_pack',cards:[],trace,use,...(action.choices?{choices:action.choices}:{})},effectiveJokers(need(state.observed.jokers,'$.observed.jokers')));

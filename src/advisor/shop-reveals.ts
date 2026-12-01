@@ -2,7 +2,7 @@ import {BOOSTER_CATALOG} from '../catalog/booster-catalog.js';
 import {deckDefinition} from '../catalog/decks.js';
 import {interestCap} from '../catalog/economy-vouchers.js';
 import {creditLimit} from '../rules/economic-jokers.js';
-import {applyPackAction} from '../rules/pack-shop.js';
+import {applyPackAction,packDrawsHand} from '../rules/pack-shop.js';
 import {observedRerollQuote} from '../rules/reroll-quote.js';
 import type {Fact, GameStateV02} from '../state/model.js';
 
@@ -89,7 +89,8 @@ function reveal(info: RevealInfo, charge: Payment, price: number | null, moneyBe
 function observePack(pack: Booster | undefined): string {
   if (!pack) return 'Registra la identidad del sobre.';
   if (pack.family === 'standard') return `Después de abrirlo, registra sus ${pack.offered} naipes visibles y confirma los que elegiste.`;
-  const hand = pack.family === 'arcana' ? ' y las cartas de la mano del sobre' : '';
+  if (pack.family === 'spectral') return `Después de abrirlo, registra sus ${pack.offered} cartas Espectrales y la mano visible.`;
+  const hand = packDrawsHand(pack.family) ? ' y las cartas de la mano del sobre' : '';
   return `Después de abrirlo, registra sus ${pack.offered} opciones visibles${hand} para comparar hasta ${pack.choose} elecciones.`;
 }
 
@@ -125,7 +126,7 @@ export function inspectShopReveals(state: GameStateV02, options: ShopRevealOptio
   for (const offer of shop?.packOffers ?? []) {
     const pack = BOOSTER_CATALOG.find(entry => entry.id === offer.catalogId);
     const price = value(offer.price) ?? null;
-    const charge: Payment = pack && pack.family !== 'spectral'
+    const charge: Payment = pack
       ? packPayment(state, offer.offerId, payment(state, price, before))
       : {status: 'unsupported', moneyAfter: null, reason: 'El tipo de sobre queda fuera de la apertura y comparación implementadas.'};
     if (charge.status === 'affordable') {

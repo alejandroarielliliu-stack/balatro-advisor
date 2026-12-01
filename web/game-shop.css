@@ -12,7 +12,7 @@
 .game-shop-pack-well{grid-column:1/3;grid-row:2;margin-left:273px;background:#32494f;border-color:#3d5357;padding:5px 1px 3px}
 .game-shop-shelf{min-width:100%;width:max-content;height:100%;display:flex;align-items:center;justify-content:space-evenly;gap:11px;padding:8px 2px 4px}
 .game-shop-offer{position:relative;display:flex;align-items:center;justify-content:center;width:108px;height:142px;flex:0 0 auto;border:0;border-radius:7px;background:transparent;box-shadow:none;padding:0;color:#f1f1dc;font-family:'Balatro Pixel',monospace;cursor:pointer}
-.game-shop-offer:hover{background:#6d918326}.game-shop-offer:focus-visible{outline:3px solid #ffd375;outline-offset:2px}
+.game-shop-offer:not(.game-shop-empty):not(.game-shop-consumable-offer):hover{background:transparent}.game-shop-offer:focus-visible{outline:3px solid #ffd375;outline-offset:2px}
 .game-shop-offer-art{display:block;width:91px;height:122px;filter:drop-shadow(2px 3px #162c2f88)}
 .game-shop-offer-art .joker-art{display:block;width:142px;height:190px;transform:scale(.641);transform-origin:top left}
 .game-shop-offer-art .voucher-art,.game-shop-offer-art .booster-art{transform:scale(1.82);transform-origin:top left}
@@ -48,11 +48,12 @@
 .game-shop-empty>span{font:45px/1 'Balatro Pixel',monospace}.game-shop-empty>small{font:20px/1 'Balatro Pixel',monospace}.game-shop-empty:disabled{cursor:default;opacity:.5}.game-shop-empty:hover:enabled{background:#38564d;border-color:#f3c55d}
 .game-shop-unknown-art{display:grid;place-items:center;height:100%;font:70px/1 'Balatro Pixel',monospace;background:#294348;border:2px solid #c1cdc0;border-radius:6px}
 .game-shop-details{position:absolute;bottom:5px;right:13px;height:22px;min-height:22px;padding:0;border:0;border-radius:0;background:none;box-shadow:none;color:#c6d2bb;text-decoration:underline;text-underline-offset:3px;font:15px/22px 'Balatro Pixel',monospace;cursor:pointer}
-.game-shop-details:hover{background:none;color:#fff0c7}.game-shop-error{position:absolute;left:12px;right:12px;bottom:22px;max-height:55px;overflow:auto;color:#ffcf9b;font:17px/1.05 'Balatro Pixel',monospace;margin:0;pointer-events:none}
+.game-shop-details:hover:not(:disabled){background:none;color:#fff0c7}.game-shop-error{position:absolute;left:12px;right:12px;bottom:22px;max-height:55px;overflow:auto;color:#ffcf9b;font:17px/1.05 'Balatro Pixel',monospace;margin:0;pointer-events:none}
 .game-shop-links{position:absolute;inset:auto 13px 5px;display:flex;align-items:center;justify-content:space-between;gap:4px}
 .game-shop-links .game-shop-details{position:static}
 .game-shop-links .game-shop-details:last-child{margin-inline-start:auto}
 .game-shop-consumable-offer{border:2px solid #81918d;background:#263e49;padding:6px;font-size:18px;overflow-wrap:anywhere}
+.game-shop-consumable-offer:hover:not(:disabled){background:#314f5c;border-color:#b6c6c1}
 .game-shop-card-well:has(.game-shop-consumable-offer){overflow:auto}
 .shop-compared-plans{display:grid;gap:8px;list-style:none;margin:0;padding:0}
 .shop-compared-plans li{display:grid;gap:4px;border:1px solid #6d8784;border-radius:6px;padding:9px 12px}

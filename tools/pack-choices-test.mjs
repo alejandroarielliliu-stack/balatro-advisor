@@ -62,6 +62,18 @@ try{
  const info=(page,id)=>page.locator(`[data-pack-compare-entry="${id}"]`);
  const detailsText=async(page,id)=>{const detail=info(page,id);if(await detail.evaluate(element=>element.tagName==='DETAILS'&&!element.open))await detail.locator('summary').first().click();return detail.innerText();};
  const rating=(page,id)=>page.locator(`[data-pack-rating="${id}"]`);
+ const assertRecommendationEdge=async(page,id,inlineLabel=true)=>{
+  const marked=page.locator('[data-pack-recommended]');
+  assert.equal(await marked.count(),1,'Only the recommended planet has the frame');
+  assert.equal(await marked.getAttribute('data-pack-entry'),id);
+  assert.equal(await marked.getByText('Sugerida',{exact:true}).isVisible(),inlineLabel);
+  const edge=await marked.locator('.pack-choice-art').evaluate(element=>{
+   const style=getComputedStyle(element);
+   return {style:style.outlineStyle,width:parseFloat(style.outlineWidth),offset:parseFloat(style.outlineOffset)};
+  });
+  assert.equal(edge.style,'solid');
+  assert.ok(edge.width>=4&&edge.offset>=2,'The recommendation frame is distinct from the card art');
+ };
  const watch=page=>{lastPage=page;page.on('pageerror',error=>report.pageErrors.push(error.message));};
  const session=async(input=fixture(),viewport={width:1440,height:1000})=>{
   const context=await browser.newContext({viewport});
@@ -106,9 +118,13 @@ try{
  const celestial=await session(fixture({pack:'celestial-normal',entries:[planet('c_mercury','mercury'),planet('c_pluto','pluto'),planet('c_mars','mars')]})),c=celestial.page;
  before=await raw(c);count=await writes(c);assert.equal(await c.locator('#pack-intended-hand').inputValue(),'');
  assert.equal(await status(c).getAttribute('data-kind'),'abstain');
+ assert.equal(await c.locator('[data-pack-recommended]').count(),0);
  await c.locator('#pack-intended-hand').selectOption('pair');assert.notEqual(await status(c).getAttribute('data-kind'),'abstain');
+ await assertRecommendationEdge(c,'mercury');
  assert.match(await status(c).innerText(),/Mercurio|Mercury|Pareja/i);assert.match(await rating(c,'mercury').innerText(),/10\s*×\s*2\s*→\s*25\s*×\s*3/);
  assert.match(await detailsText(c,'mercury'),/base|mano concreta|puntuación de (?:una|la) mano/i);assert.doesNotMatch(await c.locator('#pack-panel').innerText(),/\b75\s*(?:puntos|fichas finales|puntuación final)/i);
+ await c.locator('#pack-intended-hand').selectOption('high_card');await assertRecommendationEdge(c,'pluto');
+ await c.locator('#pack-intended-hand').selectOption('pair');
  assert.equal(await raw(c),before);assert.equal(await writes(c),count);assert.deepEqual((await record(c)).state.observed.handBases.value,{preset:'all-standard-level1'});
  await c.locator('#pack-panel').screenshot({path:dir+'/desktop-celestial.png'});await reload(c);assert.equal(await c.locator('#pack-intended-hand').inputValue(),'');assert.equal(await raw(c),before);
  pass('celestial-intent-unsaved-and-independent-pair-base',{withoutIntent:'abstain',pairBaseBefore:[10,2],pairBaseAfter:[25,3],writes:0,actualBasesChanged:false},{withoutIntent:'abstain',pairBaseBefore:[10,2],pairBaseAfter:[25,3],writes:0,actualBasesChanged:false});await celestial.context.close();
@@ -117,6 +133,7 @@ try{
  // supported choices still expose their exact changes and remain usable.
  const black=await session(fixture({pack:'celestial-normal',entries:[planet('c_black_hole','black'),planet('c_mercury','mercury'),planet('c_pluto','pluto')]})),b=black.page;
  before=await raw(b);await b.locator('#pack-intended-hand').selectOption('pair');assert.equal(await status(b).getAttribute('data-kind'),'abstain');
+ assert.equal(await b.locator('[data-pack-recommended]').count(),0);
  assert.match(await b.locator('#pack-panel').innerText(),/Black Hole|Agujero negro/i);assert.match(await b.locator('#pack-panel').innerText(),/pendiente|compatible|implementad|cobertura|condicion/i);
  assert.equal(await b.locator('[data-pack-choose="black"]').isDisabled(),true);assert.equal(await b.locator('[data-pack-choose="mercury"]').isEnabled(),true);assert.equal(await raw(b),before);
  assert.match(await rating(b,'mercury').innerText(),/10\s*×\s*2\s*→\s*25\s*×\s*3/);
@@ -144,9 +161,21 @@ try{
 
  // 8. The same comparison remains usable at 390px; this is emulation only.
  const mobile=await session(fixture({pack:'celestial-normal',entries:[planet('c_mercury','mercury'),planet('c_pluto','pluto'),planet('c_mars','mars')]}),{width:390,height:844}),v=mobile.page;
+ await v.evaluate(()=>{location.hash='pack';});await v.locator('body[data-pack-open]').waitFor({state:'attached'});
  before=await raw(v);count=await writes(v);await v.locator('#pack-intended-hand').selectOption('pair');
- assert.equal(await v.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);await panel(v).screenshot({path:dir+'/mobile-comparison.png'});await v.locator('#pack-panel').screenshot({path:dir+'/mobile-pack.png'});await v.screenshot({path:dir+'/mobile-page.png',fullPage:false});
- assert.equal(await raw(v),before);assert.equal(await writes(v),count);await v.locator('[data-pack-choose="mercury"]').click();assert.equal(await v.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+ await assertRecommendationEdge(v,'mercury',false);
+ await v.locator('#blind-screen .blind-speech strong').filter({hasText:/Usa Mercurio/i}).waitFor({state:'visible'});
+ assert.equal(await v.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+ await v.locator('#app-shell').evaluate(shell=>{shell.scrollTop=0;});
+ await v.screenshot({path:dir+'/mobile-page.png',fullPage:false});
+ await v.locator('#pack-panel').screenshot({path:dir+'/mobile-pack.png'});
+ assert.equal(await raw(v),before);assert.equal(await writes(v),count);
+ const use=v.locator('[data-pack-choose="mercury"]');
+ assert.equal(await use.isVisible(),false);
+ await v.locator('[data-pack-inspect="mercury"]').click();
+ assert.equal(await v.locator('[data-pack-remove="mercury"]').isVisible(),true);
+ await use.click();
+ assert.equal(await v.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
  await v.screenshot({path:dir+'/mobile-confirmation.png',fullPage:false});await v.locator('#dialog-cancel').click();assert.equal(await raw(v),before);await mobile.context.close();
  pass('mobile390-no-overflow-and-no-advice-write',{viewport:390,overflow:false,adviceWrites:0,physicalAndroid:false},{viewport:390,overflow:false,adviceWrites:0,physicalAndroid:false});
 

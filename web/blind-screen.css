@@ -22,9 +22,9 @@ body[data-view="blind"] #app-shell{overflow:hidden;background:#246d50}body[data-
 .blind-name{width:100%;background:#006da7;border:3px solid #098cca;border-radius:9px;min-height:28px;font:22px/1 'Balatro Pixel',monospace;display:grid;place-items:center;box-shadow:0 3px #142e37}.blind-card-big .blind-name{background:#765d1f;border-color:#ac8a31}.blind-card-boss .blind-name{background:#5b6967;border-color:#89938a}
 .blind-chip,.blind-boss-portrait{height:68px;width:100%;display:grid;place-items:center;--blind-art-size:64px}.blind-boss-portrait{padding:0;border:0;background:transparent;box-shadow:none;color:#fff5de}.blind-boss-portrait:disabled{opacity:.8}.blind-boss-portrait:hover:enabled{background:#ffffff0a}
 .blind-amounts{width:100%;min-height:73px;padding:7px 2px;background:#172c2c;border-radius:8px;box-shadow:0 4px #152728;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;font-size:19px}.blind-score-target{font:33px/1 'Balatro Pixel',monospace;color:#fc5147;display:block}.blind-score-target::before{content:'✺';color:#e3eeeb;font-size:27px;margin-right:7px}.blind-reward{color:#f5cc58}.blind-boss-effect{font:17px/1 'Balatro Pixel',monospace;min-height:26px;margin:0 4px 5px!important;color:#e1e6d9}
-.blind-or{font-size:27px;line-height:26px}.blind-skip-row{display:flex;align-items:center;gap:7px;width:100%}.blind-tag-slot{flex-shrink:0;width:39px;height:39px;display:grid;place-items:center;padding:0;background:#344b4c;border:3px solid #869a96;border-radius:8px;box-shadow:0 3px #152b2c;--tag-art-size:30px}.blind-tag-slot[data-empty="true"]{border:3px dashed #e8eee4;background:#263f3b;border-radius:7px;box-shadow:0 0 0 2px #142e29}.blind-pixel-plus{font:38px/.8 'Balatro Pixel',monospace;color:#fbf7e9;text-shadow:2px 2px #344d47}.blind-tag-slot:hover:enabled{background:#4c6c5c}.blind-skip{background:#ff4d46;color:#fff6e5;border:0;border-radius:8px;box-shadow:0 4px #983333;padding:3px;width:100%;height:45px;font:20px/1 'Balatro Pixel',monospace}.blind-skip:disabled{background:#465b55;color:#a0aaa3;box-shadow:0 3px #293d36;opacity:.65}
+.blind-or{font-size:27px;line-height:26px}.blind-skip-row{display:flex;align-items:center;gap:7px;width:100%}.blind-tag-slot{flex-shrink:0;width:39px;height:39px;display:grid;place-items:center;padding:0;background:#344b4c;border:3px solid #869a96;border-radius:8px;box-shadow:0 3px #152b2c;--tag-art-size:30px}.blind-tag-slot[data-empty="true"]{border:3px dashed #e8eee4;background:#263f3b;border-radius:7px;box-shadow:0 0 0 2px #142e29}.blind-pixel-plus{font:38px/.8 'Balatro Pixel',monospace;color:#fbf7e9;text-shadow:2px 2px #344d47}.blind-tag-slot:hover:enabled{background:#4c6c5c}.blind-skip{background:#ff4d46;color:#fff6e5;border:0;border-radius:8px;box-shadow:0 4px #983333;padding:3px;width:100%;height:45px;font:20px/1 'Balatro Pixel',monospace}.blind-skip:hover:enabled{background:#ff6b58}.blind-skip:disabled{background:#465b55;color:#a0aaa3;box-shadow:0 3px #293d36;opacity:.65}
 .blind-up-ante{color:#bd9134;display:flex;flex-direction:column;gap:4px;font-size:18px;line-height:1.05;padding-top:2px}.blind-up-ante strong{font:28px/1 'Balatro Pixel',monospace}
-.blind-deck{position:absolute;left:1030px;top:auto;bottom:28px;--deck-art-width:85px;text-decoration:none;display:flex;align-items:center;flex-direction:column;gap:10px}.blind-deck .deck-art{filter:drop-shadow(3px 3px #b6c8ba) drop-shadow(4px 5px #667f70) drop-shadow(3px 3px #294f40)}.blind-deck>span:last-child{font-size:19px}.blind-screen-error{position:absolute;left:380px;top:145px;color:#ffe5bc;font:18px/1 'Balatro Pixel',monospace;margin:0}.blind-menu-link{position:absolute;left:20px;bottom:20px;font:18px/1 'Balatro Pixel',monospace;color:#d4e8d4;text-decoration:none}
+.blind-deck{position:absolute;left:1030px;top:auto;bottom:28px;--deck-art-width:85px;text-decoration:none;display:flex;align-items:center;flex-direction:column;gap:10px}.blind-deck .deck-art{filter:drop-shadow(3px 3px #b6c8ba) drop-shadow(4px 5px #667f70) drop-shadow(3px 3px #294f40)}.blind-deck>span:last-child{font-size:19px}.blind-tag-tray{position:absolute;left:1132px;bottom:28px;max-height:390px;margin:0;padding:0;list-style:none;display:flex;flex-direction:column-reverse;flex-wrap:wrap;align-items:center;gap:6px;z-index:3}.blind-queued-tag{display:grid;place-items:center;width:38px;height:38px;--tag-art-size:34px;filter:drop-shadow(2px 3px 0 #0e2420b8)}.blind-screen-error{position:absolute;left:380px;top:145px;color:#ffe5bc;font:18px/1 'Balatro Pixel',monospace;margin:0}.blind-menu-link{position:absolute;left:20px;bottom:20px;font:18px/1 'Balatro Pixel',monospace;color:#d4e8d4;text-decoration:none}
 .blind-screen button:focus-visible,.blind-screen a:focus-visible{outline:3px solid #fff8d7;outline-offset:3px}
 .blind-picker{max-width:790px;max-height:calc(var(--app-height) - 24px);background:#2b4147;border:4px solid #95a8aa;border-radius:13px;color:#f8f5e3;padding:18px;font-family:'Balatro Pixel',monospace;box-shadow:0 6px #152a2f;overscroll-behavior:contain}.blind-picker::backdrop{background:#071a22bb}.blind-picker h2{font:27px/1 'Balatro Pixel',monospace;margin:0 0 12px}.blind-picker-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px}.blind-picker-item{display:flex;align-items:center;gap:10px;min-height:53px;text-align:left;padding:6px 9px;background:#1c3136;color:#f4f2de;border:2px solid #57716d;border-radius:7px;font:19px/1 'Balatro Pixel',monospace;--tag-art-size:30px;--blind-art-size:36px}.blind-picker-item:hover{background:#39594d;border-color:#f5bc50}.blind-picker-back{width:100%;background:#ffa500;color:#fff4db;font:25px/1 'Balatro Pixel',monospace;margin-top:12px;border:0;border-radius:7px;height:39px}
 
@@ -46,7 +46,7 @@ body[data-view="blind"] #app-shell{overflow:hidden;background:#246d50}body[data-
 #collection-view .boss-catalogue-card:hover,#collection-view .boss-catalogue-card:focus-visible,#blind-picker .boss-picker-item:hover:enabled{background:#294b41;color:#f1f2de;border-color:#dbc778}
 
 /* Selection and cash-out share the table; only the blind panels leave. */
-.blind-screen:is([data-mode="cashout"],[data-mode="shop"]) .blind-cards{visibility:hidden;pointer-events:none}
+.blind-screen:is([data-mode="cashout"],[data-mode="shop"],[data-mode="pack"]) .blind-cards{visibility:hidden;pointer-events:none}
 .blind-screen[data-mode="cashout"].blind-to-cashout .blind-cards{visibility:visible;animation:blind-cards-drop .42s cubic-bezier(.4,0,.8,.4) forwards}
 @keyframes blind-cards-drop{to{transform:translateY(120%);visibility:hidden}}
 @media(prefers-reduced-motion:reduce){.blind-screen[data-mode="cashout"].blind-to-cashout .blind-cards{animation:none;visibility:hidden}}
@@ -64,3 +64,250 @@ body[data-view="blind"] #app-shell{overflow:hidden;background:#246d50}body[data-
 @keyframes game-shop-drop{to{transform:translateY(120%);opacity:0}}
 @keyframes game-blinds-rise{from{transform:translateY(110%)}to{transform:translateY(0)}}
 @media(prefers-reduced-motion:reduce){.shop-to-blind #game-shop,.shop-to-blind .blind-cards{animation:none}}
+
+/* The open pack takes the shop's place on the same table. */
+.blind-screen[data-mode="pack"][data-pack-family] {
+  --pack-felt:#50316e;
+  --pack-tray:#16142d80;
+  background:var(--pack-felt);
+}
+.blind-screen[data-mode="pack"][data-pack-family="spectral"] {
+  --pack-felt:#182e38;
+  --pack-tray:#111e32b3;
+}
+.blind-screen[data-mode="pack"][data-pack-family="celestial"] {
+  --pack-felt:#19263b;
+  --pack-tray:#101929b3;
+}
+.blind-screen[data-mode="pack"]:is([data-pack-family="standard"],[data-pack-family="buffoon"]) {
+  --pack-felt:#4f3521;
+  --pack-tray:#302318a3;
+}
+.blind-screen[data-mode="pack"][data-pack-family] #blind-background {
+  filter:grayscale(1) contrast(1.34);
+  mix-blend-mode:luminosity;
+  opacity:.72;
+}
+.blind-screen[data-mode="pack"][data-pack-family] .blind-speech {flex:0 1 auto;}
+.blind-screen[data-mode="pack"] .blind-speech p:empty {display:none;}
+.blind-screen[data-mode="pack"][data-pack-family] :is(.blind-joker-tray,.blind-consumable-tray) {
+  background:var(--pack-tray);
+}
+.blind-screen[data-mode="pack"] :is(.blind-joker-tray,.blind-consumable-tray):hover {
+  background:color-mix(in srgb,var(--pack-tray) 74%,#68789580);
+}
+.blind-owned-consumable {
+  --collection-art-width:48px;
+  max-width:100%;
+}
+.blind-stage[data-layout="desktop"] .blind-owned-consumable {
+  --collection-art-width:72px;
+}
+.blind-screen[data-mode="pack"] .blind-consumable-tray:has(.blind-owned-consumable:nth-child(4)) {
+  gap:5px;
+}
+.blind-consumable-tray:has(.blind-owned-consumable:nth-child(4)) .blind-owned-consumable {
+  --collection-art-width: min(45px,20%);
+}
+.blind-pack-scene {
+  position:absolute;
+  inset:167px 267px 10px 379px;
+  z-index:2;
+  overflow:auto;
+  overscroll-behavior:contain;
+  scrollbar-width:thin;
+  scrollbar-color:#9b8aa3 transparent;
+}
+.blind-stage[data-layout="desktop"] .blind-pack-scene {
+  inset:182px 154px 12px 251px;
+}
+.blind-pack-scene .pack-panel {
+  max-width:none;
+  height:100%;
+  margin:0;
+  padding:5px 6px 0;
+}
+.blind-pack-scene .pack-panel:focus {outline:none;}
+.blind-pack-scene .pack-table {
+  --pack-card-width:86px;
+  --pack-joker-zoom:.60;
+  height:100%;
+  padding:0;
+  border:0;
+  box-shadow:none;
+  background:none;
+}
+.blind-stage[data-layout="compact"] .blind-pack-scene .pack-table {
+  --pack-card-width:80px;
+  --pack-joker-zoom:.56;
+}
+.blind-pack-scene .pack-body {
+  flex:1 1 auto;
+  min-height:0;
+  overflow:auto;
+  overscroll-behavior:contain;
+  padding:1px 6px 5px;
+  scrollbar-width:thin;
+  scrollbar-color:#9b8aa3 transparent;
+}
+.blind-pack-scene .pack-inventory,
+.blind-pack-scene .pack-table-header > :is(.booster-art,.pack-table-link),
+.blind-pack-scene :is(.pack-choice-recommended,.pack-choice-assessment,.pack-legacy-card-details,.pack-table-analysis),
+.blind-pack-scene .pack-choice-guide .pack-choice-status,
+.blind-pack-scene .pack-choice-guide:not(:has(label)),
+.blind-pack-scene .pack-choice:not([data-inspected]) :is(.pack-choice-actions,.pack-choice-blocked) {
+  display:none;
+}
+.blind-pack-scene .pack-hand {
+  width:100%;
+  margin:3px auto 7px;
+}
+.blind-pack-scene .pack-hand-box {
+  min-height:108px;
+  gap:6px;
+  padding:9px 12px;
+  border-color:#c1aad182;
+  background:#1a172d61;
+}
+.blind-pack-scene .pack-hand-box:has(.pack-hand-cards) {
+  background:#1a172d38;
+}
+.blind-pack-scene .pack-hand-box:hover:enabled {
+  background:#211b36ae;
+  border-color:var(--pack-accent);
+}
+.blind-pack-scene .pack-hand-label strong {font-size:22px;}
+.blind-pack-scene .pack-hand-label :is(small,button.pack-hand-edit) {font:16px/1.1 'Balatro Pixel',monospace;}
+.blind-pack-scene .pack-hand-label button.pack-hand-edit {
+  min-height:24px;
+  padding:2px 0;
+  border:0;
+  color:var(--pack-accent);
+  background:transparent;
+  box-shadow:none;
+}
+.blind-pack-scene .pack-hand-label button.pack-hand-edit:hover:not(:disabled) {
+  background:transparent;
+  color:#fff;
+}
+.blind-pack-scene .pack-hand-cards {gap:5px;}
+.blind-pack-scene .pack-hand-box.pack-hand-targets:not([hidden]) {display:grid;}
+.blind-pack-scene .pack-hand:has(.pack-hand-targets:not([hidden])) > :not(.pack-hand-targets) {display:none;}
+.blind-pack-scene button.pack-target-card,
+.blind-pack-scene button.pack-target-card:hover:not(:disabled) {
+  display:grid;
+  min-height:0;
+  padding:0;
+  border:0;
+  background:none;
+  box-shadow:none;
+}
+.blind-pack-scene button.pack-target-card[aria-pressed="true"] {
+  transform:translateY(-4px);
+}
+.blind-pack-scene .pack-target-card[aria-pressed="true"] .pack-playing-face {
+  outline:3px solid #f6d385;
+}
+.blind-pack-scene .pack-hand-cards .pack-playing-face,
+.blind-pack-scene .pack-hand-missing {
+  inline-size:53px;
+  font-size:23px;
+}
+.blind-pack-scene .pack-hand-cards:has(> :nth-child(8):last-child) {
+  padding:3px 2px;
+}
+.blind-pack-scene .pack-hand-cards > :nth-child(8):last-child {rotate:5deg;}
+.blind-pack-scene .pack-hand-cards:has(> :nth-child(8):last-child) > :first-child {rotate:-5deg;}
+.blind-pack-scene .pack-hand-cards:has(> :nth-child(8):last-child) > :nth-child(2) {rotate:-2deg;}
+.blind-pack-scene .pack-hand-cards:has(> :nth-child(8):last-child) > :nth-child(7) {rotate:2deg;}
+.blind-stage[data-layout="compact"] .blind-pack-scene .pack-hand-box {min-height:99px;}
+.blind-stage[data-layout="compact"] .blind-pack-scene .pack-hand-cards .pack-playing-face {inline-size:47px;}
+.blind-pack-scene .pack-slots,
+.blind-pack-scene .pack-choice-grid {
+  gap:10px;
+  margin:10px 0 7px;
+}
+.blind-pack-scene .pack-slot-face {background:#1b213787;border-color:var(--pack-accent);}
+.blind-pack-scene .pack-slot[data-filled="true"] .pack-slot-face {background:none;border-color:transparent;}
+.blind-pack-scene .pack-slot[aria-expanded="true"] .pack-slot-face {border-color:#ffdd91;}
+.blind-pack-scene .pack-slot b,
+.blind-pack-scene .pack-choice h3 {font-size:18px;text-shadow:1px 2px #171323;}
+.blind-pack-scene .pack-choice {
+  gap:5px;
+  flex:0 1 101px;
+  min-width:91px;
+  font:12px/1.2 system-ui,sans-serif;
+}
+.blind-pack-scene .pack-choice-actions button {
+  min-height:29px;
+  padding:4px;
+  font:16px/1 'Balatro Pixel',monospace;
+}
+.blind-pack-scene .pack-choice-actions .pack-choice-remove {
+  display:block;
+  flex:0 0 29px;
+  color:#fff1de;
+  background:#913e49;
+  border-color:#c07b82;
+  font:700 23px/1 system-ui,sans-serif;
+}
+.blind-pack-scene .pack-choice[data-inspected] .pack-choice-art {transform:translateY(-3px);}
+.blind-pack-scene .pack-choice-info {gap:3px;}
+.blind-pack-scene .pack-choice-info h3 {font-size:16px;}
+.blind-pack-scene .pack-slot-editors {max-width:395px;}
+.blind-pack-scene .pack-observation-card {
+  padding:5px 10px 9px;
+  margin:0 auto 8px;
+  font:14px/1.2 system-ui,sans-serif;
+}
+.blind-pack-scene .pack-observation-card legend {margin:0;}
+.blind-pack-scene :is(.pack-choice-guide,#pack-error) {font:13px/1.15 system-ui,sans-serif;}
+.blind-pack-scene .pack-footer {
+  display:grid;
+  grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);
+  flex:none;
+  align-items:center;
+  gap:8px;
+  margin:5px 0 0;
+}
+.blind-pack-scene .pack-table-header {
+  order:0;
+  grid-column:2;
+  flex-direction:column;
+  align-self:stretch;
+  justify-content:center;
+  gap:2px;
+  border:1px solid var(--pack-accent);
+  border-radius:8px;
+  background:#262838e8;
+  padding:6px 13px;
+  text-align:center;
+}
+.blind-pack-scene .pack-table-header h2 {font-size:24px;}
+.blind-pack-scene .pack-remaining {
+  margin:0;
+  padding:0;
+  border:0;
+  background:none;
+  font-size:16px;
+}
+.blind-pack-scene .pack-table-actions {grid-column:3;justify-self:start;margin:0;}
+.blind-pack-scene :is(.pack-table-actions button,#pack-observe,#pack-cancel-edit) {
+  min-height:35px;
+  font-size:18px;
+}
+.blind-pack-scene #pack-cancel-edit {margin-left:7px;}
+.blind-pack-scene .pack-footer + .error:empty {display:none;}
+.blind-pack-scene .pack-choice-guide {margin:6px 0 0;}
+.blind-pack-scene .pack-choice-guide select {min-height:27px;padding:3px 6px;}
+.blind-pack-scene .pack-sell-detail {font:13px/1.25 system-ui,sans-serif;}
+.shop-to-pack #game-shop {animation:game-shop-drop .42s ease-in both;}
+.shop-to-pack .blind-pack-scene {animation:game-pack-enter .28s .12s ease-out both;}
+.pack-to-shop #game-shop {animation:game-shop-rise .48s cubic-bezier(.15,.6,.25,1) both;}
+@keyframes game-pack-enter {
+  from {transform:translateY(12px);opacity:0;}
+  to {transform:translateY(0);opacity:1;}
+}
+@media (prefers-reduced-motion:reduce) {
+  .shop-to-pack #game-shop,.shop-to-pack .blind-pack-scene,.pack-to-shop #game-shop {animation:none;}
+}

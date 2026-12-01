@@ -54,7 +54,7 @@ export function mountArcanaComparison(host:HTMLElement,state:GameState,guide:HTM
   if(!report)return;
   const options=report.options.filter(o=>o.entryId===entryId),ordered=report.order.flatMap(id=>{const option=byOptionId.get(id);return option?.entryId===entryId?[option]:[];});
   if(!ordered.length){target.append(el('small','No hay objetivos calculados para esta carta. Registra la mano real completa.','muted'));return;}
-  const details=el('details','','pack-choice-reasons arcana-entry-comparison');details.dataset.arcanaEntryComparison=entryId;details.append(el('summary',`Comparar objetivos · ${options.length}`));
+  const details=el('details','','pack-choice-reasons arcana-entry-comparison');details.dataset.arcanaEntryComparison=entryId;details.append(el('summary',`Objetivos (${options.length})`));
   details.append(el('small','El índice puede no distinguir efectos distintos. El orden dentro del mismo grupo no desempata.','muted'));
   const list=el('div','','arcana-target-list'),more=el('button','Ver más objetivos','secondary');more.type='button';let shown=5;
   const refresh=()=>{

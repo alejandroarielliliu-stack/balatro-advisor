@@ -185,6 +185,8 @@ try{
  const beforeBrowse=await raw(p);await p.locator('[data-game-shop-kind="joker"][data-game-shop-empty="true"]').first().click();await p.locator('#shop-joker-picker').waitFor({state:'visible'});
  await p.locator('[data-shop-joker]').first().waitFor({state:'visible'});
  assert.equal(await p.locator('[data-shop-joker]').count(),15,'Collection-style gallery has fifteen Jokers per page');
+ await p.locator('[data-shop-joker]').first().hover();
+ assert.equal(await p.locator('[data-shop-joker]').first().evaluate(element=>getComputedStyle(element).backgroundColor),'rgba(0, 0, 0, 0)','Hovering a gallery Joker paints no background box behind the sprite');
  await p.screenshot({path:dir+'/joker-gallery-desktop.png'});
  assert.match(await p.locator('#shop-joker-page').innerText(),/1\s*\/\s*10/);
  await p.locator('#shop-joker-next').click();assert.match(await p.locator('#shop-joker-page').innerText(),/2\s*\/\s*10/);
@@ -197,6 +199,7 @@ try{
  assert.equal(baseRecord.state.observed.money.value,7);assert.equal(baseRecord.state.observed.jokers.value.length,0);
  const offerTile=p.locator(`[data-game-shop-offer="${jokerId}"]`),beforeInspect=await raw(p),shellBeforeInspect=await shellBounds(p);
  await p.locator('#game-shop-next').focus();await p.mouse.move(1900,30);await offerTile.hover();
+ assert.equal(await offerTile.evaluate(element=>getComputedStyle(element).backgroundColor),'rgba(0, 0, 0, 0)','Hovering a shelf Joker paints no background box');
  await p.locator('.shop-joker-info:visible').waitFor();
  assert.match(await p.locator('.shop-joker-info:visible').innerText(),/\+4\s+(?:mult|multi)/i,'Hover describes the actual shelf Joker');
  assert.equal(await p.locator('#game-shop-buy:visible,.shop-joker-tools:visible').count(),0,'Hover only describes the card');
@@ -220,6 +223,12 @@ try{
  assert.equal(await raw(p),beforeInspect);
  pass('gallery-adds-base-joker-and-shelf-hover-selection-raises-actual-card-without-purchase');
  const voucherId=await observe(p,'voucher','v_seed_money',10),packId=await observe(p,'pack','buffoon-normal',4);
+ for(const id of [voucherId,packId]){
+  const hovered=p.locator(`[data-game-shop-offer="${id}"]`);
+  await hovered.hover();
+  assert.equal(await hovered.evaluate(element=>getComputedStyle(element).backgroundColor),'rgba(0, 0, 0, 0)','Hovering a voucher or pack paints no background box');
+ }
+ await p.mouse.move(1900,30);
  const shelf=await record(p),shopId=shelf.state.observed.shop.value.shopId;assert.equal(shelf.state.observed.money.value,7,'Transcribing three offers spends nothing');assert.equal(shelf.state.observed.jokers.value.length,0);assert.equal(shelf.state.observed.shop.value.cardOffers[0].price.value,2);assert.equal(shelf.state.observed.shop.value.voucherOffers[0].price.value,10);assert.equal(shelf.state.observed.shop.value.packOffers[0].price.value,4);await p.screenshot({path:dir+'/desktop-observed.png'});
  pass('joker-voucher-and-pack-share-real-shop-snapshot-without-acquisition');
  const secondPack=await observe(p,'pack','celestial-jumbo',6);
@@ -643,6 +652,45 @@ try{
  await v.locator('#pack-skip').click();await v.locator('#performed').check();await v.locator('#dialog-accept').click();await shopReady(v);
  assert.equal(await v.evaluate(()=>location.hash),'#blind');assert.equal((await record(v)).state.observed.money.value,11);
  pass('voucher-confirms-and-pack-opens-directly-to-observed-slots');await purchases.context.close();
+
+ const openingPack=await session({width:1440,height:900},shopFixture(),'no-preference',false),x=openingPack.page;
+ await continueRun(x);const arcana=await observe(x,'pack','arcana-normal',4);await openOffer(x,arcana);
+ const shopShell=await shellBounds(x),shopHud=await x.locator('#blind-ante,#blind-round').allTextContents();
+ await x.evaluate(()=>{
+  window.__packCanvas=document.querySelector('#blind-background');
+  window.__shopFilter=getComputedStyle(window.__packCanvas).filter;
+  document.addEventListener('animationstart',event=>{
+   if(event.target.id!=='game-shop'||event.animationName!=='game-shop-drop')return;
+   event.target.getAnimations().find(animation=>animation.animationName===event.animationName)?.pause();
+  });
+ });
+ await activeEditor(x).locator('#game-shop-buy').evaluate(button=>button.click());
+ const packStage=x.locator('#blind-pack-scene');
+ await packStage.waitFor({state:'visible'});
+ await x.waitForFunction(()=>document.querySelector('#game-shop').getAnimations().some(animation=>animation.playState==='paused'));
+ const movement=await x.locator('#game-shop').evaluate(panel=>{
+  const animation=panel.getAnimations()[0],duration=Number(animation.effect.getTiming().duration);
+  animation.currentTime=duration*.25;const first=new DOMMatrix(getComputedStyle(panel).transform).m42;
+  animation.currentTime=duration*.75;const last=new DOMMatrix(getComputedStyle(panel).transform).m42;
+  return {first,last,inert:panel.inert};
+ });
+ assert.ok(movement.last>movement.first&&movement.inert,'Opening Arcana slides the shop off the table');
+ assert.deepEqual(await shellBounds(x),shopShell);
+ assert.deepEqual(await x.locator('#blind-ante,#blind-round').allTextContents(),shopHud);
+ assert.equal(await x.locator('#blind-money').textContent(),'$21');
+ assert.equal(await x.locator('#blind-screen').getAttribute('data-pack-family'),'arcana');
+ assert.equal(await x.evaluate(()=>document.querySelector('#blind-background')===window.__packCanvas&&getComputedStyle(window.__packCanvas).filter!==window.__shopFilter),true);
+ assert.equal(await packStage.locator('#pack-panel').isVisible(),true);
+ assert.equal(await x.locator('dialog[open]').count(),0);
+ await x.locator('#game-shop').evaluate(panel=>panel.getAnimations()[0].finish());
+ await x.locator('#game-shop').waitFor({state:'hidden'});
+ assert.equal(await packStage.locator('[data-pack-slot]').count(),3);
+ assert.equal(await packStage.locator('#pack-hand-open').isVisible(),true);
+ await x.screenshot({path:dir+'/desktop-arcana-open.png'});
+ await packStage.locator('#pack-skip').click();await x.locator('#performed').check();await x.locator('#dialog-accept').click();await shopReady(x);
+ assert.deepEqual(await shellBounds(x),shopShell);
+ assert.equal(await x.evaluate(()=>getComputedStyle(window.__packCanvas).filter===window.__shopFilter),true);
+ await openingPack.context.close();pass('arcana-reuses-table-and-swirl-while-shop-slides-down');
 
  const animated=await session(undefined,null,'no-preference'),a=animated.page;await start(a);await enterCashout(a);
  await a.locator('.blind-cards,#round-cashout').evaluateAll(async elements=>Promise.all(elements.flatMap(element=>element.getAnimations()).map(animation=>animation.finished.catch(()=>{}))));const beforeMotion=await shellBounds(a);

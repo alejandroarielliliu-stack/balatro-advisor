@@ -20,7 +20,12 @@ export function mountWorkspace(bridge:RunStartBridge){
  mountLandscape();
  const menu=mountMainMenu(bridge);
  const screens={menu:['','Balatro Advisor'],blind:['','Selección de ciega'],collection:['COMODINES Y CIEGAS · 1.0.1o','Colección'],table:['ENCAJE EN VIVO','Mesa'],evaluation:['MANOS Y ESCENARIOS','Análisis'],archive:['PARTIDA REGISTRADA','Registro y copias']} as const;
- const show=()=>{const hash=location.hash.slice(1),pack=hash==='pack';const screen=pack?'table':Object.hasOwn(screens,hash)?hash as keyof typeof screens:'menu';
+ const show=()=>{const hash=location.hash.slice(1),pack=hash==='pack';const screen=pack?'blind':Object.hasOwn(screens,hash)?hash as keyof typeof screens:'menu';
+  const packPanel=document.getElementById('pack-panel'),packScene=document.getElementById('blind-pack-scene');
+  if(packPanel&&packScene){
+   if(pack&&packPanel.parentElement!==packScene)packScene.append(packPanel);
+   else if(!pack&&packPanel.parentElement===packScene)document.getElementById('run-journey')?.after(packPanel);
+  }
   document.body.dataset.view=screen;
   document.body.toggleAttribute('data-pack-open',pack);
   const home=screen==='menu',game=screen==='blind',collection=screen==='collection';

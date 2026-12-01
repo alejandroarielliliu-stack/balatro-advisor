@@ -16,12 +16,15 @@ export function catalogCapabilities(kind:CapabilityKind,id:string):CatalogCapabi
  const pack=kind==='pack'?BOOSTER_CATALOG.find(p=>p.id===id):undefined;
  const deck=kind==='deck'&&Object.hasOwn(DECK_PROFILES,id)?DECK_PROFILES[id as keyof typeof DECK_PROFILES]:undefined;
  if(!joker&&!voucher&&!pack&&!deck)return null;
- const shop=!!joker||!!voucher&&supportsVoucher(id)||!!pack&&pack.family!=='spectral';
+ const shop=!!joker||!!voucher&&supportsVoucher(id)||!!pack;
+ const applyReason=pack?.family==='spectral'
+  ?'Puedes registrar la apertura, el contenido, la mano visible y la omisión. Los efectos de las cartas Espectrales requieren registro manual.'
+  :'La apertura de sobres, los vales compatibles y las operaciones de comodines requieren validación H2 con los datos registrados.';
  return {kind,id,operations:{
   show:cap('available','catalogue','Identidad y descripción catalogadas; no demuestra reglas implementadas.'),
   rate:cap(joker&&!FIT_PROFILES[joker.artId]?'unimplemented':'conditional','heuristic','Valoración editorial condicionada al estado. No son puntos ni probabilidad de ganar.'),
   score:cap(joker||voucher&&supportsVoucher(id)||deck&&deckDefinition(id)?'conditional':pack?'not_applicable':'unimplemented','engine',pack?'Un sobre cerrado no tiene una mano concreta que puntuar.':'Solo una ejecución concreta de H2 puede comprobar datos, interacciones y evidencia requerida. El catálogo no certifica todos sus efectos.'),
-  apply:cap(shop?'conditional':deck?'not_applicable':'unimplemented','engine',shop?'Los sobres Bufón, Celestial, Arcano y Estándar, los vales compatibles y las operaciones de comodines requieren validación H2 con los datos registrados.':deck?'Una baraja no es una compra de tienda.':'Compra/apertura de esta categoría no está integrada en el flujo persistente de tienda.'),
+  apply:cap(shop?'conditional':deck?'not_applicable':'unimplemented','engine',shop?applyReason:deck?'Una baraja no es una compra de tienda.':'Compra/apertura de esta categoría no está integrada en el flujo persistente de tienda.'),
   confirm:cap(shop?'conditional':deck?'not_applicable':'unimplemented','storage',shop?'Solo tras validación de H2, confirmación explícita, revisión vigente y escritura T09b. Consultar nunca registra acciones.':'Transcribir que posees un elemento no equivale a confirmar su adquisición mediante H2.')
  }};
 }

@@ -20,7 +20,7 @@ dialog.shop-joker-picker {
 .shop-joker-card {position:relative;display:block;width:85px;height:112px;padding:0;background:none;box-shadow:none;transform:rotate(-2deg)}
 .shop-joker-card:nth-child(3n+2) {transform:rotate(2deg)}
 .shop-joker-card:nth-child(4n) {transform:rotate(3deg)}
-.shop-joker-card:hover {background:none;transform:translateY(-4px);filter:brightness(1.1)}
+.shop-joker-card:hover:not(:disabled) {background:none;transform:translateY(-4px);filter:brightness(1.1)}
 .shop-joker-card>.joker-art {display:block;width:142px;height:190px;transform:scale(.59);transform-origin:top left;filter:drop-shadow(2px 3px #071e2680)}
 .shop-joker-pagination {height:42px;margin-top:10px;display:flex;align-items:center;justify-content:center;gap:7px}
 .shop-joker-arrow,.shop-joker-page {height:35px;display:grid;place-items:center;background:#ff4d44;box-shadow:0 4px #b63733;border-radius:7px;color:white;font:23px/1 'Balatro Pixel',monospace}
@@ -53,7 +53,7 @@ dialog.shop-joker-picker {
 .shop-joker-tools {position:absolute;left:var(--tools-left);top:158px;display:flex;flex-direction:column;gap:3px}
 .shop-joker-slot {display:grid;place-items:center;width:27px;height:26px;padding:0;background:#233f3e;border:2px dashed #c0cebd!important;border-radius:4px;color:#fff8e9;box-shadow:0 2px #152d30;font:22px/1 'Balatro Pixel',monospace}
 .shop-joker-slot[data-selected="true"] {border-style:solid!important;background:#427460}
-.shop-joker-slot:hover {background:#4c6c5c}
+.shop-joker-slot:hover:not(:disabled) {background:#4c6c5c}
 .shop-joker-price {position:absolute;left:var(--price-left);top:66px;min-width:44px;padding:4px 6px;display:flex;flex-direction:column;align-items:center;gap:1px;border-radius:0 7px 7px 0;background:#2fb88b;box-shadow:0 3px #176d55;color:#fff8e7;font:14px/1 'Balatro Pixel',monospace}
 .shop-joker-price output {display:block;color:inherit;font:22px/1 'Balatro Pixel',monospace}
 .shop-joker-actions {position:absolute;left:var(--info-left);top:291px;width:210px;display:flex;align-items:center;justify-content:flex-start;gap:4px}

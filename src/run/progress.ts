@@ -1,7 +1,12 @@
+import {blindRequirement} from '../catalog/blinds.js';
+import {BOOSTER_CATALOG} from '../catalog/booster-catalog.js';
+import {HAND_BASES} from '../catalog/initial.js';
+import type {HandId} from '../catalog/initial.js';
+import {TAG_EFFECTS} from '../catalog/tag-effects.js';
 import {tagDefinition} from '../catalog/tags.js';
 import type {Fact,GameState,GameStateV02,Result} from '../state/model.js';
 import {createUnknownState,orbitalHandSchema} from '../state/model.js';
-import type {HandId} from '../catalog/initial.js';
+import type {PackContext} from '../state/pack-contract.js';
 import {validateCurrentState,validateState} from '../state/validation.js';
 import {array,boolean,checkJsonValue,enumeration,fact,integer,object,record as recordSchema,text,union} from '../state/schema.js';
 import type {Infer,Schema} from '../state/schema.js';
@@ -9,9 +14,11 @@ import {counterSpecs} from '../catalog/joker-counters.js';
 import {HISTORY_TARGET_KEYS} from '../catalog/history-jokers.js';
 import {observationCounterSpecs} from '../state/observations.js';
 import type {Trace} from '../rules/core.js';
-import {grantBossDefeatTag,PRICE_TAGS,pricingTagsForShop,tagsAfterObservedSkip} from '../rules/price-tags.js';
+import {grantBossDefeatTag,pricingTagsForShop,tagsAfterObservedSkip} from '../rules/price-tags.js';
 import {D6_TAG,initializeShopRerolls,observedRerollQuote,rerollContextAfterObservation} from '../rules/reroll-quote.js';
 import {creditLimit} from '../rules/economic-jokers.js';
+import {packDrawsHand} from '../rules/pack-shop.js';
+import {HAND_LEVEL_DELTAS} from '../rules/random-jokers.js';
 import {stakeDefinition} from '../catalog/stakes.js';
 
 const refSchema=object({ante:integer(1,8),kind:enumeration('small','big','boss')});
@@ -47,12 +54,14 @@ const cycleCommandSchema=union(
 const cashoutJokerUpdateSchema=object({instanceId:text(),counters:recordSchema(fact(integer()))},{sellValue:fact(integer(0)),removed:boolean});
 const recordCashoutCommandSchema=object({type:enumeration('record_cashout'),amount:integer(0),jokerUpdates:array(cashoutJokerUpdateSchema,100)},{money:integer(),nextBlind:progressBlindSchema});
 const recordRerollCommandSchema=object({type:enumeration('record_reroll')},{money:integer(),nextPrice:integer(0)});
+const recordSkipCommandSchema=object({type:enumeration('record_skip')},{tag:text(),orbitalHand:enumeration(...Object.keys(HAND_BASES) as HandId[])});
 export type CashoutJokerUpdate=Infer<typeof cashoutJokerUpdateSchema>;
 export type RecordCashoutCommand=Infer<typeof recordCashoutCommandSchema>;
-export const runProgressCommandSchema=union(recordRerollCommandSchema,union(recordCashoutCommandSchema,union(cycleCommandSchema,union(
+export type RecordSkipCommand=Infer<typeof recordSkipCommandSchema>;
+export const runProgressCommandSchema=union(recordSkipCommandSchema,union(recordRerollCommandSchema,union(recordCashoutCommandSchema,union(cycleCommandSchema,union(
  object({type:enumeration('observe_skip_tag'),tag:fact(text())},{blind:object({ante:integer(1,8),kind:enumeration('small','big')}),orbitalHand:orbitalHandSchema}),
  union(object({type:enumeration('observe_tag_queue'),tags:fact(array(text(),100))}),
- object({type:enumeration('skip_blind'),atNextSelection:{check:(v,p,e)=>v===true||(e.push({path:p,code:'confirmation_required',message:'Confirma que resolviste los efectos del salto y estás en la siguiente selección.'}),false)} as Schema<true>},{money:integer(),nextBlind:progressBlindSchema,tags:fact(array(text(),100))}))))));
+ object({type:enumeration('skip_blind'),atNextSelection:{check:(v,p,e)=>v===true||(e.push({path:p,code:'confirmation_required',message:'Confirma que resolviste los efectos del salto y estás en la siguiente selección.'}),false)} as Schema<true>},{money:integer(),nextBlind:progressBlindSchema,tags:fact(array(text(),100))})))))));
 export type RunProgressCommand=Infer<typeof runProgressCommandSchema>;
 export interface ProgressOptions {expectedRevision:number;updatedAt:string;inventory:InventoryConfirmation}
 export interface ProgressResult {state:GameStateV02;trace:Trace[];limitations:string[]}
@@ -122,7 +131,7 @@ function invalidateDynamic(state:GameStateV02,scope:'gap'|'selection'|'round'|'s
     const ctx=context.value;
     const renewalFields=['rerollCost','freeRerolls','visibleRerollCost'] as const;
     const fields=scope==='shop_entry'?renewalFields:scope==='shop'?[...renewalFields,...(inventory.status==='known'&&inventory.value.some(j=>j.catalogId==='perkeo')?['consumables' as const]:[])] as const:dynamicContext;
-    const preservePriceQueue=scope!=='gap'&&ctx.tags?.status==='known'&&(ctx.tags.value.some(id=>PRICE_TAGS.has(id)||id===D6_TAG||id==='tag_double')||ctx.tags.value.every(id=>id==='tag_investment'));
+    const preservePriceQueue=scope!=='gap'&&ctx.tags?.status==='known';
     if(preservePriceQueue&&ctx.tags?.status==='known')ctx.tags.value=ctx.tags.value.filter(id=>!(scope==='selection'&&tagDefinition(id)?.trigger==='round_start_bonus')&&!(scope==='round'&&state.observed.nextBlind.status==='known'&&state.observed.nextBlind.value.kind==='boss'&&id==='tag_investment'));
     for(const field of fields)if(ctx[field]&&!(field==='tags'&&preservePriceQueue)&&!(field==='grosMichelExtinct'&&ctx.grosMichelExtinct?.status==='known'&&ctx.grosMichelExtinct.value===true))ctx[field]=unknown(reason) as never;
     if(scope==='round'||scope==='gap')for(const field of ['handCounts','roundHandCounts'] as const)if(ctx[field])for(const key of Object.keys(ctx[field]))ctx[field][key]=unknown(reason);
@@ -163,7 +172,10 @@ function enterShopAfterCashout(state:GameStateV02,proposed:BlindInfo|undefined,l
   state.observed.shop=unknown('Registra las ofertas de esta nueva tienda; no se reutilizan las anteriores.');
   const pricingTags=pricingTagsForShop(state);
   const tags=state.observed.jokerContext?.status==='known'?state.observed.jokerContext.value.tags:undefined;
-  if(tags?.status==='known'&&tags.value.includes(D6_TAG))pricingTags.push(D6_TAG);
+  if(tags?.status==='known'){
+    if(tags.value.includes(D6_TAG))pricingTags.push(D6_TAG);
+    tags.value=tags.value.filter(id=>id!=='tag_voucher');
+  }
   if(pricingTags.length){
     state.observed.shop=known({shopId:`shop:${state.runId}:${state.revision+1}`,cardOffers:[],ignoredOtherOffers:['Cartas de tienda pendientes de registrar.'],pricingTags});
     if(tags?.status==='known')for(const id of ['tag_coupon',D6_TAG])if(pricingTags.includes(id)){
@@ -185,6 +197,7 @@ export function applyRunProgress(input:unknown,commandInput:unknown,options:Prog
   const command=structuredClone(commandInput) as RunProgressCommand,state=loaded.value;
   if(options.expectedRevision!==state.revision)return issue('stale_revision','La partida cambió; recarga antes de confirmar el avance.');
   if(command.type==='record_cashout')return recordObservedCashout(state,command,options);
+  if(command.type==='record_skip')return recordAutomaticSkip(state,command,options);
   const trace:Trace[]=[],limitations=[...observedProgressLimitations];
   let next:GameStateV02=state;
   const requireBlind=():Result<BlindInfo>=>{
@@ -404,4 +417,162 @@ function recordObservedCashout(state:GameStateV02,command:RecordCashoutCommand,o
   }else trace.push({ruleId:'run.observed.balance',label:'Saldo previo desconocido; el cobro indicado no permite reconstruir el saldo final',values:{method:'unknown_previous_balance',amount:command.amount}});
   if(command.jokerUpdates.length)trace.push({ruleId:'run.observed.jokers',label:'Cambios de comodines observados por copia después de la ronda',values:{instances:command.jokerUpdates.length}});
   return {ok:true,value:{state:validated.value,trace,limitations:[...new Set(limitations)]}};
+}
+
+const FREE_SKIP_PACKS:Readonly<Record<string,string>>={
+  tag_standard:'standard-mega',
+  tag_charm:'arcana-mega',
+  tag_meteor:'celestial-mega',
+  tag_buffoon:'buffoon-mega',
+  tag_ethereal:'spectral-normal',
+};
+
+function upgradeOrbitalHand(state:GameStateV02,hand:HandId,levels:number):boolean{
+  if(state.observed.handBases.status!=='known'||levels<=0)return false;
+  const bases=state.observed.handBases.value;
+  const baseEntry=(id:HandId)=>{const [chips,mult]=HAND_BASES[id];return {status:'known' as const,source:'confirmedPreset' as const,value:{level:1,chips,mult}};};
+  if('preset' in bases&&bases.preset!=='all-standard-level1')return false;
+  const values='preset' in bases
+    ?{high_card:baseEntry('high_card'),pair:baseEntry('pair'),two_pair:baseEntry('two_pair'),three_kind:baseEntry('three_kind'),straight:baseEntry('straight'),flush:baseEntry('flush'),full_house:baseEntry('full_house'),four_kind:baseEntry('four_kind'),straight_flush:baseEntry('straight_flush'),five_kind:baseEntry('five_kind'),flush_house:baseEntry('flush_house'),flush_five:baseEntry('flush_five')}
+    :structuredClone(bases.values);
+  const selected=values[hand];
+  if(!selected||selected.status!=='known')return false;
+  const [deltaChips,deltaMult]=HAND_LEVEL_DELTAS[hand];
+  const level=selected.value.level+levels;
+  const chips=selected.value.chips+levels*deltaChips;
+  const mult=selected.value.mult+levels*deltaMult;
+  if(!Number.isSafeInteger(level)||!Number.isSafeInteger(chips)||!Number.isSafeInteger(mult))return false;
+  values[hand]=known({level,chips,mult});
+  state.observed.handBases=known({values});
+  return true;
+}
+
+/** Direct table skip: advances blind, increments skip counter, queues pending tags and executes immediate rewards. */
+function recordAutomaticSkip(state:GameStateV02,command:RecordSkipCommand,options:ProgressOptions):Result<ProgressResult>{
+  if(state.phase!=='blind_select')return issue('wrong_phase','Solo puedes saltar desde la selección de ciega.');
+  if(!('unchanged' in options.inventory))return issue('invalid_inventory','El salto directo conserva el inventario actual.');
+  if(state.observed.nextBlind.status!=='known')return issue('missing_blind','Indica la ciega actual antes de saltar.');
+  const blindErrors:import('../state/model.js').Issue[]=[];
+  if(!progressBlindSchema.check(state.observed.nextBlind.value,'$.observed.nextBlind.value',blindErrors))
+    return issue('unsupported_progress','El avance solo cubre ciegas de los antes 1 a 8.');
+  const current=state.observed.nextBlind.value;
+  if(current.kind==='boss')return issue('illegal_skip','La ciega jefe no se puede saltar.');
+  if(command.orbitalHand&&command.tag!==undefined&&command.tag!=='tag_orbital')
+    return issue('invalid_orbital_target','Solo la etiqueta orbital tiene una mano objetivo.','$command.orbitalHand');
+
+  const tagId=command.tag??(state.phaseData.skipTag.status==='known'?state.phaseData.skipTag.value:undefined);
+  if(!tagId)return issue('unknown_data','Elige primero la etiqueta de esta ciega para saltar.','$command.tag');
+  const definition=tagDefinition(tagId);
+  if(!definition)return issue('unsupported_tag','Etiqueta fuera del catálogo 1.0.1o-FULL: '+tagId,'$command.tag');
+  if(command.orbitalHand&&tagId!=='tag_orbital')
+    return issue('invalid_orbital_target','Solo la etiqueta orbital tiene una mano objetivo.','$command.orbitalHand');
+
+  const orbitalHand=tagId==='tag_orbital'?(command.orbitalHand??observedOrbitalHand(state,current)):undefined;
+  const retainedBlindTags=(state.blindTags??[]).filter(entry=>!sameRef(entry,current));
+  state.blindTags=[...retainedBlindTags,{
+    ante:current.ante,kind:current.kind,tag:known(tagId),
+    ...(tagId==='tag_orbital'?{orbitalHand:orbitalHand?known(orbitalHand):unknown('Mano orbital no indicada.')}:{}),
+  }];
+  state.phaseData.skipTag=known(tagId);
+
+  const ctx=state.observed.jokerContext?.status==='known'?structuredClone(state.observed.jokerContext.value):{};
+  const prevSkips=ctx.blindsSkipped?.status==='known'?ctx.blindsSkipped.value:undefined;
+  const newSkips=prevSkips!==undefined?prevSkips+1:undefined;
+  if(newSkips!==undefined&&!Number.isSafeInteger(newSkips))return issue('numeric_range','El contador de saltos supera el rango admitido.');
+  ctx.blindsSkipped=newSkips!==undefined?known(newSkips):unknown('No se conoce el total previo de ciegas saltadas.');
+
+  const prevQueue=ctx.tags?.status==='known'?[...ctx.tags.value]:null;
+  let copies=1;
+  if(prevQueue!==null){
+    if(tagId==='tag_double'){
+      ctx.tags={status:'known',source:'confirmedPreset',value:[...prevQueue,'tag_double']};
+    }else{
+      const doubleCount=prevQueue.filter(id=>id==='tag_double').length;
+      const retained=prevQueue.filter(id=>id!=='tag_double');
+      copies=1+doubleCount;
+      if(definition.trigger!=='immediate'&&definition.trigger!=='new_blind_choice'){
+        retained.push(...Array<string>(copies).fill(tagId));
+      }
+      ctx.tags={status:'known',source:'confirmedPreset',value:retained};
+    }
+  }
+
+  let immediateGain=0;
+  if(tagId==='tag_economy'&&state.observed.money.status==='known'){
+    let money=state.observed.money.value;
+    for(let i=0;i<copies;i++){
+      const gain=Math.min(TAG_EFFECTS.economy.cap,Math.max(0,money));
+      if(!Number.isSafeInteger(money+gain))return issue('numeric_range','El saldo tras Economía supera el rango de enteros seguros.');
+      money+=gain;immediateGain+=gain;
+    }
+    state.observed.money=known(money);
+  }else if(tagId==='tag_skip'&&state.observed.money.status==='known'&&newSkips!==undefined){
+    const gain=5*newSkips*copies;
+    if(!Number.isSafeInteger(state.observed.money.value+gain))return issue('numeric_range','El saldo tras Etiqueta veloz supera el rango de enteros seguros.');
+    immediateGain=gain;
+    state.observed.money=known(state.observed.money.value+gain);
+  }else if(tagId==='tag_handy'&&state.observed.money.status==='known'){
+    const fromCounts=ctx.handCounts?Object.values(ctx.handCounts).reduce((sum,fact)=>sum+(fact.status==='known'?fact.value:0),0):0;
+    const fromRounds=(state.recentRounds??[]).reduce((sum,round)=>sum+round.handsUsed,0);
+    const handsPlayed=Math.max(fromCounts,fromRounds);
+    const gain=handsPlayed*copies;
+    if(gain>0){
+      if(!Number.isSafeInteger(state.observed.money.value+gain))return issue('numeric_range','El saldo tras Etiqueta manual supera el rango de enteros seguros.');
+      immediateGain=gain;state.observed.money=known(state.observed.money.value+gain);
+    }
+  }else if(tagId==='tag_garbage'&&state.observed.money.status==='known'){
+    const perRound=state.observed.resources.discardsPerRound.status==='known'?state.observed.resources.discardsPerRound.value:0;
+    const unused=(state.recentRounds??[]).reduce((sum,round)=>sum+Math.max(0,perRound-round.discardsUsed),0);
+    const gain=unused*copies;
+    if(gain>0){
+      if(!Number.isSafeInteger(state.observed.money.value+gain))return issue('numeric_range','El saldo tras Etiqueta de basura supera el rango de enteros seguros.');
+      immediateGain=gain;state.observed.money=known(state.observed.money.value+gain);
+    }
+  }else if(tagId==='tag_orbital'){
+    if(!orbitalHand||!upgradeOrbitalHand(state,orbitalHand,3*copies)){
+      state.observed.handBases=unknown('La etiqueta orbital cambió una mano; transcribe sus niveles actuales.');
+    }
+  }else if(tagId==='tag_boss'){
+    state.observed.visibleBoss=unknown('La Etiqueta de jefe renovó al jefe; indica el nuevo jefe visible.');
+  }
+
+  const upcoming=nextBlindAfter(state,current)!;
+  const deckId=state.observed.deckId.status==='known'?state.observed.deckId.value:'';
+  const stakeId=state.observed.stakeId.status==='known'?state.observed.stakeId.value:'';
+  const bossId=upcoming.bossId.status==='known'?upcoming.bossId.value:'';
+  const required=blindRequirement(upcoming.ante,upcoming.kind,bossId,deckId,stakeId);
+  if(required.ok){
+    if(upcoming.target.status==='unknown')upcoming.target={status:'known',source:'confirmedPreset',value:required.target};
+    if(upcoming.reward.status==='unknown')upcoming.reward={status:'known',source:'confirmedPreset',value:required.reward};
+  }
+  state.observed.nextBlind=known(upcoming);
+  state.observed.shop=unknown('Saltar no abre una tienda; no se reutilizan ofertas.');
+  state.observed.jokerContext=known(ctx);
+
+  const packCatalogId=FREE_SKIP_PACKS[tagId];
+  const packDefinition=packCatalogId?BOOSTER_CATALOG.find(item=>item.id===packCatalogId):undefined;
+  let next:GameStateV02;
+  if(packDefinition&&state.observed.jokers.status==='known'){
+    const offerId=`skip-pack:${state.revision+1}`;
+    const packContext:PackContext={
+      offerId,shopId:'blind_select',catalogId:packDefinition.id,paid:0,remainingChoices:packDefinition.choose,
+      contents:unknown('El sobre gratuito se abrió; registra las cartas visibles.'),
+      selectedEntryIds:[],shopOrigin:unknown('Sobre gratuito otorgado al saltar ciega.'),
+      ...(packDrawsHand(packDefinition.family)?{heldCardIds:unknown('Todavía no se registró la mano que mostró el juego al abrir el sobre.')}:{}),
+      ...(copies>1?{queuedPackCatalogIds:Array<string>(copies-1).fill(packDefinition.id)}:{}),
+    };
+    next={...state,phase:'open_pack',phaseData:{packId:known(offerId),returnTo:'blind_select',context:packContext}};
+  }else{
+    const observedUpcoming=state.blindTags?.find(entry=>sameRef(entry,upcoming));
+    next={...state,phase:'blind_select',phaseData:{skipTag:observedUpcoming?structuredClone(observedUpcoming.tag):unknown('Transcribe la etiqueta de la nueva ciega.')}};
+  }
+
+  next.revision=state.revision+1;next.updatedAt=options.updatedAt;
+  const validated=validateCurrentState(next);if(!validated.ok)return validated;
+  const trace:Trace[]=[{
+    ruleId:'run.observed.skip',
+    label:'Salto directo desde la mesa',
+    values:{tag:tagId,copies,immediateGain,from:current.kind,to:upcoming.kind,blindsSkipped:newSkips??'unknown'},
+  }];
+  return {ok:true,value:{state:validated.value,trace,limitations:[...observedProgressLimitations]}};
 }

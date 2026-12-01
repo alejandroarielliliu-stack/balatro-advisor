@@ -20,10 +20,10 @@ const stock=[{instanceId:'held-fool',catalogId:'c_fool',kind:'tarot',edition:'ba
 const tarot=(entryId,catalogId)=>({entryId,kind:'tarot',catalogId});
 const unsupported=(entryId,catalogId)=>({entryId,kind:'unsupported',catalogId});
 const standardEntries=[tarot('chariot','c_chariot'),tarot('empress','c_empress'),tarot('moon','c_moon')];
-function fixture({pack='arcana-normal',entries=standardEntries,hand=known(held),jokers=[]}={}){
+function fixture({pack='arcana-normal',entries=standardEntries,hand=known(held),jokers=[],modifiedDeck=true}={}){
  const created=createNewRun({runId:'synthetic-arcana-choices',updatedAt:'2026-10-18T21:00:00Z',deckId:'blue',profileConfirmed:true});assert.equal(created.ok,true);const state=created.value;
  const cards=['S','H','D','C'].flatMap(suit=>['2','3','4','5','6','7','8','9','10','J','Q','K','A'].map(rank=>({instanceId:rank+suit,rank,suit,edition:'base',enhancement:'none',seal:'none',extraChips:0,debuff:false})));
- Object.assign(cards.find(card=>card.instanceId==='8S'),{enhancement:'bonus',edition:'foil',seal:'blue',extraChips:7});
+ if(modifiedDeck)Object.assign(cards.find(card=>card.instanceId==='8S'),{enhancement:'bonus',edition:'foil',seal:'blue',extraChips:7});
  const mega=pack.endsWith('mega'),jumbo=pack.endsWith('jumbo'),paid=mega?8:jumbo?6:4;
  state.phase='open_pack';state.phaseData={packId:known('observed-arcana'),returnTo:'shop',context:{offerId:'observed-arcana',shopId:'choice-shelf',catalogId:pack,paid,remainingChoices:mega?2:1,contents:known(structuredClone(entries)),heldCardIds:structuredClone(hand),selectedEntryIds:[],shopOrigin:known({ante:1,kind:'small'})}};
  state.observed.money=known(20-paid);state.observed.deck=known({cards});state.observed.jokers=known(jokers);
@@ -108,6 +108,141 @@ try{
  const mobile=await session(fixture(),{width:390,height:844}),v=mobile.page;before=await raw(v);count=await writes(v);await suggest(v,'empress');assert.equal(await v.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);await panel(v).screenshot({path:dir+'/mobile-comparison.png'});await v.locator('#pack-panel').screenshot({path:dir+'/mobile-targets.png'});await v.screenshot({path:dir+'/mobile-page.png',fullPage:false});await choice(v,'empress').click();assert.equal(await v.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);await v.screenshot({path:dir+'/mobile-confirmation.png',fullPage:false});await v.locator('#dialog-cancel').click();assert.equal(await raw(v),before);assert.equal(await writes(v),count);
  pass('mobile390-comparison-targets-and-cancel',{overflow:false,writes:0,physicalAndroid:false},{overflow:false,writes:0,physicalAndroid:false});await mobile.context.close();
 
- assert.equal(report.cases.length,8);assert.deepEqual(report.pageErrors,[]);report.status='passed';await writeFile(dir+'/report.json',JSON.stringify(report,null,2)+'\n');console.log('PASS Arcana choices',report.cases.length,'browser groups; synthetic observations, not gameplay');
+ // 9. The compact table keeps the visual highlight and puts the advice
+ // in the left sidebar. Inspecting a card reveals its actions without writing.
+ const steelStock=fixture({
+  entries:[tarot('chariot','c_chariot'),tarot('lovers','c_lovers'),tarot('magician','c_magician')],
+  hand:known(['KS','QH','8S','8H','2C','3C','4C','5C']),modifiedDeck:false,
+  jokers:[{instanceId:'mime',catalogId:'mime',edition:known('base'),stickers:known([]),sellValue:known(2),counters:{}}],
+ });
+ const framed=await session(steelStock),q=framed.page,marked=q.locator('[data-pack-recommended]');
+ assert.equal(await status(q).getAttribute('data-kind'),'conditional');
+ await q.evaluate(()=>{location.hash='pack';});await q.locator('#blind-pack-scene #pack-panel').waitFor({state:'visible'});
+ const advice=q.locator('#blind-screen .blind-speech strong');
+ await advice.filter({hasText:/Usa El Carro/i}).waitFor({state:'visible'});
+ assert.equal(await marked.count(),1);assert.equal(await marked.getAttribute('data-pack-entry'),'chariot');
+ assert.equal(await marked.getByText('Sugerida',{exact:true}).isVisible(),false);
+ assert.doesNotMatch(await q.locator('#pack-panel').innerText(),/Objetivos \(\d+\)|Marcar cartas|8 cartas|es la sugerencia|Corregir opciones/i);
+ const edge=await marked.locator('.pack-choice-art').evaluate(element=>{
+  const style=getComputedStyle(element);
+  return {style:style.outlineStyle,width:parseFloat(style.outlineWidth),offset:parseFloat(style.outlineOffset)};
+ });
+ assert.equal(edge.style,'solid');assert.ok(edge.width>=4&&edge.offset>=2);
+ assert.equal(await q.locator('#blind-pack-scene [data-pack-held]').count(),8);
+ assert.equal(await q.locator('#blind-jokers .blind-owned-card').count(),1);
+ assert.equal(await q.locator('.blind-owned-consumable').count(),2);
+ assert.equal(await q.locator('#blind-deck>span:last-child').textContent(),'44/52');
+ assert.equal(await q.locator('#blind-screen').evaluate(scene=>getComputedStyle(scene).backgroundColor),'rgb(80, 49, 110)');
+ const handDialog=q.locator('#pack-hand-dialog');
+ const cancelHandEdit=async trigger=>{
+  const previous=await raw(q),previousWrites=await writes(q);
+  await trigger.click();
+  await handDialog.waitFor({state:'visible'});
+  const cards=handDialog.locator('[data-pack-hand-card][aria-pressed="true"]');
+  const selected=await cards.evaluateAll(buttons=>buttons
+   .map(button=>[Number(button.querySelector('.pack-hand-card-order').textContent),button.dataset.packHandCard])
+   .sort(([a],[b])=>a-b).map(([,id])=>id));
+  assert.deepEqual(selected,steelStock.state.phaseData.context.heldCardIds.value);
+  await cards.first().click();
+  await handDialog.locator('#pack-hand-cancel').click();
+  await handDialog.waitFor({state:'hidden'});
+  assert.equal(await raw(q),previous);
+  assert.equal(await writes(q),previousWrites);
+ };
+ const handEditLabel=q.locator('#pack-hand-open').getByText('Editar',{exact:true});
+ const editLabelBounds=await handEditLabel.boundingBox(),handTitleBounds=await q.locator('#pack-hand-open .pack-hand-label strong').boundingBox();
+ assert.ok(editLabelBounds&&handTitleBounds&&editLabelBounds.x>handTitleBounds.x+handTitleBounds.width,'Editar appears to the right of the recorded hand title');
+ await cancelHandEdit(handEditLabel);
+ await q.screenshot({path:dir+'/desktop-pack-scene.png'});
+ await q.locator('.pack-table').screenshot({path:dir+'/desktop-recommended-tarot.png'});
+ const footerPlacement=()=>q.locator('.pack-footer').evaluate(footer=>{
+  const bounds=footer.getBoundingClientRect();
+  const header=footer.querySelector('.pack-table-header').getBoundingClientRect();
+  const skip=footer.querySelector('#pack-skip').getBoundingClientRect();
+  return {
+   centerOffset:Math.abs((bounds.left+bounds.right-header.left-header.right)/2),
+   rightOfTitle:skip.left>=header.right-1,
+   withinViewport:skip.bottom<=innerHeight,
+  };
+ });
+ const assertFooter=async()=>{
+  const placement=await footerPlacement();
+  assert.ok(placement.centerOffset<=3,'The title stays centered even with an action to its right');
+  assert.equal(placement.rightOfTitle,true);
+  assert.equal(placement.withinViewport,true);
+ };
+ await assertFooter();
+ const inspect=id=>q.locator(`[data-pack-inspect="${id}"]`);
+ const remove=id=>q.locator(`[data-pack-remove="${id}"]`);
+ await inspect('chariot').click();
+ await q.screenshot({path:dir+'/desktop-pack-selected.png'});
+ await inspect('chariot').click();
+ await q.setViewportSize({width:844,height:390});
+ await q.waitForFunction(()=>document.querySelector('.blind-stage').dataset.layout==='compact');
+ assert.equal(await q.locator('#blind-pack-scene #pack-hand-open').isVisible(),true);
+ assert.equal(await q.locator('#blind-jokers').isVisible(),true);
+ assert.equal(await q.locator('#blind-deck').isVisible(),true);
+ await q.locator('#blind-pack-scene .pack-body').evaluate(scene=>{scene.scrollTop=0;});
+ await assertFooter();
+ await q.screenshot({path:dir+'/mobile-pack-scene.png'});
+ const actualTarget=q.locator('#pack-hand-editor [data-pack-hand-target="chariot:KS"]');
+ before=await raw(q);count=await writes(q);
+ assert.equal(await choice(q,'chariot').isVisible(),false);
+ assert.equal(await remove('chariot').isVisible(),false);
+ assert.equal(await inspect('chariot').getAttribute('aria-expanded'),'false');
+ await inspect('chariot').click();
+ assert.equal(await inspect('chariot').getAttribute('aria-expanded'),'true');
+ await inspect('chariot').click();
+ assert.equal(await choice(q,'chariot').isVisible(),false);
+ assert.equal(await inspect('chariot').getAttribute('aria-expanded'),'false');
+ await inspect('chariot').click();
+ assert.equal(await choice(q,'chariot').isVisible(),true);
+ assert.equal(await remove('chariot').isVisible(),true);
+ const useBounds=await choice(q,'chariot').boundingBox(),removeBounds=await remove('chariot').boundingBox();
+ assert.ok(useBounds&&removeBounds);
+ assert.ok(Math.abs(useBounds.y+useBounds.height/2-removeBounds.y-removeBounds.height/2)<=4,'Use and remove sit alongside one another');
+ assert.equal(await choice(q,'chariot').isDisabled(),true);
+ await actualTarget.click();
+ assert.equal(await actualTarget.getAttribute('aria-pressed'),'true');
+ assert.equal(await choice(q,'chariot').isEnabled(),true);
+ const activeEdit=q.locator('#pack-hand-edit-active');
+ assert.equal((await activeEdit.innerText()).trim(),'Editar');
+ await cancelHandEdit(activeEdit);
+ assert.equal(await inspect('chariot').getAttribute('aria-expanded'),'true');
+ assert.equal(await actualTarget.getAttribute('aria-pressed'),'true');
+ assert.equal(await choice(q,'chariot').isEnabled(),true);
+ await q.screenshot({path:dir+'/mobile-pack-selected.png'});
+ await choice(q,'chariot').click();
+ await q.locator('#confirmation').waitFor({state:'visible'});
+ await q.locator('#dialog-cancel').click();
+ await inspect('lovers').click();
+ assert.equal(await choice(q,'chariot').isVisible(),false);
+ assert.equal(await remove('lovers').isVisible(),true);
+ await remove('lovers').click();
+ assert.equal(await q.locator('#pack-content-form').isVisible(),true);
+ assert.deepEqual(await q.locator('[data-pack-slot][data-filled="false"]').evaluateAll(slots=>slots.map(slot=>slot.dataset.packSlot)),['1']);
+ await q.locator('#pack-cancel-edit').click();
+ assert.equal(await q.locator('#pack-content-form').isVisible(),false);
+ assert.equal(await inspect('lovers').isVisible(),true);
+ assert.equal(await raw(q),before);
+ assert.equal(await writes(q),count);
+ await inspect('lovers').click();
+ await remove('lovers').click();
+ await q.locator('[data-pack-tarot-index="1"]').selectOption('c_empress');
+ await q.locator('#pack-observe').click();
+ assert.equal(await raw(q),before);
+ await finish(q);
+ const corrected=await record(q);
+ assert.deepEqual(corrected.state.phaseData.context.contents.value,[
+  tarot('chariot','c_chariot'),tarot('lovers','c_empress'),tarot('magician','c_magician'),
+ ]);
+ assert.equal(corrected.history.at(-1).action.type,'observe_pack');
+ assert.equal(await writes(q),count+1);
+ await framed.context.close();
+ pass('compact-arcana-sidebar-advice-and-per-card-actions',
+  {entry:'chariot',minimumWidth:4,clearedSlot:1,writesBeforeConfirmation:0,writesAfterConfirmation:1},
+  {entry:'chariot',...edge,clearedSlot:1,writesBeforeConfirmation:0,writesAfterConfirmation:1});
+
+ assert.equal(report.cases.length,9);assert.deepEqual(report.pageErrors,[]);report.status='passed';await writeFile(dir+'/report.json',JSON.stringify(report,null,2)+'\n');console.log('PASS Arcana choices',report.cases.length,'browser groups; synthetic observations, not gameplay');
 }catch(error){report.status='failed';report.error=error.stack||String(error);await writeFile(dir+'/report.json',JSON.stringify(report,null,2)+'\n');if(lastPage&&!lastPage.isClosed())await lastPage.screenshot({path:dir+'/failed.png',fullPage:true}).catch(()=>{});throw error;}
 finally{await browser?.close();server?.kill();}

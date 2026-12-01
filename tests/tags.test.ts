@@ -9,6 +9,7 @@ import {createConfirmedStore,analysisBinding,CONFIRMED_STORAGE_KEY} from '../src
 import {TAGS} from '../src/catalog/tags.js';
 import {scoreHand} from '../src/rules/scoring.js';
 import {projectCashout,interestOnBalance} from '../src/rules/economy.js';
+import {applyPackAction} from '../src/rules/pack-shop.js';
 import {applyShopAction} from '../src/rules/shop.js';
 import {MemoryStorage,known,success} from './helpers.js';
 const time='2026-10-16T20:00:00Z';
@@ -99,4 +100,70 @@ test('TAG01 total registrado alimenta Throwback sin fingir otra ronda ni crecimi
  const before=shop();before.observed.jokers=known([{instanceId:'tb',catalogId:'throwback',edition:known('base'),stickers:known([]),sellValue:known(3),counters:{}}]);before.observed.jokerContext=known({blindsSkipped:known(2),tags:known([])});
  const after=structuredClone(before);assert.ok(advanced.observed.jokerContext);after.observed.jokerContext=advanced.observed.jokerContext;
  const a=scoreHand(before,hand),b=scoreHand(after,hand);assert.ok(a.ok);assert.ok(b.ok);assert.equal(a.value.score,78);assert.equal(b.value.score,91);
+});
+
+test('record_skip aplica Economía, Veloz, Orbital, Doble, cola y sobres gratuitos automáticamente',()=>{
+ // Economy Tag: Yellow starts at $14 -> $28; with Double Tag on Big ($28 -> $56 -> $96 capped +$40 on 2nd copy).
+ let econ=start(); // Yellow deck starts at $14, skips=0, tags=[]
+ econ=act(econ,{type:'record_skip',tag:'tag_economy'});
+ assert.equal(econ.phase,'blind_select');
+ assert.deepEqual(econ.observed.money,known(28));
+ if(econ.observed.nextBlind.status==='known'){
+  assert.equal(econ.observed.nextBlind.value.kind,'big');
+  assert.equal(econ.observed.nextBlind.value.target.status,'known');
+  if(econ.observed.nextBlind.value.target.status==='known')assert.equal(econ.observed.nextBlind.value.target.value,450);
+ }else assert.fail();
+ if(econ.observed.jokerContext?.status==='known'){
+  assert.deepEqual(econ.observed.jokerContext.value.blindsSkipped,known(1));
+  assert.deepEqual(econ.observed.jokerContext.value.tags,{status:'known',source:'confirmedPreset',value:[]});
+ }else assert.fail();
+
+ // Speed Tag (tag_skip) with Double Tag: 1 prior skip -> newSkips=2 -> 2 copies * (5 * 2) = +$20.
+ let speed=start();
+ speed=act(speed,{type:'record_skip',tag:'tag_double'});
+ assert.deepEqual(speed.observed.money,{status:'known',source:'confirmedPreset',value:14});
+ if(speed.observed.jokerContext?.status==='known')assert.deepEqual(speed.observed.jokerContext.value.tags,{status:'known',source:'confirmedPreset',value:['tag_double']});
+ speed=act(speed,{type:'record_skip',tag:'tag_skip'});
+ assert.deepEqual(speed.observed.money,known(34)); // 14 + 2 * (5 * 2) = 34
+ if(speed.observed.jokerContext?.status==='known'){
+  assert.deepEqual(speed.observed.jokerContext.value.blindsSkipped,known(2));
+  assert.deepEqual(speed.observed.jokerContext.value.tags,{status:'known',source:'confirmedPreset',value:[]});
+ }else assert.fail();
+
+ // Orbital Tag with Double Tag: upgrades Pair (base 10×2, +15/+1 per level) by 6 levels -> level 7, 100×8.
+ let orbital=act(start(),{type:'record_skip',tag:'tag_double'});
+ orbital=act(orbital,{type:'record_skip',tag:'tag_orbital',orbitalHand:'pair'});
+ if(orbital.observed.handBases.status==='known'&&'values' in orbital.observed.handBases.value){
+  assert.deepEqual(orbital.observed.handBases.value.values.pair,known({level:7,chips:100,mult:8}));
+ }else assert.fail();
+
+ // Queued tags (Double + Investment -> 2 Investments; Voucher preserved through round and consumed on shop entry).
+ let queued=act(start(),{type:'record_skip',tag:'tag_double'});
+ queued=act(queued,{type:'record_skip',tag:'tag_investment'});
+ if(queued.observed.jokerContext?.status==='known'){
+  assert.deepEqual(queued.observed.jokerContext.value.tags,{status:'known',source:'confirmedPreset',value:['tag_investment','tag_investment']});
+ }else assert.fail();
+ // Boss victory consumes Investment tags automatically:
+ queued.observed.nextBlind=known({ante:1,kind:'boss',bossId:known('the_hook'),target:known(600),reward:known(5)});
+ queued=act(queued,{type:'enter_round'});
+ queued=act(queued,{type:'record_cashout',amount:58,jokerUpdates:[]});
+ assert.equal(queued.phase,'shop');
+ if(queued.observed.jokerContext?.status==='known'){
+  assert.deepEqual(queued.observed.jokerContext.value.tags,{status:'known',source:'confirmedPreset',value:[]});
+ }else assert.fail();
+
+ // Free Pack Tag (tag_charm -> arcana-mega) with Double Tag opens 2 chained $0 packs and returns to blind_select:
+ let packRun=act(start(),{type:'record_skip',tag:'tag_double'});
+ packRun=act(packRun,{type:'record_skip',tag:'tag_charm'});
+ assert.equal(packRun.phase,'open_pack');
+ assert.deepEqual(packRun.observed.money,{status:'known',source:'confirmedPreset',value:14});
+ if(packRun.phase==='open_pack'){
+  assert.equal(packRun.phaseData.returnTo,'blind_select');
+  assert.equal(packRun.phaseData.context?.catalogId,'arcana-mega');
+ }
+ const firstSkip=success(applyPackAction(packRun,{type:'skip_open_pack'},{expectedRevision:packRun.revision,updatedAt:time})).state;
+ assert.equal(firstSkip.phase,'open_pack');
+ const secondSkip=success(applyPackAction(firstSkip,{type:'skip_open_pack'},{expectedRevision:firstSkip.revision,updatedAt:time})).state;
+ assert.equal(secondSkip.phase,'blind_select');
+ if(secondSkip.observed.nextBlind.status==='known')assert.equal(secondSkip.observed.nextBlind.value.kind,'boss');
 });

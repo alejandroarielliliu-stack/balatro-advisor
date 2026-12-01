@@ -2,7 +2,7 @@ import {quoteShopPrice} from '../rules/shop-pricing.js';
 import type {Fact,GameState,JokerInstance} from '../state/model.js';
 import {UNRESOLVED_STANDARD_STONE} from '../state/pack-contract.js';
 import type {PackAction,PackEntry} from '../state/pack-contract.js';
-import {applyPackAction} from '../rules/pack-shop.js';
+import {applyPackAction,packDrawsHand} from '../rules/pack-shop.js';
 import {freshJokerInstance} from '../rules/shop.js';
 import {PLANET_HANDS} from '../rules/planet.js';
 import {observedHandBases} from '../state/observed-details.js';
@@ -24,6 +24,7 @@ import {inventoryCards} from '../state/inventory-changes.js';
 import {tarotDefinition,tarotUseDefinition} from '../rules/tarot.js';
 import {tarotCardButton,tarotCardLabel,renderTarotOutcome} from './tarot-view.js';
 import {evaluateComposition} from '../advisor/composition.js';
+import {openPackHandPicker} from './pack-hand-picker.js';
 
 const el=<K extends keyof HTMLElementTagNameMap>(tag:K,text='',cls='')=>{const e=document.createElement(tag);e.textContent=text;e.className=cls;return e;};
 const known=<T>(value:T):Fact<T>=>({status:'known',source:'manual',value});
@@ -36,6 +37,7 @@ const seals:[string,string][]=[['none','Sin sello'],['red','Rojo'],['blue','Azul
 const stickerNames:Record<string,string>={eternal:'Eterna',perishable:'Perecedera',rental:'Alquiler'};
 const suitSymbols={S:'♠',H:'♥',D:'♦',C:'♣'};
 const cardArt=new Map([...COLLECTION_PLANETS,...COLLECTION_TAROT,...COLLECTION_SPECTRAL].map(item=>[item.id,item]));
+const packDrafts=new WeakMap<HTMLElement,{key:string;cards:Map<number,string>;removed:number|null}>();
 export function packEntryLabel(entry:PackEntry):string {
  if(entry.kind==='joker')return ALL_JOKER_FACTS[entry.joker.catalogId]?.name??entry.joker.catalogId;
  if(entry.kind==='playing_card')return entry.card.enhancement==='stone'?'Carta de piedra':tarotCardLabel(entry.card);
@@ -59,7 +61,8 @@ function playingFace(card:Pick<Card,'enhancement'|'edition'|'seal'>&Partial<Pick
 }
 function entryArt(entry:PackEntry):HTMLElement {
  if(entry.kind==='joker'){
-  const portrait=el('span','','pack-joker-face');
+  const portrait=el('span','','pack-joker-face shop-joker-art'),edition=value(entry.joker.edition);
+  if(edition)portrait.dataset.jokerEdition=edition;
   portrait.append(jokerArt(ALL_JOKER_FACTS[entry.joker.catalogId]?.artId??entry.joker.catalogId,packEntryLabel(entry)));
   for(const id of value(entry.joker.stickers)??[]){const sticker=jokerStickerArt(id);if(sticker)portrait.append(sticker);}
   return portrait;
@@ -78,43 +81,104 @@ export function renderPackOutcome(before:GameState,after:GameState){
  return host;
 }
 const select=(choices:[string,string][],selected='')=>{const s=el('select');for(const [id,name]of choices){const o=el('option',name);o.value=id;s.append(o);}s.value=selected;return s;};
-export interface PackViewOptions {state:GameState|null;writable:boolean;dirty:boolean;confirm:(action:PackAction)=>string|null;controlsChanged:()=>void}
+export interface PackViewOptions {
+ state:GameState|null;writable:boolean;dirty:boolean;
+ confirm:(action:PackAction)=>string|null;
+ recordHand:(cardIds:string[])=>string|null;
+ controlsChanged:()=>void;
+ onRecommendation:(name:string|null)=>void;
+}
+
+function packInventory(state:GameState):HTMLElement{
+ const inventory=el('div','','pack-inventory');
+ const tray=(name:string,count:number|undefined,limit:number|undefined,items:HTMLElement[])=>{
+  const group=el('section','','pack-inventory-tray'),label=el('div','','pack-inventory-label');
+  group.setAttribute('aria-label',name);
+  label.append(el('strong',name),el('small',(count??'—')+'/'+(limit??'—')));
+  const shelf=el('div','','pack-inventory-cards');shelf.append(...items);group.append(label,shelf);return group;
+ };
+ const jokers=value(state.observed.jokers),context=value(state.observed.jokerContext),consumables=value(context?.consumables);
+ inventory.append(
+  tray('Comodines',jokers?.length,value(state.observed.resources.jokerSlots),(jokers??[]).map(joker=>entryArt({entryId:joker.instanceId,kind:'joker',joker}))),
+  tray('Consumibles',consumables?.length,value(context?.consumableSlots),(consumables??[]).map(item=>{
+   const art=cardArt.get(item.catalogId);
+   if(!art)return el('span',consumableLabel(item.catalogId),'pack-inventory-unknown');
+   const portrait=collectionArt(art,consumableLabel(item.catalogId));
+   if(item.edition==='negative')portrait.dataset.edition='negative';
+   return portrait;
+  })),
+ );
+ return inventory;
+}
 
 /** Observed choices only. Every preview is detached; real actions go through T09b. */
 export function renderPackView(host:HTMLElement,options:PackViewOptions){
  host.replaceChildren();host.hidden=true;host.className='pack-panel';
- const state=options.state;if(state?.schemaVersion!=='0.2'||state.phase!=='open_pack')return;
+ const state=options.state;if(state?.schemaVersion!=='0.2'||state.phase!=='open_pack'){packDrafts.delete(host);options.onRecommendation(null);return;}
  host.hidden=false;const ctx=state.phaseData.context;
  const tableLink=el('a','Mesa','pack-table-link');tableLink.href='#table';
- if(!ctx){host.append(el('h2','Sobre abierto'),el('p','Esta copia no tiene el contexto del sobre. Conserva la copia o deshaz el último registro; no se reconstruye su contenido.','notice'),tableLink);return;}
+ if(!ctx){options.onRecommendation(null);host.append(el('h2','Sobre abierto'),el('p','Esta copia no tiene el contexto del sobre. Conserva la copia o deshaz el último registro; no se reconstruye su contenido.','notice'),tableLink);return;}
  const definition=BOOSTER_CATALOG.find(p=>p.id===ctx.catalogId),family=definition?.family;
- const supportsTranscription=family==='buffoon'||family==='celestial'||family==='arcana'||family==='standard';
+ const supportsTranscription=family!==undefined;
+ const draftKey=JSON.stringify([state.runId,ctx.offerId,ctx.contents]);
+ const priorDraft=packDrafts.get(host);
+ const draft=priorDraft?.key===draftKey?priorDraft:{key:draftKey,cards:new Map<number,string>(),removed:null};
+ packDrafts.set(host,draft);
  const table=el('div','','pack-table');
+ if(family)table.dataset.family=family;
+ const body=el('div','','pack-body');
  const header=el('header','','pack-table-header'),title=el('h2',definition?.name??ctx.catalogId);
  const remaining=el('p',`${ctx.remainingChoices} ${ctx.remainingChoices===1?'elección restante':'elecciones restantes'}`,'pack-remaining');
  const art=el('span','','booster-art pack-'+ctx.catalogId);art.setAttribute('aria-hidden','true');
- header.append(art,title,remaining,tableLink);table.append(header);host.append(table);
+ header.append(art,title,remaining,tableLink);body.append(packInventory(state));table.append(body);host.append(table);
  const error=el('p','','error');error.id='pack-error';error.setAttribute('role','status');
  const request=(action:PackAction)=>{error.textContent=options.confirm(action)??'';};
  const write=(b:HTMLButtonElement,disabled=false)=>{b.type='button';b.dataset.write='';b.dataset.localDisabled=String(disabled||options.dirty);b.disabled=disabled||options.dirty||!options.writable;return b;};
  const probe=(action:PackAction)=>applyPackAction(state,action,{expectedRevision:state.revision,updatedAt:state.updatedAt});
- const skipResult=probe({type:'skip_open_pack'}),skip=write(el('button','Omití lo restante','secondary'),!skipResult.ok);skip.id='pack-skip';skip.onclick=()=>request({type:'skip_open_pack'});
+ const skipResult=probe({type:'skip_open_pack'}),skip=write(el('button','Saltar','secondary'),!skipResult.ok);skip.id='pack-skip';skip.setAttribute('aria-label','Saltar lo restante del sobre');skip.onclick=()=>request({type:'skip_open_pack'});
  const toolbar=el('div','','pack-table-actions');toolbar.append(skip);if(!skipResult.ok)table.append(el('small',skipResult.errors.map(e=>e.message).join(' '),'error'));
- if(family==='arcana'){
-  const hand=el('details','','tarot-hand-editor');hand.id='pack-hand-editor';hand.open=ctx.heldCardIds?.status!=='known';const recorded=value(ctx.heldCardIds);
-  hand.append(el('summary',recorded?`Mano del sobre · ${recorded.length} cartas`:'Registrar la mano que robaste'));
-  const cards=inventoryCards(state);
-  if(!cards)hand.append(el('small','Registra la composición actual del mazo para identificar las cartas que aparecieron.'));
-  else if(ctx.selectedEntryIds.length&&recorded)hand.append(el('small','La mano se conserva tras elegir. Para corregirla, deshaz el registro equivocado.'));
-  else{
-   const picked=new Set(recorded??[]),search=el('input');search.id='pack-hand-search';search.type='search';search.placeholder='Buscar rango, palo o mejora';search.setAttribute('aria-label','Buscar carta en la mano del sobre');
-   const grid=el('div','','tarot-card-picker'),count=el('small'),save=write(el('button','Registrar mano del sobre','secondary'));save.id='pack-observe-hand';
-   const refresh=()=>{grid.replaceChildren();const term=search.value.trim().toLocaleLowerCase();for(const card of cards){if(term&&!(`${tarotCardLabel(card)} ${card.instanceId}`.toLocaleLowerCase().includes(term)))continue;const button=tarotCardButton(card);button.dataset.packHandCard=card.instanceId;button.setAttribute('aria-pressed',String(picked.has(card.instanceId)));button.onclick=()=>{if(picked.has(card.instanceId))picked.delete(card.instanceId);else picked.add(card.instanceId);refresh();};grid.append(button);}count.textContent=`${picked.size} cartas · selecciona las que aparecieron, de izquierda a derecha`;};
-   search.oninput=refresh;save.onclick=()=>request({type:'observe_pack_hand',cardIds:[...picked]});refresh();hand.append(search,count,grid,save);
-  }table.append(hand);
+ const deck=inventoryCards(state),held=value(ctx.heldCardIds);
+ const deckById=new Map(deck?.map(card=>[card.instanceId,card]));
+ let handTargets:HTMLElement|undefined,editTargetHand:HTMLButtonElement|undefined;
+ if(packDrawsHand(family)){
+  const hand=el('section','','pack-hand');hand.id='pack-hand-editor';hand.tabIndex=-1;hand.setAttribute('aria-label','Mano del sobre');
+  const handSize=value(state.observed.resources.handSize);
+  const count=deck&&handSize!==undefined?Math.min(deck.length,handSize):null;
+  const locked=held!==undefined&&ctx.selectedEntryIds.length>0;
+  const face=locked?el('div','','pack-hand-box'):write(el('button','','pack-hand-box'),!deck);
+  const label=el('span','','pack-hand-label'),cards=el('span','','pack-hand-cards');
+  label.append(el('strong','Mano del sobre'));
+  if(held===undefined)label.append(el('small',deck?'Seleccionar del mazo':'Registra el mazo en Mesa'));
+  else if(!locked)label.append(el('small','Editar','pack-hand-edit'));
+  face.append(label);
+  if(held?.length){
+   for(const id of held){
+    const card=deckById.get(id);
+    if(!card){cards.append(el('span','?','pack-hand-missing'));continue;}
+    const tile=playingFace(card);tile.removeAttribute('aria-hidden');tile.setAttribute('role','img');tile.setAttribute('aria-label',tarotCardLabel(card));tile.dataset.packHeld=id;cards.append(tile);
+   }
+   face.append(cards);
+  }else if(held===undefined){
+   face.append(el('span','+','pack-hand-plus'));
+  }
+  if(face instanceof HTMLButtonElement){
+   face.id='pack-hand-open';face.setAttribute('aria-haspopup','dialog');
+   const openHand=(trigger:HTMLButtonElement)=>{if(deck)openPackHandPicker({state,cards:deck,selected:held??[],count,trigger,canWrite:()=>trigger.isConnected&&!trigger.disabled,onSave:options.recordHand});};
+   face.onclick=()=>openHand(face);
+   if(held!==undefined){
+    face.setAttribute('aria-label','Editar mano del sobre');
+    const edit=write(el('button','Editar','pack-hand-edit'),!deck);
+    edit.id='pack-hand-edit-active';edit.setAttribute('aria-label','Editar mano del sobre');edit.setAttribute('aria-haspopup','dialog');
+    edit.onclick=()=>openHand(edit);
+    editTargetHand=edit;
+   }
+  }
+  handTargets=el('div','','pack-hand-box pack-hand-targets');handTargets.hidden=true;
+  handTargets.setAttribute('role','group');handTargets.setAttribute('aria-label','Cartas de la mano del sobre');
+  hand.append(face,handTargets);body.append(hand);
  }
- const form=el('form');form.id='pack-content-form';form.noValidate=true;form.hidden=ctx.contents.status==='known';
  const contents=value(ctx.contents)??[];
+ const form=el('form');form.id='pack-content-form';form.noValidate=true;form.hidden=ctx.contents.status==='known'&&draft.removed===null;
  const buildForm=()=>{
   const grid=el('div','','pack-slots'),editors=el('div','','pack-slot-editors');
   grid.setAttribute('role','group');grid.setAttribute('aria-label','Cartas visibles del sobre');
@@ -133,7 +197,7 @@ export function renderPackView(host:HTMLElement,options:PackViewOptions){
    button.setAttribute('aria-label',entry?'Cambiar carta '+(index+1)+'. '+name:'Registrar carta '+(index+1));
   };
   for(let index=0;index<(definition?.offered??0);index++){
-   const old=contents[index],entryId=old?.entryId??crypto.randomUUID(),row=el('fieldset','','pack-observation-card');
+   const old=draft.removed===index?undefined:contents[index],entryId=contents[index]?.entryId??crypto.randomUUID(),row=el('fieldset','','pack-observation-card');
    row.id='pack-slot-editor-'+index;row.hidden=true;row.append(el('legend','Carta '+(index+1)));
    const slot=el('button','','pack-slot');slot.type='button';slot.dataset.packSlot=String(index);slot.setAttribute('aria-controls',row.id);slot.setAttribute('aria-expanded','false');
    slot.append(el('span','','pack-slot-face'),el('b'));slot.onclick=()=>pickSlot(active===index?-1:index,active!==index);
@@ -202,11 +266,17 @@ export function renderPackView(host:HTMLElement,options:PackViewOptions){
     }
     changed();row.append(fields,note);
     readers.push(()=>{const entry=read();if(!entry)throw Error('Registra el rango y el palo de la carta '+(index+1)+'.');return entry;});
-   }else if(family==='arcana'){
-    const choices=Object.entries(CONSUMABLE_KINDS).filter(([id,kind])=>kind==='tarot'&&id!=='c_locked').map(([id]):[string,string]=>[id,consumableLabel(id)+(tarotUseDefinition(id)?'':' · uso pendiente')]);choices.push(['c_soul',consumableLabel('c_soul')+' · uso pendiente']);
-    const choice=select([['','Seleccionar carta'],...choices],old?.kind==='tarot'||old?.kind==='unsupported'?old.catalogId:'');choice.dataset.packTarotIndex=String(index);choice.setAttribute('aria-label','Tarot '+(index+1));row.append(choice);
-    const read=():PackEntry|null=>choice.value?{entryId,kind:tarotUseDefinition(choice.value)?'tarot':'unsupported',catalogId:choice.value}:null;
-    choice.onchange=()=>updateSlot(index,read());
+   }else if(packDrawsHand(family)){
+    const spectral=family==='spectral';
+    const choices:[string,string][]=spectral?COLLECTION_SPECTRAL.map(item=>[item.id,item.name])
+     :Object.entries(CONSUMABLE_KINDS).filter(([id,kind])=>kind==='tarot'&&id!=='c_locked').map(([id])=>[id,consumableLabel(id)+(tarotUseDefinition(id)?'':' · uso pendiente')]);
+    if(!spectral)choices.push(['c_soul',consumableLabel('c_soul')+' · uso pendiente']);
+    const previous=old?.kind==='spectral'||old?.kind==='tarot'||old?.kind==='unsupported'?old.catalogId:'';
+    const choice=select([['','Seleccionar carta'],...choices],draft.cards.get(index)??previous);
+    if(spectral)choice.dataset.packSpectralIndex=String(index);else choice.dataset.packTarotIndex=String(index);
+    choice.setAttribute('aria-label',(spectral?'Espectral ':'Tarot ')+(index+1));row.append(choice);
+    const read=():PackEntry|null=>choice.value?{entryId,kind:spectral?'spectral':tarotUseDefinition(choice.value)?'tarot':'unsupported',catalogId:choice.value}:null;
+    choice.onchange=()=>{draft.cards.set(index,choice.value);updateSlot(index,read());};updateSlot(index,read());
     readers.push(()=>{const entry=read();if(!entry)throw Error('Selecciona la carta '+(index+1)+'.');return entry;});
    }else{
     const choice=select([['','Seleccionar carta'],...Object.entries(planets)],old?.kind==='planet'||old?.kind==='unsupported'?old.catalogId:'');choice.dataset.packPlanetIndex=String(index);choice.setAttribute('aria-label','Planeta '+(index+1));row.append(choice);
@@ -216,7 +286,7 @@ export function renderPackView(host:HTMLElement,options:PackViewOptions){
    }
    editors.append(row);
   }
-  form.append(grid,editors,save);
+  form.replaceChildren(grid,editors,save);
   form.onsubmit=e=>{
    e.preventDefault();const entries:PackEntry[]=[];
    for(const [index,read] of readers.entries()){
@@ -225,24 +295,42 @@ export function renderPackView(host:HTMLElement,options:PackViewOptions){
    }
    request({type:'observe_pack',contents:entries});
   };
-  return buttons;
+  return pickSlot;
  };
  const choices=el('div','','pack-choice-grid'),analysis=el('div','','pack-table-analysis'),guide=el('div','','pack-choice-guide');
- if(ctx.selectedEntryIds.length===0&&supportsTranscription){
-  const slots=buildForm();table.append(form);
-  if(ctx.contents.status==='known'){
-   const edit=el('button','Corregir opciones','secondary');edit.type='button';edit.id='pack-edit-contents';edit.setAttribute('aria-controls',form.id);edit.setAttribute('aria-expanded','false');
-   edit.onclick=()=>{
-    form.hidden=!form.hidden;choices.hidden=analysis.hidden=guide.hidden=!form.hidden;
-    edit.textContent=form.hidden?'Corregir opciones':'Volver a las opciones';edit.setAttribute('aria-expanded',String(!form.hidden));
-    if(!form.hidden)slots[0]?.focus({preventScroll:true});options.controlsChanged();
+ const canEdit=ctx.selectedEntryIds.length===0&&supportsTranscription;
+ let preferredEntryId:string|null=null;
+ const publishRecommendation=()=>{
+  const entry=form.hidden&&!options.dirty?contents.find(item=>item.entryId===preferredEntryId):undefined;
+  options.onRecommendation(entry?packEntryLabel(entry):null);
+ };
+ const rebuildForm=(returnFocus?:HTMLElement)=>{
+  const pickSlot=buildForm();
+  if(draft.removed!==null){
+   const cancel=el('button','Cancelar','secondary');cancel.id='pack-cancel-edit';cancel.type='button';
+   cancel.onclick=()=>{
+    draft.removed=null;draft.cards.clear();
+    form.hidden=true;choices.hidden=analysis.hidden=guide.hidden=false;error.textContent='';
+    publishRecommendation();returnFocus?.focus({preventScroll:true});
    };
-   toolbar.prepend(edit);
+   form.append(cancel);
+   pickSlot(draft.removed,!!returnFocus);
   }
+  options.controlsChanged();
+ };
+ if(canEdit){
+  body.append(form);
+  choices.hidden=analysis.hidden=guide.hidden=draft.removed!==null;
+  if(!form.hidden)rebuildForm();
  }
- if(!supportsTranscription&&ctx.contents.status==='unknown')table.append(el('p','Este tipo de sobre aún no tiene editor de cartas.','notice'));
+ if(!supportsTranscription&&ctx.contents.status==='unknown')body.append(el('p','Este tipo de sobre aún no tiene editor de cartas.','notice'));
  if(ctx.contents.status==='known'){
-  let preferredEntryId:string|null=null;
+  let closeInspection:(()=>void)|undefined;
+  body.onkeydown=event=>{
+   if(event.key!=='Escape'||!closeInspection)return;
+   event.preventDefault();const trigger=choices.querySelector<HTMLElement>('[data-inspected] [data-pack-inspect]');
+   closeInspection();trigger?.focus({preventScroll:true});
+  };
   const paintPreference=(card:HTMLElement)=>{
    const highlighted=card.dataset.packEntry===preferredEntryId&&card.dataset.selected!=='true';
    card.toggleAttribute('data-pack-recommended',highlighted);
@@ -252,16 +340,18 @@ export function renderPackView(host:HTMLElement,options:PackViewOptions){
   const highlight=(entryId:string|null)=>{
    preferredEntryId=entryId;
    choices.querySelectorAll<HTMLElement>('.pack-choice').forEach(paintPreference);
+   publishRecommendation();
   };
   const comparison=family==='buffoon'||family==='celestial'
    ?mountPackComparison(analysis,state,family==='celestial'?{guide,highlight}:undefined):null;
   const arcana=family==='arcana'?mountArcanaComparison(analysis,state,guide):null;
   if(arcana)preferredEntryId=arcana.preferredEntryId;
-  if(guide.childElementCount)table.append(guide);
-  for(const entry of ctx.contents.value){
+  if(guide.childElementCount)body.append(guide);
+  for(const [index,entry] of contents.entries()){
    const card=el('article','','pack-choice');card.dataset.packEntry=entry.entryId;const selected=ctx.selectedEntryIds.includes(entry.entryId);card.dataset.selected=String(selected);
-   const art=el('div','','pack-choice-art');art.append(entryArt(entry));card.append(art);
-   const info=el('div','','pack-choice-info');info.append(el('h3',packEntryLabel(entry)));
+   const name=packEntryLabel(entry),art=selected?el('div','','pack-choice-art'):el('button','','pack-choice-art');
+   art.append(entryArt(entry));card.append(art);
+   const info=el('div','','pack-choice-info');info.append(el('h3',name));
    const cardFacts=entry.kind==='playing_card'?entry.card:entry.kind==='unsupported'&&entry.catalogId===UNRESOLVED_STANDARD_STONE?entry.stone:undefined;
    if(cardFacts){
     const tags=[cardFacts.edition!=='base'?editions.find(([id])=>id===cardFacts.edition)?.[1]:null,cardFacts.seal!=='none'?'Sello '+(seals.find(([id])=>id===cardFacts.seal)?.[1]??cardFacts.seal).toLowerCase():null].filter(Boolean);
@@ -272,35 +362,89 @@ export function renderPackView(host:HTMLElement,options:PackViewOptions){
     if(stickers?.length)info.append(el('small',stickers.join(' · '),'muted'));
    }
    if(selected)info.append(el('small','Elegido'));else{
+    const actions=el('div','','pack-choice-actions'),details=el('div','','pack-legacy-card-details');
+    actions.id='pack-actions-'+index;
+    let showTargets:(open:boolean)=>void=()=>{};
     if(entry.kind==='tarot'||entry.kind==='planet'){
      const label=el('small','Sugerida','pack-choice-recommended');label.hidden=true;info.append(label);
     }
     const assessment=el('div','','pack-choice-assessment');comparison?.addEntry(entry.entryId,assessment);info.append(assessment);
-    if(entry.kind==='tarot'&&tarotDefinition(entry.catalogId)){
-     const cards=inventoryCards(state),held=value(ctx.heldCardIds),targets=el('div','','tarot-targets'),preview=el('div','','tarot-preview'),button=write(el('button','Usé esta carta'));button.dataset.packChoose=entry.entryId;const picked=new Set<string>();
-     const max=tarotDefinition(entry.catalogId)?.maxTargets;info.append(el('small',max===1?'Elige 1 carta de la mano del sobre.':`Elige de 1 a ${max??'?'} cartas de la mano del sobre.`),targets,preview,button);
+    const targetDefinition=entry.kind==='tarot'?tarotDefinition(entry.catalogId):undefined;
+    if(targetDefinition){
+     const editor=el('details','','pack-target-editor');editor.dataset.packTargetEditor=entry.entryId;editor.setAttribute('name','pack-target-editor');
+     const targets=el('div','','tarot-targets'),preview=el('div','','tarot-preview'),button=write(el('button','Usar'));button.dataset.packChoose=entry.entryId;const picked=new Set<string>();
+     const max=targetDefinition.maxTargets;
+     editor.append(el('summary','Marcar cartas'),el('small',max===1?'Elige 1 carta de la mano del sobre.':`Elige de 1 a ${max} cartas de la mano del sobre.`),targets,preview);details.append(editor);actions.append(button);
      const action=():PackAction=>({type:'choose_pack_item',entryId:entry.entryId,targetCardIds:[...picked]});
-     const refresh=()=>{targets.replaceChildren();for(const id of held??[]){const card=cards?.find(c=>c.instanceId===id);if(!card)continue;const b=tarotCardButton(card);b.dataset.packTarget=entry.entryId+':'+id;b.setAttribute('aria-pressed',String(picked.has(id)));b.onclick=()=>{if(picked.has(id))picked.delete(id);else picked.add(id);refresh();};targets.append(b);}preview.replaceChildren();const result=probe(action());button.dataset.localDisabled=String(!result.ok||options.dirty);button.disabled=!result.ok||options.dirty||!options.writable;
+     const toggleTarget=(id:string)=>{if(picked.has(id))picked.delete(id);else picked.add(id);refresh();};
+     const compactTargets=new Map<string,HTMLButtonElement>();
+     const refresh=()=>{targets.replaceChildren();for(const id of held??[]){const card=deckById.get(id);if(!card)continue;const b=tarotCardButton(card);b.dataset.packTarget=entry.entryId+':'+id;b.setAttribute('aria-pressed',String(picked.has(id)));b.onclick=()=>toggleTarget(id);targets.append(b);}
+      for(const [id,b] of compactTargets)b.setAttribute('aria-pressed',String(picked.has(id)));
+      preview.replaceChildren();const result=probe(action());button.dataset.localDisabled=String(!result.ok||options.dirty);button.disabled=!result.ok||options.dirty||!options.writable;
       if(result.ok){preview.append(renderTarotOutcome(result.value));const before=evaluateComposition(state),after=evaluateComposition(result.value.state);if(before.global.value!==null&&after.global.value!==null){const detail=el('details');detail.append(el('summary','Efecto sobre tu composición'),el('small',`Índice heurístico ${before.global.value.toFixed(1)} → ${after.global.value.toFixed(1)}. No son fichas de una mano.`));preview.append(detail);}}
       else if(picked.size||held===undefined)preview.append(el('small',result.errors.map(e=>e.message).join(' '),'error'));options.controlsChanged();};
+     showTargets=open=>{
+      if(!handTargets||!held?.length)return;
+      compactTargets.clear();handTargets.hidden=!open;handTargets.replaceChildren();
+      if(!open)return;
+      const label=el('span','','pack-hand-label'),tiles=el('div','','pack-hand-cards');
+      label.append(el('strong','Elige en tu mano'));
+      if(editTargetHand)label.append(editTargetHand);
+      for(const id of held){
+       const card=deckById.get(id);if(!card)continue;
+       const tile=el('button','','pack-target-card');tile.type='button';tile.dataset.packHandTarget=entry.entryId+':'+id;
+       tile.setAttribute('aria-label',tarotCardLabel(card));tile.setAttribute('aria-pressed',String(picked.has(id)));
+       tile.append(playingFace(card));
+       tile.onclick=()=>{
+        if(max===1&&!picked.has(id))picked.clear();
+        if(!picked.has(id)&&picked.size>=max)return;
+        toggleTarget(id);
+       };
+       compactTargets.set(id,tile);tiles.append(tile);
+      }
+      handTargets.append(label,tiles);
+     };
      button.onclick=()=>request(action());refresh();
-     arcana?.addEntry(entry.entryId,assessment,ids=>{picked.clear();for(const id of ids)picked.add(id);refresh();});
+     arcana?.addEntry(entry.entryId,assessment,ids=>{editor.open=true;picked.clear();for(const id of ids)picked.add(id);refresh();});
     }else{
     arcana?.addEntry(entry.entryId,assessment,()=>{});
-    const action:PackAction={type:'choose_pack_item',entryId:entry.entryId},result=probe(action),button=write(el('button',entry.kind==='planet'||entry.kind==='tarot'?'Usé esta carta':'Elegí esta carta'),!result.ok);button.dataset.packChoose=entry.entryId;button.onclick=()=>request(action);
+    const action:PackAction={type:'choose_pack_item',entryId:entry.entryId},result=probe(action),button=write(el('button',entry.kind==='planet'||entry.kind==='tarot'||entry.kind==='spectral'?'Usar':'Elegir'),!result.ok);button.dataset.packChoose=entry.entryId;button.onclick=()=>request(action);
     if(result.ok){
-     info.append(renderPackOutcome(state,result.value.state));
-     if(result.value.moneyChange)info.append(renderTarotOutcome(result.value));
+     details.append(renderPackOutcome(state,result.value.state));
+     if(result.value.moneyChange)details.append(renderTarotOutcome(result.value));
     }else info.append(el('small',entry.kind==='unsupported'&&entry.catalogId===UNRESOLVED_STANDARD_STONE
      ?'Para añadirla al mazo, confirma su rango y su palo.'
-     :result.errors.map(e=>e.message).join(' '),'error'));
-    info.append(button);
+     :result.errors.map(e=>e.message).join(' '),'error pack-choice-blocked'));
+    actions.append(button);
+   }
+   if(art instanceof HTMLButtonElement){
+    art.type='button';art.dataset.packInspect=entry.entryId;art.setAttribute('aria-label',name);
+    art.setAttribute('aria-controls',actions.id);art.setAttribute('aria-expanded','false');
+    art.onclick=event=>{
+     const opening=!card.hasAttribute('data-inspected');closeInspection?.();
+     if(!opening)return;
+     card.setAttribute('data-inspected','');art.setAttribute('aria-expanded','true');showTargets(true);
+     if(event.detail===0&&host.closest('#blind-pack-scene'))handTargets?.querySelector<HTMLButtonElement>('.pack-target-card')?.focus({preventScroll:true});
+     closeInspection=()=>{card.removeAttribute('data-inspected');art.setAttribute('aria-expanded','false');showTargets(false);closeInspection=undefined;};
+    };
+    if(canEdit){
+     const remove=write(el('button','×','pack-choice-remove'));remove.dataset.packRemove=entry.entryId;
+     remove.setAttribute('aria-label','Quitar '+name+' del registro del sobre');
+     remove.onclick=()=>{
+      closeInspection?.();draft.removed=index;draft.cards.delete(index);error.textContent='';
+      form.hidden=false;choices.hidden=analysis.hidden=guide.hidden=true;
+      publishRecommendation();rebuildForm(art);
+     };
+     actions.append(remove);
     }
+    }
+   info.append(details,actions);
    }
    card.append(info);paintPreference(card);choices.append(card);
-  }table.append(choices);
+  }body.append(choices);
  }
  const owned=value(state.observed.jokers)??[];
- if(owned.length){const sale=el('details');sale.append(el('summary','Vender un comodín'));const choice=select(owned.map(j=>[j.instanceId,(ALL_JOKER_FACTS[j.catalogId]?.name??j.catalogId)+' · $'+(value(j.sellValue)??'?')]),owned[0]!.instanceId);choice.id='pack-sell-joker';choice.setAttribute('aria-label','Comodín que vendiste');const sell=write(el('button','Vendí este comodín','secondary'));sell.id='pack-sell';sell.onclick=()=>request({type:'sell_pack_joker',instanceId:choice.value});sale.append(choice,sell);host.append(sale);}
- table.append(toolbar,error);if(analysis.childElementCount)host.append(analysis);options.controlsChanged();
+ if(owned.length){const sale=el('details','','pack-sell-detail');sale.append(el('summary','Vender un comodín'));const choice=select(owned.map(j=>[j.instanceId,(ALL_JOKER_FACTS[j.catalogId]?.name??j.catalogId)+' · $'+(value(j.sellValue)??'?')]),owned[0]!.instanceId);choice.id='pack-sell-joker';choice.setAttribute('aria-label','Comodín que vendiste');const sell=write(el('button','Vendí este comodín','secondary'));sell.id='pack-sell';sell.onclick=()=>request({type:'sell_pack_joker',instanceId:choice.value});sale.append(choice,sell);body.append(sale);}
+ const footer=el('footer','','pack-footer');footer.append(header,toolbar);
+ table.append(footer,error);if(analysis.childElementCount)body.append(analysis);publishRecommendation();options.controlsChanged();
 }

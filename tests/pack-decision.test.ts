@@ -65,11 +65,13 @@ test('SHOP02b DEC00 modo estricto conserva límites de evidencia sin resultados 
  assert.ok(result.packActions.every(a=>a.evidence?.verifiedAgainstGame===false));assert.ok(result.actions.every(a=>a.status==='pending_evidence'));
 });
 
-test('SHOP02b DEC00 otro pack, descuento e insuficiencia son limitaciones locales y no bloquean compras de comodines',()=>{
- const unsupported=fixture(),unsupportedShop=snapshot(unsupported);shelf(unsupported).packOffers![0]!.catalogId='spectral-normal';unsupportedShop.packs[0]!.family='spectral';
+test('SHOP02b DEC00 Espectral admite la apertura observada y los otros bloqueos son locales',()=>{
+ const spectral=fixture(),spectralShop=snapshot(spectral);shelf(spectral).packOffers![0]!.catalogId='spectral-normal';spectralShop.packs[0]!.family='spectral';
+ const opening=success(inspectShopDecision(spectral,spectralShop)).packActions[0]!;
+ assert.equal(opening.status,'provisional');assert.equal(opening.confirmation,'explicit_confirmation_required');assert.equal(opening.moneyAfter,36);
  const discounted=fixture(),discountedShop=snapshot(discounted);shelf(discounted).packOffers![0]!.price=known(3);discountedShop.packs[0]!.price=3;
  const poor=fixture();poor.observed.money=known(5);
- for(const [state,shop,index,error]of [[unsupported,unsupportedShop,0,'unsupported_pack'],[discounted,discountedShop,0,'unsupported_price'],[poor,snapshot(poor),1,'insufficient_money']] as const){
+ for(const [state,shop,index,error]of [[discounted,discountedShop,0,'unsupported_price'],[poor,snapshot(poor),1,'insufficient_money']] as const){
   const original=structuredClone({state,shop}),result=success(inspectShopDecision(state,shop)),action=result.packActions[index]!;
   assert.equal(action.errors[0]!.code,error);assert.equal(action.confirmation,'unavailable');assert.equal(action.moneyAfter,null);assert.equal(action.consequences,null);assert.ok(result.actions.every(a=>a.status==='provisional'),error);assert.deepEqual({state,shop},original);
  }

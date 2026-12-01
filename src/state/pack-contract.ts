@@ -13,7 +13,16 @@ export const packEntrySchema=union(
  object({entryId:text(),kind:enumeration('joker'),joker:jokerSchema}),
  union(
   object({entryId:text(),kind:enumeration('playing_card'),card:cardSchema}),
-  union(object({entryId:text(),kind:enumeration('planet'),catalogId:text()}),union(object({entryId:text(),kind:enumeration('tarot'),catalogId:text()}),object({entryId:text(),kind:enumeration('unsupported'),catalogId:text()},{stone:observedStone})))
+  union(
+   object({entryId:text(),kind:enumeration('planet'),catalogId:text()}),
+   union(
+    object({entryId:text(),kind:enumeration('tarot'),catalogId:text()}),
+    union(
+     object({entryId:text(),kind:enumeration('spectral'),catalogId:text()}),
+     object({entryId:text(),kind:enumeration('unsupported'),catalogId:text()},{stone:observedStone}),
+    ),
+   ),
+  )
  )
 );
 export type PackEntry=Infer<typeof packEntrySchema>;
@@ -21,7 +30,7 @@ export const packContextSchema=object({
  offerId:text(),shopId:text(),catalogId:text(),paid:integer(0),remainingChoices:integer(0),
  contents:fact(array(packEntrySchema,100)),selectedEntryIds:array(text(),100),
  shopOrigin:fact(object({ante:integer(1),kind:enumeration('small','big','boss')}))
-},{heldCardIds:fact(array(text(),100))});
+},{heldCardIds:fact(array(text(),100)),queuedPackCatalogIds:array(text(),100)});
 export type PackContext=Infer<typeof packContextSchema>;
 const choiceFields={choices:array(effectChoiceSchema,2000)};
 export const packActionSchema=union(

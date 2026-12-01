@@ -5,6 +5,7 @@ import {spawn} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {mkdir,readFile,writeFile} from 'node:fs/promises';
 import {createNewRun} from '../dist/src/run/start.js';
+import {COLLECTION_SPECTRAL} from '../dist/src/ui/collection-data.js';
 
 // Synthetic observations and literal documentary oracles; never use H2 to
 // generate its own expected values. This is not an observed Balatro session.
@@ -29,7 +30,8 @@ function fixture({money=20,jokers=[],consumables=[]}={}){
  return {schemaVersion:'confirmed-2',initialState:structuredClone(state),state,history:[]};
 }
 const modules=[
- 'dist/src/ui/app.js','dist/src/ui/storefront.js','dist/src/ui/pack-view.js','dist/src/advisor/decision.js',
+ 'dist/src/ui/app.js','dist/src/ui/storefront.js','dist/src/ui/pack-view.js','dist/src/ui/pack-hand-picker.js',
+ 'dist/src/ui/collection-data.js','dist/src/advisor/decision.js',
  'dist/src/rules/pack-shop.js','dist/src/rules/planet.js','dist/src/rules/shop.js','dist/src/rules/core.js',
  'dist/src/rules/generation-jokers.js','dist/src/state/pack-contract.js','dist/src/state/model.js',
  'dist/src/state/validation.js','dist/src/storage/confirmed-store.js','dist/src/storage/confirmed-record.js',
@@ -220,8 +222,44 @@ try{
  assert.deepEqual(saved.state.observed.handBases.value,{preset:'all-standard-level1'});
  pass('black-hole-observed-but-not-applied',{kind:'unsupported',money:16,levelsChanged:false,skipAllowed:true},{kind:'unsupported',money:16,levelsChanged:false,skipAllowed:true});await black.context.close();
 
- // 10. Illegal pack branches are explicit and preserve the complete record.
- const rejected=[{id:'buffoon-normal',price:4,money:3,pattern:/insuficiente|dinero|saldo/i},{id:'buffoon-normal',price:3,money:20,pattern:/precio|admitid|cobertura/i},{id:'spectral-normal',price:4,money:20,pattern:/Buffoon|Celestial|implementad|admite|cobertura/i}];
+ // 10. Spectral opens an observed hand and registers the exact deck instances as one action.
+ const spectralFixture=fixture();
+ for(const state of [spectralFixture.state,spectralFixture.initialState]){
+  const deck=state.observed.deck.value.cards;
+  deck.push({...deck.find(card=>card.instanceId==='AS'),instanceId:'AS-copy',edition:'foil',enhancement:'steel',seal:'blue'});
+ }
+ const spectral=await session(spectralFixture),e=spectral.page,spectralId=await add(e,'spectral-normal',4);await buy(e,spectralId);
+ await e.evaluate(()=>{location.hash='pack';});await e.locator('body[data-pack-open]').waitFor({state:'attached'});
+ saved=await record(e);assert.equal(saved.state.observed.money.value,16);assert.equal(saved.state.phaseData.context.heldCardIds.status,'unknown');
+ await openSlot(e,0);const firstSpectral=e.locator('[data-pack-spectral-index="0"]');
+ assert.deepEqual(await firstSpectral.locator('option').evaluateAll(options=>options.slice(1).map(option=>option.value)),COLLECTION_SPECTRAL.map(card=>card.id));
+ await firstSpectral.selectOption('c_aura');
+ before=await raw(e);count=await writes(e);
+ await e.locator('#pack-hand-open').click();
+ const handDialog=e.locator('#pack-hand-dialog'),handSave=handDialog.locator('#pack-observe-hand');
+ await handDialog.waitFor({state:'visible'});assert.equal(await handDialog.locator('[data-pack-hand-card]').count(),53);
+ const handIds=['QS','7D','AS-copy','2C','4H','9D','AS','5C'];
+ for(const cardId of handIds.slice(0,-1))await handDialog.locator(`[data-pack-hand-card="${cardId}"]`).click();
+ assert.equal(await handSave.isDisabled(),true);assert.equal(await raw(e),before);
+ await handDialog.locator('[data-pack-hand-card="5C"]').click();assert.equal(await handSave.isEnabled(),true);
+ assert.equal(await handDialog.locator('[data-pack-hand-card="KS"]').getAttribute('aria-disabled'),'true');
+ await e.evaluate(()=>window.__packFailWrite=true);await handSave.click();
+ assert.equal(await handDialog.isVisible(),true);assert.equal(await raw(e),before);assert.equal(await writes(e),count);
+ await e.evaluate(()=>window.__packFailWrite=false);await handSave.click();await handDialog.waitFor({state:'hidden'});
+ assert.equal(await e.locator('#confirmation').isVisible(),false);assert.equal(await writes(e),count+1);
+ saved=await record(e);assert.deepEqual(saved.state.phaseData.context.heldCardIds.value,handIds);
+ assert.deepEqual(await e.locator('#pack-hand-editor [data-pack-held]').evaluateAll(cards=>cards.map(card=>card.dataset.packHeld)),handIds);
+ await openSlot(e,0);assert.equal(await firstSpectral.inputValue(),'c_aura');
+ await openSlot(e,1);await e.locator('[data-pack-spectral-index="1"]').selectOption('c_hex');await observe(e);
+ saved=await record(e);content=saved.state.phaseData.context.contents.value;
+ assert.deepEqual(content.map(card=>[card.kind,card.catalogId]),[['spectral','c_aura'],['spectral','c_hex']]);
+ assert.deepEqual(saved.state.observed.deck,spectralFixture.state.observed.deck);
+ assert.equal(await e.locator(`[data-pack-choose="${content[0].entryId}"]`).isDisabled(),true);
+ await skip(e);saved=await record(e);assert.equal(saved.state.phase,'shop');assert.equal(saved.state.observed.money.value,16);
+ pass('spectral-observes-a-batched-hand-and-leaves-effects-pending',{cards:8,money:16,phase:'shop'},{cards:handIds.length,money:16,phase:'shop'});await spectral.context.close();
+
+ // 11. Illegal pack branches are explicit and preserve the complete record.
+ const rejected=[{id:'buffoon-normal',price:4,money:3,pattern:/insuficiente|dinero|saldo/i},{id:'buffoon-normal',price:3,money:20,pattern:/precio|admitid|cobertura/i}];
  for(const example of rejected){
   const input=fixture({money:example.money}),legacyPrice=example.id==='buffoon-normal'&&example.price===3;
   if(legacyPrice)for(const state of [input.state,input.initialState])state.observed.shop.value.packOffers=[{offerId:'legacy-mismatched-price',catalogId:example.id,price:known(3)}];
@@ -231,9 +269,9 @@ try{
   assert.equal(await raw(page),before);assert.equal(await writes(page),count);assert.match(await messages(page),example.pattern);
   if(await page.locator('#confirmation[open]').count())await page.locator('#dialog-cancel').click();await closeEditor(page);await current.context.close();
  }
- pass('insufficient-price-and-family-rejections',{rejected:3,mutations:0},{rejected:3,mutations:0});
+ pass('insufficient-money-and-price-rejections',{rejected:2,mutations:0},{rejected:2,mutations:0});
 
- // 11. Failed observation, opening and choice writes preserve state AND history.
+ // 12. Failed observation, opening and choice writes preserve state AND history.
  const quota=await session(),q=quota.page;before=await raw(q);await q.evaluate(()=>window.__packFailWrite=true);await prepare(q,'buffoon-normal');await q.locator('#store-item-save').click();
  assert.equal(await raw(q),before);assert.equal(await q.locator('.store-extra-tile[data-store-kind="pack"]').count(),0);assert.match(await messages(q),/guardar|almacenamiento|cuota|guardad/i);
  await q.evaluate(()=>window.__packFailWrite=false);await q.locator('#store-item-save').click();await editor(q).waitFor({state:'hidden'});const quotaId=(await record(q)).state.observed.shop.value.packOffers[0].offerId;
@@ -243,7 +281,7 @@ try{
  await q.evaluate(()=>window.__packFailWrite=false);await q.locator('#dialog-accept').click();await q.locator('#confirmation').waitFor({state:'hidden'});saved=await record(q);assert.equal(saved.state.observed.money.value,16);assert.equal(saved.state.observed.jokers.value.length,1);assert.equal(saved.state.phase,'shop');
  pass('quota-failures-preserve-whole-record-and-retry',{observationRollback:true,openingRollback:true,choiceRollback:true,retryJokers:1,money:16},{observationRollback:true,openingRollback:true,choiceRollback:true,retryJokers:1,money:16});await quota.context.close();
 
- // 12. Stale dialogs and repeated confirmation IDs cannot overwrite a newer run.
+ // 13. Stale dialogs and repeated confirmation IDs cannot overwrite a newer run.
  const stale=await session(),s=stale.page,staleId=await add(s,'buffoon-normal');await begin(s,staleId);await s.locator('#performed').check();
  const corrected=await s.evaluate(async({storeURL,key})=>{const {createConfirmedStore,analysisBinding}=await import(storeURL),store=createConfirmedStore(()=>localStorage),loaded=store.load();if(!loaded.ok)throw Error('load');const result=store.correct({confirmationId:'external-pack-balance',confirmed:true,expected:analysisBinding(loaded.value.state),updatedAt:'2026-10-17T19:00:00Z',patch:{money:{status:'known',source:'manual',value:19}},reason:'Synthetic current observed balance.'});if(!result.ok)throw Error(JSON.stringify(result.errors));return localStorage.getItem(key);},{storeURL:moduleURL('storage/confirmed-store.js'),key});
  await s.locator('#dialog-accept').click();assert.equal(await raw(s),corrected);assert.match(await messages(s),/cambi|revisi|recarga|recalcula/i);await s.locator('#dialog-cancel').click();await closeEditor(s);await reload(s);
@@ -252,21 +290,21 @@ try{
  assert.deepEqual(duplicate,{ok:false,code:'duplicate_confirmation',unchanged:true});
  pass('stale-dialog-and-duplicate-id',{externalMoney:19,openingMoney:15,duplicateRejected:true},{externalMoney:19,openingMoney:15,duplicateRejected:true});await stale.context.close();
 
- // 13. Undo recovers the open context and persists that local correction.
+ // 14. Undo recovers the open context and persists that local correction.
  const undo=await session(),u=undo.page,undoId=await add(u,'buffoon-normal');const beforeBuy=(await record(u)).state;await buy(u,undoId);await skip(u);assert.equal((await record(u)).state.phase,'shop');
  await u.locator('#shop-undo').click();saved=await record(u);assert.equal(saved.state.phase,'open_pack');assert.equal(saved.state.observed.money.value,16);assert.equal(saved.state.phaseData.context.contents.status,'unknown');await reload(u,true);
  saved=await record(u);assert.equal(saved.history.at(-1).kind,'undo');assert.deepEqual(saved.state.assumptions,beforeBuy.assumptions);
  pass('undo-recovers-persistent-open-context',{contextRestored:true,moneyAfterUndoSkip:16,historyRetained:true},{contextRestored:true,moneyAfterUndoSkip:16,historyRetained:true});await undo.context.close();
 
- // 14. Readonly/mobile, free Celestial and unresolved Hallucination stay explicit.
+ // 15. Readonly/mobile, free Celestial and unresolved Hallucination stay explicit.
  const writer=await session(),w=writer.page,writerId=await add(w,'buffoon-normal');before=await raw(w);const reader=await writer.context.newPage();watch(reader);await openWorkspace(reader,new URL('#table',origin.href).href);await reader.waitForFunction(()=>document.querySelector('#ownership')?.textContent.includes('Modo lectura'));await go(reader,'table');await shelf(reader);await tile(reader,writerId).locator('.store-extra-inspect').click();assert.equal(await reader.locator(`[data-pack-confirm="${writerId}"]`).isDisabled(),true);assert.equal(await raw(reader),before);await writer.context.close();
- const mobile=await session(fixture(),{width:390,height:844}),m=mobile.page,mobileId=await add(m,'celestial-normal');await buy(m,mobileId);await fillPlanets(m);assert.equal(await m.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);await m.locator('#pack-panel').screenshot({path:dir+'/mobile-content.png'});await observe(m);content=(await record(m)).state.phaseData.context.contents.value;await m.locator(`[data-pack-choose="${content[0].entryId}"]`).click();assert.equal(await m.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);await m.screenshot({path:dir+'/mobile-confirmation.png',fullPage:false});await finish(m);assert.equal((await record(m)).state.observed.money.value,16);await mobile.context.close();
+ const mobile=await session(fixture(),{width:390,height:844}),m=mobile.page,mobileId=await add(m,'celestial-normal');await buy(m,mobileId);assert.equal(await m.locator('#pack-hand-editor').count(),0);await fillPlanets(m);assert.equal(await m.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);await m.locator('#pack-panel').screenshot({path:dir+'/mobile-content.png'});await observe(m);content=(await record(m)).state.phaseData.context.contents.value;await m.locator(`[data-pack-choose="${content[0].entryId}"]`).click();assert.equal(await m.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);await m.screenshot({path:dir+'/mobile-confirmation.png',fullPage:false});await finish(m);assert.equal((await record(m)).state.observed.money.value,16);await mobile.context.close();
  const free=await session(fixture({jokers:[owned('astronomer','astronomer')]})),a=free.page,freeId=await add(a,'celestial-normal',0);await buy(a,freeId);assert.equal((await record(a)).state.observed.money.value,20);await skip(a);await free.context.close();
  const hallucination=await session(fixture({jokers:[owned('hallucination','hallucination')]})),h=hallucination.page,hId=await add(h,'buffoon-normal');before=await raw(h);await tile(h,hId).locator('.store-extra-inspect').click();const hb=h.locator(`[data-pack-confirm="${hId}"]`);if(await hb.isEnabled()){await hb.click();if(await h.locator('#confirmation[open]').count()){await h.locator('#performed').check();await h.locator('#dialog-accept').click();}}
  assert.equal(await raw(h),before);assert.match(await messages(h),/Hallucination|Alucinaci|resultado|azar|datos|outcome/i);assert.equal(await h.locator('#store-item-editor textarea,#confirmation textarea').count(),0,'Missing outcomes are explained without asking for technical JSON');await hallucination.context.close();
  pass('readonly-mobile390-astronomer-and-unresolved-outcome',{readonly:true,mobileOverflow:false,freeCelestialMoney:20,hallucinationUnchanged:true},{readonly:true,mobileOverflow:false,freeCelestialMoney:20,hallucinationUnchanged:true,physicalAndroid:false});
 
- assert.equal(report.cases.length,14);assert.deepEqual(report.pageErrors,[]);report.status='passed';await writeFile(dir+'/report.json',JSON.stringify(report,null,2)+'\n');
+ assert.equal(report.cases.length,15);assert.deepEqual(report.pageErrors,[]);report.status='passed';await writeFile(dir+'/report.json',JSON.stringify(report,null,2)+'\n');
  console.log('PASS SHOP02b',report.cases.length,'browser groups; synthetic observations, not gameplay');
 }catch(error){report.status='failed';report.error=error.stack||String(error);await writeFile(dir+'/report.json',JSON.stringify(report,null,2)+'\n');if(lastPage&&!lastPage.isClosed())await lastPage.screenshot({path:dir+'/failed.png',fullPage:true}).catch(()=>{});throw error;}
 finally{await browser?.close();server?.kill();}

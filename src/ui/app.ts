@@ -50,7 +50,7 @@ import {validateState,parseState} from '../state/validation.js';
 import {ENGINE_RULESET,GAME_VERSION,jokerDefinition,HAND_BASES,standardDeck} from '../catalog/initial.js';
 import {enumerateActions,applyShopAction} from '../rules/shop.js';
 import type {ShopAction} from '../rules/shop.js';
-import {applyPackAction} from '../rules/pack-shop.js';
+import {applyPackAction,packDrawsHand} from '../rules/pack-shop.js';
 import type {PackChange} from '../rules/pack-shop.js';
 import type {PackAction} from '../state/pack-contract.js';
 import {renderPackView,renderPackOutcome,packEntryLabel} from './pack-view.js';
@@ -204,7 +204,18 @@ function renderJourney(){
   if(base&&['blind_select','in_round','cashout','shop'].includes(base.state.phase)){const link=node('a',base.state.phase==='shop'?'Ver tienda':base.state.phase==='blind_select'?'Ver ciegas':'Ver cobro','button-link');link.href='#blind';$('run-journey').querySelector('.journey-actions')?.append(link);}
   if(base?.state.phase==='open_pack'){const link=node('a','Volver al sobre','button-link');link.href='#pack';$('run-journey').querySelector('.journey-actions')?.append(link);}
   let packHost=document.getElementById('pack-panel');if(!packHost){packHost=node('section');packHost.id='pack-panel';$('run-journey').after(packHost);}
-  renderPackView(packHost,{state:base?.state??null,writable:lock.owned&&!loadFailed,dirty,confirm:action=>base?confirmAction(action,base.state):'Primero registra una partida.',controlsChanged:updateOwnership});
+  renderPackView(packHost,{
+    state:base?.state??null,writable:lock.owned&&!loadFailed,dirty,
+    confirm:action=>base?confirmAction(action,base.state):'Primero registra una partida.',
+    recordHand:cardIds=>{
+      if(!expected)return 'Primero registra una partida.';
+      if(dirty||demoMode)return 'Vuelve a la partida registrada antes de guardar la mano.';
+      const saved=commit(()=>shopSession.confirm({confirmationId:uuid(),confirmed:true,expected,updatedAt:now(),action:{type:'observe_pack_hand',cardIds}}));
+      return saved?null:$('message').textContent||'No se pudo registrar la mano.';
+    },
+    controlsChanged:updateOwnership,
+    onRecommendation:blindScreen.setPackAdvice,
+  });
   if(location.hash==='#pack'&&packHost.hidden)location.hash=base?.state.phase==='shop'?'blind':'table';
   let tarotHost=document.getElementById('tarot-panel');if(!tarotHost){tarotHost=node('section');tarotHost.id='tarot-panel';packHost.after(tarotHost);}
   renderTarotView(tarotHost,{state:base?.state??null,writable:lock.owned&&!loadFailed,dirty,confirm:action=>base?confirmAction(action,base.state):'Primero registra una partida.',editConsumables:()=>$('inventory-consumables').click(),controlsChanged:updateOwnership});
@@ -672,7 +683,9 @@ function confirmAction(action:ConfirmableShopAction,state:GameState):string|null
   if(action.type==='buy_voucher'||isPackAction(action)||isShopConsumableAction(action))body.append(isPackAction(action)?renderPackOutcome(state,preview.value.state):renderImmediateConsequences(immediateConsequences(state,preview.value.state)),node('small','Reglas provisionales por inspección del ejecutable; falta contraste en partida.','muted'));
   if(isTarotAction(action)||isPackAction(action)&&'cardChanges'in preview.value&&Array.isArray(preview.value.cardChanges)&&preview.value.cardChanges.length>0)body.append(renderTarotOutcome(preview.value as TarotChange,!isPackAction(action)));
   if(isPackAction(action)){
-    if(action.type==='skip_open_pack'&&state.schemaVersion==='0.2'&&state.phase==='open_pack'&&state.phaseData.context?.catalogId.startsWith('arcana-')&&state.phaseData.context.heldCardIds?.status!=='known')body.append(node('small','La mano del sobre no está registrada: no se comprobó si Omitir estaba habilitado. Confirma únicamente la acción que realizaste.','notice'));
+    const context=state.schemaVersion==='0.2'&&state.phase==='open_pack'?state.phaseData.context:undefined;
+    if(action.type==='skip_open_pack'&&context?.heldCardIds?.status!=='known'&&packDrawsHand(BOOSTER_CATALOG.find(pack=>pack.id===context?.catalogId)?.family))
+      body.append(node('small','Confirma la omisión que viste en Balatro. La mano del sobre sigue pendiente de registrar.','notice'));
     const limits=node('details');limits.append(node('summary','Supuestos de esta acción'));for(const limit of (preview.value as PackChange).limitations)limits.append(node('small',limit));body.append(limits);
   }
   if(action.type==='observe_round_hand'||action.type==='observe_pack_hand')body.append(node('p','Cartas observadas: '+action.cardIds.join(', ')));
@@ -907,7 +920,16 @@ const blindScreen=mountBlindScreen({
   },
   details:()=>{location.hash='table';$('joker-candidates')?.scrollIntoView({block:'start'});}
  },
- lost:()=>{$('run-report-result')?.click();const outcome=$<HTMLSelectElement>('progress-outcome');if(outcome)outcome.value='lost';},skip:()=>$('run-skip-blind')?.click(),options:()=>{const dialog=$<HTMLDialogElement>('menu-settings');dialog.addEventListener('close',()=>$('blind-screen').focus(),{once:true});$('menu-options').click();}
+ skip:(binding,tag,orbitalHand)=>{
+  if(!record||record.state.revision!==binding.revision||record.state.runId!==binding.runId)return 'La partida cambió. Revisa la ciega antes de saltarla.';
+  if(dirty||!lock.owned||loadFailed)return 'Termina la edición o recupera el control de escritura antes de saltar.';
+  return commit(()=>store.progress({
+   confirmationId:uuid(),confirmed:true,expected:analysisBinding(record!.state),updatedAt:now(),
+   command:{type:'record_skip',...(tag?{tag}:{}),...(orbitalHand?{orbitalHand}:{})},
+   inventory:{unchanged:true}
+  }))?null:$('message').textContent||'No se pudo registrar el salto.';
+ },
+ lost:()=>{$('run-report-result')?.click();const outcome=$<HTMLSelectElement>('progress-outcome');if(outcome)outcome.value='lost';},options:()=>{const dialog=$<HTMLDialogElement>('menu-settings');dialog.addEventListener('close',()=>$('blind-screen').focus(),{once:true});$('menu-options').click();}
 });
 refreshBlindScreen=blindScreen.refresh;
 refreshRunDiagnosis=blindScreen.refreshDiagnosis;

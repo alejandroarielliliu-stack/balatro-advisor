@@ -186,7 +186,44 @@ try{
  await q.locator('#blind-compare').click();assert.equal(await plan.inputValue(),'unknown','New observations invalidate the previous answer');
  await detail.waitFor();
  assert.equal(await detail.getAttribute('data-preferred'),'none');assert.equal(await raw(q),afterTag);
+ // Direct skip on Small with Economy ($40 -> +$40 -> $80) opens no confirmation dialog and advances to Big Blind:
+ await q.locator('#dialog-accept').click();await q.locator('#confirmation').waitFor({state:'hidden'});
+ await q.locator('#blind-skip-small').click();
+ assert.equal(await q.locator('#confirmation').isVisible(),false,'Skipping never opens Registré el salto');
+ assert.equal(await q.locator('#blind-money').innerText(),'$80');
+ assert.equal((await record(q)).state.observed.nextBlind.value.kind,'big');
+ assert.equal((await record(q)).state.observed.jokerContext.value.blindsSkipped.value,1);
+ assert.equal(await q.locator('#blind-tags').isHidden(),true,'Immediate Economy tag is applied, not queued');
+ // Big Blind already had tag_rare observed: skipping Big queues tag_rare in the bottom-right corner and advances to Boss:
+ await q.locator('#blind-skip-big').click();
+ assert.equal(await q.locator('#confirmation').isVisible(),false);
+ assert.equal((await record(q)).state.observed.nextBlind.value.kind,'boss');
+ assert.equal((await record(q)).state.observed.jokerContext.value.blindsSkipped.value,2);
+ await q.locator('#blind-tags [data-queued-tag="tag_rare"]').waitFor({state:'visible'});
+ const [stageBox,deckBox,tagBox]=await q.locator('.blind-stage,#blind-deck,#blind-tags').evaluateAll(elements=>elements.map(e=>e.getBoundingClientRect()));
+ assert.ok(tagBox.x>=deckBox.x+deckBox.width-2&&tagBox.x+tagBox.width<=stageBox.x+stageBox.width+1&&tagBox.y+tagBox.height<=stageBox.y+stageBox.height+1,'Queued tag stack sits in the bottom-right corner beside the deck');
  await compared.context.close();pass('economy-skip-and-play-in-scene-and-detail-without-ever-skipping-or-paying');
+
+ // Skipping when no tag was transcribed yet opens the visual tag picker and completes in one click; Speed Tag uses incremented skips:
+ const directSkip=await session({width:1920,height:1200}),ds=directSkip.page;await start(ds,'red');
+ await ds.locator('#blind-skip-small').click();
+ assert.equal(await ds.locator('#confirmation').isVisible(),false);
+ await ds.locator('#blind-picker').waitFor({state:'visible'});
+ await ds.locator('[data-tag-choice=tag_double]').click();
+ await ds.locator('#blind-picker').waitFor({state:'hidden'});
+ assert.equal((await record(ds)).state.observed.nextBlind.value.kind,'big');
+ assert.equal((await record(ds)).state.observed.jokerContext.value.blindsSkipped.value,1);
+ await ds.locator('#blind-tags [data-queued-tag="tag_double"]').waitFor({state:'visible'});
+ // Now skip Big with Speed Tag (tag_skip): 1->2 skips, doubled by Double Tag => 2 * (5 * 2) = +$20 ($4 -> $24), consuming Double Tag:
+ await ds.locator('#blind-skip-big').click();
+ await ds.locator('#blind-picker').waitFor({state:'visible'});
+ await ds.locator('[data-tag-choice=tag_skip]').click();
+ await ds.locator('#blind-picker').waitFor({state:'hidden'});
+ assert.equal(await ds.locator('#blind-money').innerText(),'$24');
+ assert.equal((await record(ds)).state.observed.nextBlind.value.kind,'boss');
+ assert.equal((await record(ds)).state.observed.jokerContext.value.blindsSkipped.value,2);
+ assert.equal(await ds.locator('#blind-tags').isHidden(),true,'Double Tag was consumed by Speed Tag');
+ await directSkip.context.close();pass('direct-skip-without-modal-queues-tags-in-bottom-right-and-applies-speed-and-double-automatically');
 
  const generated=createNewRun({runId:'unknown-blind-ui',updatedAt:'2026-11-07T18:00:00Z',deckId:'red',profileConfirmed:true});assert.equal(generated.ok,true);const unknownState=generated.value;unknownState.observed.nextBlind={status:'unknown',reason:'Synthetic resumed game with unknown current blind.'};const unknownRaw=JSON.stringify({schemaVersion:'confirmed-2',initialState:unknownState,state:unknownState,history:[]});
  const missing=await session(undefined,unknownRaw),u=missing.page;await u.locator('#menu-play').click();await u.locator('#setup-tab-continue').click();await u.locator('#setup-play').click();await u.waitForFunction(()=>document.body.dataset.view==='blind');assert.equal(await u.locator('#blind-ante').innerText(),'—/8');assert.deepEqual(await u.locator('.blind-score-target').allTextContents(),['—','—','—']);assert.equal(await u.locator('[data-tag-slot=small]').isDisabled(),true);assert.equal(await raw(u),unknownRaw);await missing.context.close();

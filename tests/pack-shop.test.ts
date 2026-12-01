@@ -42,7 +42,26 @@ test('Seis sobres pagan 4/6/8, abren sin inventar cartas y conservan la tienda o
 test('Dinero insuficiente, precio distinto y ofertas ajenas rechazan sin modificar entrada',()=>{
  const poor=fixture();poor.observed.money=known(3);rejection(poor,{type:'buy_pack',offerId:'pack'},'insufficient_money');
  rejection(fixture('buffoon-normal',3),{type:'buy_pack',offerId:'pack'},'unsupported_price');
- rejection(fixture('spectral-normal'),{type:'buy_pack',offerId:'pack'},'unsupported_pack');rejection(fixture(),{type:'buy_pack',offerId:'absent'},'missing_offer');
+ rejection(fixture('unknown-pack'),{type:'buy_pack',offerId:'pack'},'unsupported_pack');rejection(fixture(),{type:'buy_pack',offerId:'absent'},'missing_offer');
+});
+test('Espectral cobra la apertura, registra la mano del tamaño real y conserva sus efectos pendientes',()=>{
+ const state=fixture('spectral-normal');
+ state.observed.resources.handSize=known(9);
+ const opened=buy(state),cards=['AS','KS','QS','JS','10S','9S','8S','7S','6S'];
+ assert.equal(fact(opened.observed.money),16);assert.equal(context(opened).heldCardIds?.status,'unknown');
+ assert.equal(context(opened).contents.status,'unknown');assert.equal(context(opened).remainingChoices,1);
+ rejection(opened,{type:'observe_pack_hand',cardIds:cards.slice(0,8)},'incomplete_pack_hand');
+ rejection(opened,{type:'observe_pack_hand',cardIds:[...cards.slice(0,8),cards[0]!]},'duplicate_id');
+ rejection(buy(fixture('celestial-normal')),{type:'observe_pack_hand',cardIds:cards.slice(0,8)},'incompatible_pack_action');
+ const withHand=changed(opened,{type:'observe_pack_hand',cardIds:cards});
+ const contents:PackEntry[]=[{entryId:'aura',kind:'spectral',catalogId:'c_aura'},{entryId:'hex',kind:'spectral',catalogId:'c_hex'}];
+ rejection(withHand,{type:'observe_pack',contents:[contents[0]!,{entryId:'fake',kind:'spectral',catalogId:'c_fool'}]},'unsupported_spectral');
+ const recorded=changed(withHand,{type:'observe_pack',contents});
+ assert.deepEqual(fact(context(recorded).heldCardIds!),cards);assert.deepEqual(fact(context(recorded).contents),contents);
+ assert.deepEqual(recorded.observed.deck,state.observed.deck);assert.equal(fact(recorded.observed.money),16);
+ rejection(recorded,{type:'choose_pack_item',entryId:'aura'},'unsupported_pack_item');
+ const skipped=changed(recorded,{type:'skip_open_pack'});
+ assert.equal(skipped.phase,'shop');assert.equal(fact(skipped.observed.money),16);assert.deepEqual(skipped.observed.deck,state.observed.deck);
 });
 test('Crédito físico permite saldo -20, pero Blueprint no concede crédito',()=>{
  const state=fixture();add(state,'credit_card');state.observed.money=known(-16);assert.equal(fact(buy(state).observed.money),-20);

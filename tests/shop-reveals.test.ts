@@ -64,13 +64,15 @@ test('Distingue precio ausente, operación no implementada, fondos insuficientes
   observed(state.observed.jokerContext).visibleRerollCost = missing;
   observed(state.observed.shop).packOffers = [
     {offerId: 'unknown', catalogId: 'arcana-normal', price: missing},
-    {offerId: 'unsupported', catalogId: 'spectral-normal', price: known(4)},
+    {offerId: 'spectral', catalogId: 'spectral-normal', price: known(4)},
+    {offerId: 'unsupported', catalogId: 'unidentified-pack', price: known(4)},
     {offerId: 'expensive', catalogId: 'buffoon-mega', price: known(8)},
     {offerId: 'mismatch', catalogId: 'buffoon-normal', price: known(3)},
   ];
   assert.deepEqual(inspectShopReveals(state).map(option => [option.status, option.moneyAfter, option.conditional]), [
     ['unknown', null, false],
     ['unknown', null, false],
+    ['affordable', 2, false],
     ['unsupported', null, false],
     ['unaffordable', null, false],
     ['unsupported', null, false],
