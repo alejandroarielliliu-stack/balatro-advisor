@@ -43,6 +43,42 @@ test('Doble duplica el próximo cupón y solo uno se aplica al entrar en cada ti
  assert.deepEqual(quote.consumedPricingTags,[]);assert.deepEqual(state,before);assert.equal(input.jokers[0]!.price,null);
 });
 
+test('Inusual y Rara se gastan al abrir la tienda y sus efectos quedan en la primera oferta',()=>{
+ let round=start();
+ round.observed.jokerContext=known({tags:known(['tag_rare','tag_uncommon','tag_rare','tag_investment'])});
+ round=progress(round,{type:'enter_round'});
+ const cashout=progress(round,{type:'report_result',outcome:'won'});
+ const openings=[progress(round,{type:'record_cashout',amount:5,jokerUpdates:[]}),progress(cashout,{type:'collect_cashout',money:9})];
+ for(const opened of openings){
+  assert.deepEqual(queue(opened),['tag_investment']);
+  assert.equal(opened.observed.shop.status,'known');
+  if(opened.observed.shop.status!=='known')throw Error('Faltan los precios de apertura.');
+  assert.deepEqual(opened.observed.shop.value.pricingTags,['tag_rare','tag_uncommon','tag_rare']);
+ }
+
+ const opened=openings[0]!;
+ const input=shelf(opened);input.jokers=[item('rare','blueprint'),item('uncommon','stencil')];
+ const quote=normalizeShopSnapshot(opened,input);
+ assert.deepEqual(quote.snapshot.jokers.map(offer=>offer.price),[0,0]);
+ assert.deepEqual(quote.consumedPricingTags,[]);
+ assert.deepEqual(quote.pricingTags,['tag_rare']);
+
+ const memory=new MemoryStorage(),store=createShopSessionStore(()=>memory);
+ success(createConfirmedStore(()=>memory).initialize(opened));
+ const saved=success(store.observeJokerOffers({confirmationId:'opening-offers',confirmed:true,expected:analysisBinding(opened),updatedAt:time,shopId:input.id,
+  offers:quote.snapshot.jokers.map(offer=>({offerId:offer.offerId,catalogId:offer.catalogId,label:offer.catalogId,kind:'joker',edition:known(offer.edition),stickers:known(offer.stickers),price:known(offer.price!),couponed:offer.couponed!})),pricingTags:quote.pricingTags,consumedPricingTags:quote.consumedPricingTags})).state;
+ if(saved.schemaVersion!=='0.2')throw Error('La tienda usa el estado 0.2.');
+ assert.deepEqual(queue(saved),['tag_investment']);
+ const reloaded=success(store.load())?.state;
+ if(reloaded?.schemaVersion!=='0.2')throw Error('Falta la tienda guardada.');
+ assert.deepEqual(normalizeShopSnapshot(reloaded,input).snapshot.jokers.map(offer=>offer.price),[0,0]);
+
+ const rerolled=progress(reloaded,{type:'record_reroll',money:4});
+ const renewed=shelf(rerolled);renewed.jokers=[item('new-rare','brainstorm'),item('new-uncommon','stencil')];
+ assert.deepEqual(normalizeShopSnapshot(rerolled,renewed).snapshot.jokers.map(offer=>offer.price),[10,8]);
+ assert.deepEqual(queue(rerolled),['tag_investment']);
+});
+
 test('rareza y edición consumen una recompensa por oferta; consultar no modifica la cola',()=>{
  let state=progress(start(),{type:'enter_round'});state=progress(state,{type:'record_cashout',amount:5,jokerUpdates:[]});
  state.observed.jokerContext=known({tags:known(['tag_rare','tag_negative'])});

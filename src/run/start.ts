@@ -27,7 +27,8 @@ export function createNewRun(input:unknown):Result<GameStateV02>{
     Array.from({length:count},(_,index)=>({
       instanceId:`starting:${id}:${index+1}`,catalogId:id,kind,edition:'base' as const,sellValue:id==='c_hex'?2:1,
     })));
-  const result:GameStateV02={...state,rulesetId:ENGINE_RULESET,phase:'blind_select',phaseData:{skipTag:missing('El tag de esta ciega no se ha transcrito.')}};
+  const result:GameStateV02={...state,rulesetId:ENGINE_RULESET,phase:'blind_select',
+    phaseData:{skipTag:missing('El tag de esta ciega no se ha transcrito.')},skipTagTotals:{handsPlayed:preset(0),unusedDiscards:preset(0)}};
   result.observed={...state.observed,gameVersion:preset(GAME_VERSION),gamePlatform:preset('pc-steam'),modsPresent:preset(false),
     deckId:preset(r.deckId),stakeId:preset(stakeId),money:preset(deck.startingMoney),
     nextBlind:preset({ante:1,kind:'small',bossId:preset('none'),target:preset(blind.target),reward:preset(blind.reward)}),

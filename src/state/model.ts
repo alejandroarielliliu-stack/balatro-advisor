@@ -17,6 +17,7 @@ export type GameStateLegacy = GameStateV01;
 
 const count = integer(0);
 const blindRef = object({ ante: integer(1), kind: enumeration('small', 'big', 'boss') });
+const skipTagTotalsSchema=object({handsPlayed:fact(count),unusedDiscards:fact(count)});
 /** Visible skip rewards, keyed by their actual blind; observing one grants nothing. */
 export const orbitalHandSchema=fact(enumeration(...Object.keys(HAND_BASES) as HandId[]));
 export const blindTagObservationSchema=object({ante:integer(1,8),kind:enumeration('small','big'),tag:fact(text())},{orbitalHand:orbitalHandSchema});
@@ -30,7 +31,7 @@ export const phaseDataSchemas = {
     blind: fact(blindRef), handsRemaining: fact(count), discardsRemaining: fact(count),
     score: fact(count), heldCardIds: fact(array(text(), 100))
   }),
-  cashout: object({ blind: fact(blindRef), amount: fact(integer()) }),
+  cashout: object({ blind: fact(blindRef), amount: fact(integer()) },{handsPlayed:count,discardsRemaining:count}),
   shop: object({ origin: fact(blindRef) }),
   open_pack: object({ packId: fact(text()), returnTo: enumeration('blind_select', 'shop') },{context:packContextSchema}),
   finished: object({ outcome: enumeration('won', 'lost', 'stopped'), reason: fact(text(1000)) })
@@ -44,13 +45,19 @@ export type VoucherOffer=Infer<typeof voucherOfferSchema>;
 type LegacyShop=Extract<GameStateV01['observed']['shop'],{status:'known'}>['value'];
 export const offerCountersSchema=record(fact(integer()));
 export type CurrentShopOffer=LegacyShop['cardOffers'][number] & {counters?:Record<string,Fact<number>>;couponed?:boolean};
-export type CurrentShop=Omit<LegacyShop,'cardOffers'> & {cardOffers:CurrentShopOffer[];voucherOffers?:VoucherOffer[];packOffers?:PackOffer[];pricingTags?:string[]};
+export type CurrentShop=Omit<LegacyShop,'cardOffers'> & {
+  cardOffers:CurrentShopOffer[];voucherOffers?:VoucherOffer[];packOffers?:PackOffer[];pricingTags?:string[];
+  /** This shop's remaining rarity price effects are already spent from the run queue. */
+  rarityTagsSpentOnEntry?:boolean;
+};
 export type GameStateV02 = Omit<GameStateV01, 'schemaVersion' | 'phase' | 'observed'> & {
   schemaVersion: '0.2';
   /** Manually supplied reference only; never an RNG input or inferred game data. */
   seed?: string;
   /** Optional for existing saves. Separate from the current phase's skipTag. */
   blindTags?: BlindTagObservation[];
+  /** Whole-run stats for monetary skip rewards. Missing in older saves. */
+  skipTagTotals?:Infer<typeof skipTagTotalsSchema>;
   observed:Omit<GameStateV01['observed'],'shop'> & {shop:Fact<CurrentShop>};
 } & PhaseState;
 export type GameState = GameStateV01 | GameStateV02;
@@ -63,8 +70,9 @@ export function legacyShape(value:Record<string,unknown>):Record<string,unknown>
  delete (base as Record<string,unknown>).phaseData;
   delete (base as Record<string,unknown>).seed;
   delete (base as Record<string,unknown>).blindTags;
+  delete (base as Record<string,unknown>).skipTagTotals;
  if(isObject(value.observed)&&isObject(value.observed.shop)&&value.observed.shop.status==='known'&&isObject(value.observed.shop.value)){
-  const shop={...value.observed.shop.value};delete shop.voucherOffers;delete shop.packOffers;delete shop.pricingTags;
+  const shop={...value.observed.shop.value};delete shop.voucherOffers;delete shop.packOffers;delete shop.pricingTags;delete shop.rarityTagsSpentOnEntry;
   if(Array.isArray(shop.cardOffers))shop.cardOffers=shop.cardOffers.map(offer=>{
    if(!isObject(offer))return offer;
    const copied={...offer};delete copied.counters;delete copied.couponed;return copied;
@@ -79,6 +87,7 @@ export const currentGameStateSchema: Schema<GameStateV02> = {
     if (!isObject(value)) return issue(errors, path, 'object', 'Se requiere un objeto.');
     let valid = enumeration('0.2').check(value.schemaVersion, `${path}.schemaVersion`, errors);
     if (Object.hasOwn(value,'seed') && !text(64).check(value.seed, `${path}.seed`, errors)) valid = false;
+    if(Object.hasOwn(value,'skipTagTotals')&&!skipTagTotalsSchema.check(value.skipTagTotals,`${path}.skipTagTotals`,errors))valid=false;
     if(Object.hasOwn(value,'blindTags')){
       if(!array(blindTagObservationSchema,48).check(value.blindTags,`${path}.blindTags`,errors))valid=false;
       else{
@@ -114,6 +123,7 @@ export const currentGameStateSchema: Schema<GameStateV02> = {
       }
     }
     if(isObject(value.observed)&&isObject(value.observed.shop)&&value.observed.shop.status==='known'&&isObject(value.observed.shop.value)&&Object.hasOwn(value.observed.shop.value,'pricingTags')&&!array(text(),100).check(value.observed.shop.value.pricingTags,`${path}.observed.shop.value.pricingTags`,errors))valid=false;
+    if(isObject(value.observed)&&isObject(value.observed.shop)&&value.observed.shop.status==='known'&&isObject(value.observed.shop.value)&&Object.hasOwn(value.observed.shop.value,'rarityTagsSpentOnEntry')&&!boolean.check(value.observed.shop.value.rarityTagsSpentOnEntry,`${path}.observed.shop.value.rarityTagsSpentOnEntry`,errors))valid=false;
     const base=legacyShape(value);
     if (!legacyGameStateSchema.check(base, path, errors)) valid = false;
     return valid;

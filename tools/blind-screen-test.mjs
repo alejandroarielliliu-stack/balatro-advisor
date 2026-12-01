@@ -225,6 +225,103 @@ try{
  assert.equal(await ds.locator('#blind-tags').isHidden(),true,'Double Tag was consumed by Speed Tag');
  await directSkip.context.close();pass('direct-skip-without-modal-queues-tags-in-bottom-right-and-applies-speed-and-double-automatically');
 
+ const queuedRun=createNewRun({runId:'queued-tag-removal',updatedAt:'2026-11-07T18:00:00Z',deckId:'red',profileConfirmed:true});
+ assert.equal(queuedRun.ok,true);
+ queuedRun.value.observed.jokerContext.value.tags.value=['tag_foil'];
+ const queuedSave=JSON.stringify({schemaVersion:'confirmed-2',initialState:queuedRun.value,state:queuedRun.value,history:[]});
+ const queued=await session({width:1920,height:1200},queuedSave),qt=queued.page;
+ await qt.locator('#menu-play').click();await qt.locator('#setup-tab-continue').click();await qt.locator('#setup-play').click();
+ for(const [kind,id] of [['small','tag_double'],['big','tag_rare']]){
+  await tag(qt,kind,id);await qt.locator(`#blind-skip-${kind}`).click();
+ }
+ const rare=qt.locator('#blind-tags [data-queued-tag="tag_rare"] button');
+ assert.equal(await rare.count(),2);
+ const beforeRemoval=await raw(qt);
+ await rare.first().click();assert.equal(await raw(qt),beforeRemoval,'A single click leaves the tag intact');
+ await qt.evaluate(()=>window.__blindFail=true);
+ await rare.first().dblclick();assert.equal(await raw(qt),beforeRemoval);assert.equal(await rare.count(),2);
+ assert.match(await qt.locator('#blind-screen-error').innerText(),/guardar|almacenamiento/i);
+ await qt.evaluate(()=>window.__blindFail=false);
+ await rare.first().dblclick();assert.equal(await rare.count(),1);
+ const afterRemoval=await record(qt);
+ assert.deepEqual(afterRemoval.state.observed.jokerContext.value.tags.value,['tag_foil','tag_rare']);
+ assert.equal(afterRemoval.state.observed.jokerContext.value.blindsSkipped.value,2);
+ assert.equal(afterRemoval.history.at(-1).kind,'correction');
+ await qt.locator('#blind-select-boss').click();await qt.locator('#round-cashout-amount').fill('5');
+ await qt.locator('#round-cashout-submit').click();await qt.locator('#game-shop').waitFor({state:'visible'});
+ assert.equal(await rare.count(),0,'The remaining Rare Tag is spent when the shop opens');
+ const foil=qt.locator('#blind-tags [data-queued-tag="tag_foil"] button');
+ assert.equal(await foil.isVisible(),true,'Opening a shop keeps unrelated tags with deferred effects');
+ assert.deepEqual((await record(qt)).state.observed.shop.value.pricingTags,['tag_foil','tag_rare']);
+ await foil.dblclick();
+ assert.deepEqual((await record(qt)).state.observed.jokerContext.value.tags.value,[]);
+ assert.deepEqual((await record(qt)).state.observed.shop.value.pricingTags,['tag_rare'],'Removing a pending edition tag also cancels its unassigned price effect');
+ await queued.context.close();pass('queued-tags-remove-one-copy-on-double-click-and-rare-expires-on-shop-entry');
+
+ // Manual/Garbage without round history prompt for observed post-skip balance; Top-up records Common Jokers (or skips immediately when full):
+ const specialSkip=await session({width:1280,height:720}),sp=specialSkip.page;
+ await start(sp,'red');
+ // Play Ante 1 Small with quick Cash Out (no handsPlayed recorded -> skipTagTotals.handsPlayed becomes unknown):
+ await sp.locator('#blind-select-small').click();
+ await sp.locator('#round-cashout-amount').fill('4');
+ await sp.locator('#round-cashout-submit').click();
+ await sp.locator('#game-shop').waitFor({state:'visible'});
+ await sp.locator('#game-shop-next').click();
+ await sp.waitForFunction(()=>document.querySelector('#blind-screen')?.dataset.mode==='select');
+ // Observe Manual (tag_handy) on Big Blind and click Saltar ciega -> asks for observed balance after skip:
+ await tag(sp,'big','tag_handy');
+ await sp.locator('#blind-skip-big').click();
+ await sp.locator('#blind-picker #blind-skip-money').waitFor({state:'visible'});
+ await sp.locator('#blind-picker button[type="submit"]').click();
+ assert.equal(await sp.locator('#blind-skip-money').getAttribute('aria-invalid'),'true');
+ await sp.locator('#blind-skip-money').fill('15');
+ assert.equal(await sp.locator('#blind-skip-money').getAttribute('aria-invalid'),null);
+ await sp.locator('#blind-picker button[type="submit"]').click();
+ await sp.locator('#blind-picker').waitFor({state:'hidden'});
+ assert.equal(await sp.locator('#blind-money').innerText(),'$15');
+ assert.equal((await record(sp)).state.observed.nextBlind.value.kind,'boss');
+ // Clear Boss Blind and advance to Ante 2 Small Blind to test Recarga (tag_top_up):
+ await sp.locator('#blind-select-boss').click();
+ await sp.locator('#round-cashout-amount').fill('5');
+ await sp.locator('#round-cashout-submit').click();
+ await sp.locator('#game-shop').waitFor({state:'visible'});
+ await sp.locator('#game-shop-next').click();
+ await sp.waitForFunction(()=>document.querySelector('#blind-screen')?.dataset.mode==='select');
+ await tag(sp,'small','tag_top_up');
+ await sp.locator('#blind-skip-small').click();
+ await sp.locator('#blind-picker .top-up-picker').waitFor({state:'visible'});
+ assert.equal(await sp.locator('#blind-top-up-save').isDisabled(),true,'Top-up requires selecting the Common Jokers created');
+ const firstChoice=sp.locator('.top-up-choice').first();
+ await firstChoice.hover();
+ assert.notEqual(await firstChoice.evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(255, 151, 130)','Top-up choices do not inherit salmon hover');
+ await sp.locator('#blind-top-up-search').fill('juggler');
+ await sp.locator('[data-top-up-joker="juggler"]').click();
+ await sp.locator('.top-up-row select').first().selectOption('negative');
+ await sp.locator('#blind-top-up-search').fill('green');
+ await sp.locator('[data-top-up-joker="green_joker"]').click();
+ assert.equal(await sp.locator('#blind-top-up-save').isDisabled(),false);
+ await sp.locator('#blind-top-up-save').click();
+ await sp.locator('#blind-picker').waitFor({state:'hidden'});
+ assert.equal(await sp.locator('#blind-jokers .blind-tray-count').innerText(),'2/6');
+ assert.equal((await record(sp)).state.observed.nextBlind.value.kind,'big');
+ await specialSkip.context.close();
+
+ // Full Joker slots skip tag_top_up immediately without opening #blind-picker:
+ const fullTopUpRun=createNewRun({runId:'top-up-full-slots',updatedAt:'2026-11-07T18:00:00Z',deckId:'red',profileConfirmed:true});
+ assert.equal(fullTopUpRun.ok,true);
+ fullTopUpRun.value.observed.resources.jokerSlots={status:'known',source:'manual',value:1};
+ fullTopUpRun.value.observed.jokers={status:'known',source:'manual',value:[{instanceId:'full-1',catalogId:'joker',edition:{status:'known',source:'manual',value:'base'},stickers:{status:'known',source:'manual',value:[]},sellValue:{status:'known',source:'manual',value:1},counters:{}}]};
+ fullTopUpRun.value.phaseData.skipTag={status:'known',source:'manual',value:'tag_top_up'};
+ const fullSave=JSON.stringify({schemaVersion:'confirmed-2',initialState:fullTopUpRun.value,state:fullTopUpRun.value,history:[]});
+ const fullSession=await session({width:1280,height:720},fullSave),fp=fullSession.page;
+ await fp.locator('#menu-play').click();await fp.locator('#setup-tab-continue').click();await fp.locator('#setup-play').click();
+ await fp.waitForFunction(()=>document.body.dataset.view==='blind');
+ await fp.locator('#blind-skip-small').click();
+ assert.equal(await fp.locator('#blind-picker').isVisible(),false,'Full slots skip Top-up directly without opening picker');
+ assert.equal((await record(fp)).state.observed.nextBlind.value.kind,'big');
+ await fullSession.context.close();
+ pass('manual-skip-balance-prompt-and-top-up-joker-registration');
+
  const generated=createNewRun({runId:'unknown-blind-ui',updatedAt:'2026-11-07T18:00:00Z',deckId:'red',profileConfirmed:true});assert.equal(generated.ok,true);const unknownState=generated.value;unknownState.observed.nextBlind={status:'unknown',reason:'Synthetic resumed game with unknown current blind.'};const unknownRaw=JSON.stringify({schemaVersion:'confirmed-2',initialState:unknownState,state:unknownState,history:[]});
  const missing=await session(undefined,unknownRaw),u=missing.page;await u.locator('#menu-play').click();await u.locator('#setup-tab-continue').click();await u.locator('#setup-play').click();await u.waitForFunction(()=>document.body.dataset.view==='blind');assert.equal(await u.locator('#blind-ante').innerText(),'—/8');assert.deepEqual(await u.locator('.blind-score-target').allTextContents(),['—','—','—']);assert.equal(await u.locator('[data-tag-slot=small]').isDisabled(),true);assert.equal(await raw(u),unknownRaw);await missing.context.close();
  const large=structuredClone(generated.value);large.observed.nextBlind={status:'known',source:'manual',value:{ante:1,kind:'small',bossId:{status:'known',source:'manual',value:'none'},target:{status:'known',source:'manual',value:300},reward:{status:'known',source:'manual',value:1000000000}}};const largeRaw=JSON.stringify({schemaVersion:'confirmed-2',initialState:large,state:large,history:[]});

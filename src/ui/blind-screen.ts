@@ -19,6 +19,10 @@ import type {RoundCashoutSubmission} from './round-cashout-view.js';
 import {mountGameShop} from './game-shop-view.js';
 import {currentShopPlan} from './shop-plan-view.js';
 import {observedOrbitalHand} from '../run/progress.js';
+import type {SkipObservations} from '../run/progress.js';
+import {TOP_UP_TAG,topUpRoom} from '../run/record-top-up.js';
+import {quoteSkipMoney} from '../run/skip-money.js';
+import {topUpObservationView} from './blind-top-up-view.js';
 import {handNames} from './full-joker-data.js';
 import type {RunDiagnosisView} from './run-diagnosis-client.js';
 
@@ -33,9 +37,10 @@ export interface BlindScreenOptions {
  snapshot():{state:GameState|null;writable:boolean;dirty:boolean};
  diagnosis():RunDiagnosisView;
  observeTag(kind:'small'|'big',tag:string|null,binding:ObservationBinding,orbitalHand?:HandId):string|null;
+ removeQueuedTag(index:number,tagId:string,binding:ObservationBinding):string|null;
  observeBoss(id:string,binding:ObservationBinding):string|null;
  select(binding:ObservationBinding):string|null;
- skip(binding:ObservationBinding,tag?:string,orbitalHand?:HandId):string|null;
+ skip(binding:ObservationBinding,tag?:string,orbitalHand?:HandId,observations?:SkipObservations):string|null;
  cashout(submission:RoundCashoutSubmission,binding:ObservationBinding):string|null;
  shop:Parameters<typeof mountGameShop>[1];
  compareBlind():void;
@@ -75,15 +80,15 @@ export function mountBlindScreen(options:BlindScreenOptions){
  const picker=el('dialog','','blind-picker');picker.id='blind-picker';const heading=el('h2'),close=el('button','Volver','blind-picker-back');heading.id='blind-picker-title';heading.tabIndex=-1;picker.setAttribute('aria-labelledby',heading.id);close.type='button';const grid=el('div','','blind-picker-grid'),pickerError=el('p','','error');pickerError.setAttribute('role','alert');picker.append(heading,grid,pickerError,close);host.append(picker);close.onclick=()=>picker.close();
  picker.addEventListener('click',e=>{if(e.target===picker){const r=picker.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)picker.close();}});
  let returnFocus:HTMLElement|null=null,returnSelector='';picker.addEventListener('close',()=>{if(returnFocus?.isConnected)returnFocus.focus();else host.querySelector<HTMLElement>(returnSelector||'[data-tag-slot],#blind-boss-picker')?.focus();});
- function openPicker(kind:Kind,button:HTMLElement,state:GameState,skipAfterChoose=false,orbitalOnly=false){
+ function openPicker(kind:Kind,button:HTMLElement,state:GameState,skipAfterChoose=false,mode:'tags'|'orbital'|'money'|'topup'='tags'){
   const pickerTitle=kind==='boss'?'Jefe que aparece en tu partida':skipAfterChoose?'Etiqueta al saltar la ciega '+(kind==='small'?'pequeña':'grande'):'Etiqueta de la ciega '+(kind==='small'?'pequeña':'grande');
   returnFocus=button;returnSelector=kind==='boss'?'#blind-boss-picker':skipAfterChoose?'[data-active="true"] .blind-select:not(:disabled)':`[data-tag-slot=${kind}]`;grid.replaceChildren();pickerError.textContent='';heading.textContent=pickerTitle;close.onclick=()=>picker.close();
   const binding={runId:state.runId,revision:state.revision};
-  const choose=(id:string|null,orbitalHand?:HandId)=>{
+  const choose=(id:string|null,orbitalHand?:HandId,observations?:SkipObservations)=>{
    const problem=kind==='boss'
     ?options.observeBoss(id??'',binding)
     :skipAfterChoose
-     ?options.skip(binding,id??undefined,orbitalHand)
+     ?options.skip(binding,id??undefined,orbitalHand,observations)
      :options.observeTag(kind,id,binding,orbitalHand);
    if(problem){pickerError.textContent=problem;return;}
    if(skipAfterChoose)returnFocus=null;
@@ -95,7 +100,7 @@ export function mountBlindScreen(options:BlindScreenOptions){
    b.append(blindArt(boss.artId,boss.name),text);b.onclick=()=>choose(boss.id);grid.append(b);}
   else {
    const renderOrbitalHands=()=>{
-    grid.replaceChildren();pickerError.textContent='';heading.textContent='Mano de la etiqueta orbital';close.onclick=orbitalOnly?()=>picker.close():renderTags;
+    grid.replaceChildren();pickerError.textContent='';heading.textContent='Mano de la etiqueta orbital';close.onclick=mode==='orbital'?()=>picker.close():renderTags;
     const selected=reference?observedOrbitalHand(state,{ante:reference.ante,kind}):undefined;
     const choice=(hand?:HandId)=>{
      const b=el('button',hand?handNames[hand]:'Sin registrar','blind-picker-item');b.type='button';b.dataset.orbitalHand=hand??'unknown';
@@ -105,16 +110,46 @@ export function mountBlindScreen(options:BlindScreenOptions){
     if(!skipAfterChoose)choice();
     heading.focus({preventScroll:true});picker.scrollTop=0;
    };
+   const renderSkipBalance=(id:string)=>{
+    grid.replaceChildren();pickerError.textContent='';heading.textContent=tagDefinition(id)?.name??'Premio de la etiqueta';
+    close.onclick=mode==='money'?()=>picker.close():renderTags;
+    const form=el('form','','blind-skip-balance'),label=el('label','Saldo después del salto ($)');form.noValidate=true;
+    const field=el('input');field.id='blind-skip-money';field.name='observed-money-after';label.htmlFor=field.id;field.type='number';field.inputMode='numeric';field.step='1';field.required=true;
+    const hint=el('p','Anota el saldo que muestra Balatro después de cobrar la etiqueta.');hint.id='blind-skip-money-hint';
+    field.setAttribute('aria-describedby',hint.id);field.addEventListener('input',()=>field.removeAttribute('aria-invalid'));label.append(field);
+    const submit=el('button','Registrar salto','blind-picker-item');submit.type='submit';
+    form.append(hint,label,submit);grid.append(form);
+    form.onsubmit=event=>{
+     event.preventDefault();const raw=field.value.trim(),balance=Number(raw);
+     if(!raw||field.validity.badInput||!Number.isSafeInteger(balance)){field.setAttribute('aria-invalid','true');pickerError.textContent='Introduce un saldo en dólares enteros.';field.focus();return;}
+     choose(id,undefined,{observedMoneyAfter:balance});
+    };
+    if(picker.open)field.focus({preventScroll:true});picker.scrollTop=0;
+   };
+   const renderTopUp=()=>{
+    grid.replaceChildren();pickerError.textContent='';heading.textContent=tagDefinition(TOP_UP_TAG)?.name??'Etiqueta de recarga';
+    close.onclick=mode==='topup'?()=>picker.close():renderTags;
+    grid.append(topUpObservationView(state,topUpJokers=>choose(TOP_UP_TAG,undefined,{topUpJokers})));
+    if(picker.open)(picker.querySelector<HTMLElement>('#blind-top-up-search:not(:disabled)')??heading).focus({preventScroll:true});
+    picker.scrollTop=0;
+   };
    const renderTags=()=>{
     grid.replaceChildren();pickerError.textContent='';heading.textContent=pickerTitle;close.onclick=()=>picker.close();
     if(!skipAfterChoose){const clear=el('button','Sin registrar','blind-picker-item');clear.type='button';clear.onclick=()=>choose(null);grid.append(clear);}
-    for(const tag of TAGS){const b=el('button','','blind-picker-item');b.type='button';b.dataset.tagChoice=tag.id;b.append(tagArt(tag.id,tag.name),el('span',tag.name));b.onclick=tag.id==='tag_orbital'?renderOrbitalHands:()=>choose(tag.id);grid.append(b);}
+    for(const tag of TAGS){const b=el('button','','blind-picker-item');b.type='button';b.dataset.tagChoice=tag.id;b.append(tagArt(tag.id,tag.name),el('span',tag.name));b.onclick=()=>{
+     if(tag.id==='tag_orbital')renderOrbitalHands();
+     else if(skipAfterChoose&&state.schemaVersion==='0.2'&&quoteSkipMoney(state,tag.id).status==='needs_observation')renderSkipBalance(tag.id);
+     else if(skipAfterChoose&&tag.id===TOP_UP_TAG&&topUpRoom(state)!==0)renderTopUp();
+     else choose(tag.id);
+    };grid.append(b);}
     if(picker.open)heading.focus({preventScroll:true});picker.scrollTop=0;
    };
-   if(orbitalOnly)renderOrbitalHands();
+   if(mode==='orbital')renderOrbitalHands();
+   else if(mode==='money'&&state.schemaVersion==='0.2'&&state.phase==='blind_select'&&state.phaseData.skipTag.status==='known')renderSkipBalance(state.phaseData.skipTag.value);
+   else if(mode==='topup')renderTopUp();
    else renderTags();
   }
-  picker.showModal();heading.focus({preventScroll:true});picker.scrollTop=0;
+  picker.showModal();(picker.querySelector<HTMLElement>('#blind-skip-money,#blind-top-up-search:not(:disabled)')??heading).focus({preventScroll:true});picker.scrollTop=0;
  }
  let rendered='',transitionTimer:ReturnType<typeof setTimeout>|undefined,blindTransitionTimer:ReturnType<typeof setTimeout>|undefined,packTransitionTimer:ReturnType<typeof setTimeout>|undefined;
  const finishShopTransition=()=>{cashoutPanel.hidden=true;host.classList.remove('cashout-to-shop','pack-to-shop');};
@@ -254,11 +289,23 @@ export function mountBlindScreen(options:BlindScreenOptions){
   deckCount.textContent=count===undefined?'—':held===undefined?String(count):Math.max(0,count-held.length)+'/'+count;
   const queuedTags=value(context?.tags)??[];
   tagTray.replaceChildren();tagTray.hidden=!queuedTags.length;
-  for(const tagId of queuedTags){
+  for(const [index,tagId] of queuedTags.entries()){
    const tagName=tagDefinition(tagId)?.name??tagId,desc=tagDescriptions.get(tagId);
    const badge=el('li','','blind-queued-tag');badge.dataset.queuedTag=tagId;
-   badge.title=desc?`${tagName} · ${desc}`:tagName;
-   badge.append(tagArt(tagId,tagName));tagTray.append(badge);
+   const button=el('button','','blind-queued-tag-button');button.type='button';button.disabled=!writable;
+   const label=desc?`${tagName} · ${desc}`:tagName;
+   button.title=writable?`${label} · Doble clic para quitar`:label;
+   button.setAttribute('aria-label',`Quitar etiqueta ${tagName}`);button.setAttribute('aria-keyshortcuts','Delete');
+   const remove=()=>{
+    const problem=options.removeQueuedTag(index,tagId,{runId:state.runId,revision:state.revision});
+    if(problem){error.textContent=problem;return;}
+    const nextButtons=tagTray.querySelectorAll<HTMLButtonElement>('.blind-queued-tag-button');
+    (nextButtons[index]??nextButtons[index-1]??deck).focus({preventScroll:true});
+   };
+   button.ondblclick=remove;
+   button.onclick=event=>{if(event.detail===0)remove();};
+   button.onkeydown=event=>{if(event.key==='Delete'){event.preventDefault();remove();}};
+   button.append(tagArt(tagId,tagName));badge.append(button);tagTray.append(badge);
   }
   if(packing){if(picker.open)picker.close();return;}
   if(shopping){
@@ -292,8 +339,10 @@ export function mountBlindScreen(options:BlindScreenOptions){
     slot.dataset.empty=String(!tag);slot.setAttribute('aria-label',tag?'Cambiar '+tagLabel:'Introducir etiqueta: '+labels[kind]);slot.title=tagLabel||'Introducir etiqueta';slot.disabled=!writable||past||!current;slot.append(tag?tagArt(tag,tagLabel):el('span','','blind-pixel-plus'));slot.onclick=()=>openPicker(kind,slot,state);
     const skip=el('button','Saltar ciega','blind-skip');skip.type='button';skip.id='blind-skip-'+kind;skip.disabled=!active||!writable;skip.title='Saltar esta ciega y aplicar su etiqueta';
     skip.onclick=()=>{
-     if(!tag){openPicker(kind,skip,state,true,false);return;}
-     if(tag==='tag_orbital'&&orbital===undefined){openPicker(kind,skip,state,true,true);return;}
+     if(!tag){openPicker(kind,skip,state,true);return;}
+     if(tag==='tag_orbital'&&orbital===undefined){openPicker(kind,skip,state,true,'orbital');return;}
+     if(state.schemaVersion==='0.2'&&quoteSkipMoney(state,tag).status==='needs_observation'){openPicker(kind,skip,state,true,'money');return;}
+     if(tag===TOP_UP_TAG&&topUpRoom(state)!==0){openPicker(kind,skip,state,true,'topup');return;}
      const problem=options.skip({runId:state.runId,revision:state.revision});
      if(problem){error.textContent=problem;return;}
      focusCurrentBlind();

@@ -148,11 +148,13 @@ export function renderRunJourney(host:HTMLElement,options:JourneyOptions){
  }else if(state.phase==='in_round'){
   action('run-report-result','Terminé la ciega',()=>{
    const body=el('div','','journey-dialog'),outcome=select('progress-outcome','Resultado observado',{won:'Superé la ciega',lost:'Perdí la partida'},'won');
-   body.append(outcome.wrap);const extra=el('details');extra.append(el('summary','Rendimiento de esta ronda · opcional'));const grid=el('div','','journey-fields'),score=field('progress-score','Puntuación final'),hands=field('progress-hands','Manos usadas'),discards=field('progress-discards','Descartes usados');grid.append(score.wrap,hands.wrap,discards.wrap);extra.append(grid);body.append(extra);
+   body.append(outcome.wrap);const extra=el('details');extra.append(el('summary','Rendimiento de esta ronda · opcional'));const grid=el('div','','journey-fields'),score=field('progress-score','Puntuación final'),hands=field('progress-hands','Manos usadas'),discards=field('progress-discards','Descartes usados');
+   const remaining=field('progress-unused-discards','Descartes sobrantes');grid.append(score.wrap,hands.wrap,discards.wrap,remaining.wrap);extra.append(grid);body.append(extra);
    const readInventory=inventory(body);body.append(el('small','No se reconstruyen las jugadas ni los ingresos. Una victoria en el jefe de ante 8 cierra este recorrido.'));
    open('Resultado de la ciega',body,'Registrar resultado',()=>{
-    const s=number(score.input,0,true),h=number(hands.input,0,true),d=number(discards.input,0,true);
-    return submit({type:'report_result',outcome:outcome.input.value as 'won'|'lost',...(s===undefined?{}:{score:s}),...(h===undefined?{}:{handsUsed:h}),...(d===undefined?{}:{discardsUsed:d})},readInventory);
+    const s=number(score.input,0,true),h=number(hands.input,0,true),d=number(discards.input,0,true),remainingCount=number(remaining.input,0,true);
+    return submit({type:'report_result',outcome:outcome.input.value as 'won'|'lost',...(s===undefined?{}:{score:s}),...(h===undefined?{}:{handsUsed:h}),...(d===undefined?{}:{discardsUsed:d}),
+     ...(remainingCount===undefined?{}:{discardsRemaining:remainingCount})},readInventory);
    });
   },true);
  }else if(state.phase==='cashout'){

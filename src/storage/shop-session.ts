@@ -71,8 +71,8 @@ export function createShopSessionStore(getStorage:()=>StoragePort) {
       const vouchers=request.voucherOffers??previousVouchers;
       const previousPacks=state.schemaVersion==='0.2'&&state.observed.shop.status==='known'&&state.observed.shop.value.shopId===request.shopId?state.observed.shop.value.packOffers:undefined;
       const packs=request.packOffers??previousPacks;
-      const previousPricingTags=state.schemaVersion==='0.2'&&state.observed.shop.status==='known'&&state.observed.shop.value.shopId===request.shopId?state.observed.shop.value.pricingTags:undefined;
-      const pricingTags=request.pricingTags??previousPricingTags;
+      const previousShop=state.schemaVersion==='0.2'&&state.observed.shop.status==='known'&&state.observed.shop.value.shopId===request.shopId?state.observed.shop.value:undefined;
+      const pricingTags=request.pricingTags??previousShop?.pricingTags;
       let jokerContext=state.observed.jokerContext;
       if(request.consumedPricingTags?.length){
         if(jokerContext?.status!=='known')return fail('unknown_data','Confirma las etiquetas pendientes antes de aplicar su precio.','$shop.consumedPricingTags');
@@ -86,7 +86,7 @@ export function createShopSessionStore(getStorage:()=>StoragePort) {
         }
         jokerContext={...structuredClone(jokerContext),value:{...structuredClone(jokerContext.value),tags:{status:'known',source:'confirmedPreset',value:remaining}}};
       }
-      const shop={status:'known' as const,source:'manual' as const,value:{shopId:request.shopId,cardOffers:request.offers,ignoredOtherOffers:ignored,...(vouchers===undefined?{}:{voucherOffers:structuredClone(vouchers)}),...(packs===undefined?{}:{packOffers:structuredClone(packs)}),...(pricingTags?{pricingTags:structuredClone(pricingTags)}:{})}};
+      const shop={status:'known' as const,source:'manual' as const,value:{shopId:request.shopId,cardOffers:request.offers,ignoredOtherOffers:ignored,...(vouchers===undefined?{}:{voucherOffers:structuredClone(vouchers)}),...(packs===undefined?{}:{packOffers:structuredClone(packs)}),...(pricingTags?{pricingTags:structuredClone(pricingTags)}:{}),...(previousShop?.rarityTagsSpentOnEntry?{rarityTagsSpentOnEntry:true}:{})}};
       const contextPatch=request.consumedPricingTags?.length?{jokerContext}:{};
       const checked=validateState({...state,revision:state.revision+1,updatedAt:request.updatedAt,observed:{...state.observed,shop,...contextPatch}});
       if(!checked.ok)return checked;

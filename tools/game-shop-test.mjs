@@ -190,8 +190,30 @@ try{
  await p.screenshot({path:dir+'/joker-gallery-desktop.png'});
  assert.match(await p.locator('#shop-joker-page').innerText(),/1\s*\/\s*10/);
  await p.locator('#shop-joker-next').click();assert.match(await p.locator('#shop-joker-page').innerText(),/2\s*\/\s*10/);
- await p.locator('#shop-joker-prev').click();
- assert.equal(await raw(p),beforeBrowse,'Paging the gallery does not write');
+ await p.locator('#shop-joker-prev').click();assert.match(await p.locator('#shop-joker-page').innerText(),/1\s*\/\s*10/);
+ await p.locator('#shop-joker-next').click();
+ const rarityFilters=p.getByRole('group',{name:'Rareza de los comodines'});
+ for(const [rarity,name,pages,count] of [[1,'Común',5,15],[2,'Inusual',5,15],[3,'Raro',2,15],[4,'Legendario',1,5]]){
+  const filter=rarityFilters.getByRole('button',{name,exact:true});await filter.click();
+  assert.equal(await filter.getAttribute('aria-pressed'),'true');
+  assert.match(await p.locator('#shop-joker-page').innerText(),new RegExp(`1\\s*\\/\\s*${pages}$`));
+  assert.equal(await p.locator(`[data-shop-joker][data-rarity="${rarity}"]`).count(),count);
+  assert.equal(await p.locator('[data-shop-joker]').count(),count);
+ }
+ await p.locator('#shop-joker-search').fill('Cánio');
+ assert.equal(await p.locator('[data-shop-joker]').count(),1);
+ assert.match(await p.locator('[data-shop-joker]').getAttribute('aria-label'),/Canio/i);
+ await p.locator('#shop-joker-search').fill('se destruye una carta de figura');
+ assert.equal(await p.locator('[data-shop-joker]').count(),1);
+ assert.match(await p.locator('[data-shop-joker]').getAttribute('aria-label'),/Canio/i);
+ await p.locator('#shop-joker-search').fill('Cánio');
+ await rarityFilters.getByRole('button',{name:'Raro',exact:true}).click();
+ assert.equal(await p.locator('[data-shop-joker]').count(),0,'Text search remains applied after switching rarity');
+ await rarityFilters.getByRole('button',{name:'Todos',exact:true}).click();
+ assert.equal(await p.locator('[data-shop-joker]').count(),1);
+ await p.locator('#shop-joker-search').clear();
+ assert.match(await p.locator('#shop-joker-page').innerText(),/1\s*\/\s*10/);
+ assert.equal(await raw(p),beforeBrowse,'Searching, filtering and paging the gallery do not write');
  await p.locator('#shop-joker-picker #game-shop-close').click();await p.locator('#shop-joker-picker').waitFor({state:'hidden'});
  assert.equal(await raw(p),beforeBrowse,'Closing the gallery does not write');
  const jokerId=await observe(p,'joker','joker',2),baseRecord=await record(p);
@@ -724,6 +746,10 @@ try{
   }
   await m.locator('[data-game-shop-kind="joker"][data-game-shop-empty="true"]').first().click();await m.locator('#shop-joker-picker').waitFor({state:'visible'});
   assert.equal(await m.getByRole('dialog',{name:'Comodines de la tienda',exact:true}).isVisible(),true);
+  const mobileFilters=m.getByRole('group',{name:'Rareza de los comodines'});
+  await mobileFilters.getByRole('button',{name:'Legendario',exact:true}).tap();
+  assert.equal(await m.locator('[data-shop-joker][data-rarity="4"]').count(),5);
+  await mobileFilters.getByRole('button',{name:'Todos',exact:true}).tap();
   assert.equal(await m.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
   await selectJoker(m,'red_card');assert.notEqual(await raw(m),beforePicker,'Choosing a Joker records the base offer on touch screens');
   const mobileOffer=(await record(m)).state.observed.shop.value.cardOffers.find(item=>item.catalogId==='red_card'),beforeMobileInspect=await raw(m);await openOffer(m,mobileOffer.offerId);

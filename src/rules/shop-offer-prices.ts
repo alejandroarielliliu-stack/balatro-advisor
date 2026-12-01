@@ -1,7 +1,7 @@
 import type {GameState} from '../state/model.js';
 import type {ShopSnapshot} from '../advisor/shop-context.js';
 import {ALL_JOKER_FACTS} from '../catalog/all-joker-facts.js';
-import {pricingTagsForShop} from './price-tags.js';
+import {pricingTagsForShop,SHOP_ENTRY_RARITY_TAGS} from './price-tags.js';
 import {quoteShopPrice} from './shop-pricing.js';
 
 /** Assign each recorded tag to its physical offer once, then quote that offer.
@@ -9,7 +9,12 @@ import {quoteShopPrice} from './shop-pricing.js';
 export function normalizeShopSnapshot(state:GameState,input:ShopSnapshot):{snapshot:ShopSnapshot;pricingTags:string[];consumedPricingTags:string[]} {
  const snapshot=structuredClone(input),pricingTags=state.schemaVersion==='0.2'?pricingTagsForShop(state,input.id):[],consumedPricingTags:string[]=[];
  const saved=state.schemaVersion==='0.2'&&state.observed.shop.status==='known'&&state.observed.shop.value.shopId===input.id?state.observed.shop.value:undefined;
- const consume=(id:string)=>{const at=pricingTags.indexOf(id);if(at>=0){pricingTags.splice(at,1);consumedPricingTags.push(id);return true;}return false;};
+ const consume=(id:string)=>{
+  const at=pricingTags.indexOf(id);if(at<0)return false;
+  pricingTags.splice(at,1);
+  if(!saved?.rarityTagsSpentOnEntry||!SHOP_ENTRY_RARITY_TAGS.has(id))consumedPricingTags.push(id);
+  return true;
+ };
  const coupon=pricingTags.includes('tag_coupon');
  if(coupon&&!saved?.pricingTags)consumedPricingTags.push('tag_coupon');
  for(const offer of snapshot.jokers){

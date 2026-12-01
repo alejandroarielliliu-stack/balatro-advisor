@@ -40,6 +40,7 @@ import {createShopSessionStore} from '../storage/shop-session.js';
 import type {ShopOffer} from '../storage/shop-session.js';
 import type {ShopSnapshot} from '../advisor/shop-context.js';
 import {normalizeShopSnapshot} from '../rules/shop-offer-prices.js';
+import {PRICE_TAGS,SHOP_ENTRY_RARITY_TAGS} from '../rules/price-tags.js';
 import {contextWithObservedRerollQuote,observedRerollQuote} from '../rules/reroll-quote.js';
 import {CONSUMABLE_KINDS} from '../catalog/generation-jokers.js';
 import {applyShopConsumableAction} from '../rules/shop-consumable.js';
@@ -839,6 +840,21 @@ const blindScreen=mountBlindScreen({
   const current=value(record.state.observed.nextBlind);if(!current)return 'Falta registrar la ciega actual.';
   return commit(()=>store.progress({confirmationId:uuid(),confirmed:true,expected:analysisBinding(record!.state),updatedAt:now(),command:{type:'observe_skip_tag',blind:{ante:current.ante,kind},tag:tag===null?unknown():known(tag),...(tag==='tag_orbital'?{orbitalHand:orbitalHand===undefined?unknown():known(orbitalHand)}:{})},inventory:{unchanged:true}}))?null:$('message').textContent||'No se pudo guardar la etiqueta.';
  },
+ removeQueuedTag:(index,tagId,binding)=>{
+  const state=record?.state;
+  if(!state||state.revision!==binding.revision||state.runId!==binding.runId)return 'La partida cambió. Revisa las etiquetas acumuladas.';
+  if(dirty||!lock.owned||loadFailed)return 'Termina la edición o recupera el control de escritura antes de quitar la etiqueta.';
+  const context=value(state.observed.jokerContext),tags=value(context?.tags);
+  if(!context||!tags||tags[index]!==tagId)return 'La etiqueta ya no está en esa posición.';
+  const shop=state.schemaVersion==='0.2'?value(state.observed.shop):undefined;
+  const pricingTags=shop?.pricingTags,priceIndex=pricingTags?.indexOf(tagId)??-1;
+  const alreadySpent=tagId==='tag_coupon'||shop?.rarityTagsSpentOnEntry&&SHOP_ENTRY_RARITY_TAGS.has(tagId);
+  const shopPatch=shop&&pricingTags&&priceIndex>=0&&PRICE_TAGS.has(tagId)&&!alreadySpent?
+   {shop:known({...shop,pricingTags:pricingTags.filter((_,position)=>position!==priceIndex)})}:{};
+  return commit(()=>store.correct({confirmationId:uuid(),confirmed:true,expected:analysisBinding(state),updatedAt:now(),
+   patch:{jokerContext:known({...context,tags:known(tags.filter((_,position)=>position!==index))}),...shopPatch},
+   reason:'Se quitó manualmente una etiqueta acumulada: '+tagId+'.'}))?null:$('message').textContent||'No se pudo quitar la etiqueta.';
+ },
  observeBoss:(id,binding)=>{
   if(!record||record.state.revision!==binding.revision||record.state.runId!==binding.runId)return 'La partida cambió. Abre de nuevo el jefe.';
   if(dirty||!lock.owned||loadFailed)return 'Termina la edición o recupera el control de escritura antes de registrar el jefe.';
@@ -920,12 +936,12 @@ const blindScreen=mountBlindScreen({
   },
   details:()=>{location.hash='table';$('joker-candidates')?.scrollIntoView({block:'start'});}
  },
- skip:(binding,tag,orbitalHand)=>{
+ skip:(binding,tag,orbitalHand,observations)=>{
   if(!record||record.state.revision!==binding.revision||record.state.runId!==binding.runId)return 'La partida cambió. Revisa la ciega antes de saltarla.';
   if(dirty||!lock.owned||loadFailed)return 'Termina la edición o recupera el control de escritura antes de saltar.';
   return commit(()=>store.progress({
    confirmationId:uuid(),confirmed:true,expected:analysisBinding(record!.state),updatedAt:now(),
-   command:{type:'record_skip',...(tag?{tag}:{}),...(orbitalHand?{orbitalHand}:{})},
+   command:{type:'record_skip',...(tag?{tag}:{}),...(orbitalHand?{orbitalHand}:{}),...observations},
    inventory:{unchanged:true}
   }))?null:$('message').textContent||'No se pudo registrar el salto.';
  },

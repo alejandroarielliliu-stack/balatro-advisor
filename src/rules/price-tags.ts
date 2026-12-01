@@ -2,7 +2,8 @@ import type {Fact,GameState} from '../state/model.js';
 import {tagDefinition} from '../catalog/tags.js';
 import {deckDefinition} from '../catalog/decks.js';
 
-export const PRICE_TAGS=new Set(['tag_coupon','tag_uncommon','tag_rare','tag_negative','tag_foil','tag_holo','tag_polychrome']);
+export const SHOP_ENTRY_RARITY_TAGS:ReadonlySet<string>=new Set(['tag_uncommon','tag_rare']);
+export const PRICE_TAGS=new Set(['tag_coupon',...SHOP_ENTRY_RARITY_TAGS,'tag_negative','tag_foil','tag_holo','tag_polychrome']);
 const known=(value:string[]):Fact<string[]>=>({status:'known',source:'confirmedPreset',value});
 
 /** The caller has already established a boss win. Never recover an unknown queue from a reward. */

@@ -84,7 +84,7 @@ export function openShopJokerPicker(options:ShopJokerPickerOptions,trigger?:HTML
  panel.tabIndex=-1;stage.append(panel);dialog.append(stage);
  const original=options.offer?structuredClone(options.offer):undefined;
  let draft:ShopJokerDraft=original?structuredClone(original):{offerId:crypto.randomUUID(),catalogId:'',price:null,edition:'base',stickers:[]};
- let data:JokerCollection|null=null,page=0,query='',chosen:JokerReference|undefined,modifier:'edition'|'stickers'|'counters'|null=null;
+ let data:JokerCollection|null=null,page=0,query='',rarity='',chosen:JokerReference|undefined,modifier:'edition'|'stickers'|'counters'|null=null;
  let error:HTMLElement|undefined;
  let modifierPicker:HTMLDialogElement|undefined;
  const initialHash=location.hash;
@@ -126,9 +126,19 @@ export function openShopJokerPicker(options:ShopJokerPickerOptions,trigger?:HTML
   dialog.dataset.mode='gallery';resize();
   modifier=null;panel.className='shop-joker-panel shop-joker-gallery';panel.removeAttribute('id');
   const heading=element('div','','shop-joker-heading'),title=element('h2','Comodines');
-  heading.append(title,button('Cerrar','shop-joker-close',close));heading.lastElementChild!.id='game-shop-close';
-  const search=element('input');search.id='shop-joker-search';search.type='search';search.value=query;search.placeholder='Buscar nombre o efecto';search.setAttribute('aria-label','Buscar comodín');
-  heading.insertBefore(search,heading.lastElementChild);
+  const closeButton=button('Cerrar','shop-joker-close',close);closeButton.id='game-shop-close';
+  const search=element('input');search.id='shop-joker-search';search.type='search';search.value=query;search.placeholder='Nombre o efecto';search.setAttribute('aria-label','Buscar comodín por nombre o efecto');
+  const filters=element('div','','shop-joker-filters');filters.setAttribute('role','group');filters.setAttribute('aria-label','Rareza de los comodines');
+  const rarityButtons=new Map<string,HTMLButtonElement>();
+  for(const [value,name] of [['','Todos'] as const,...Object.entries(rarityNames)]){
+   const filter=button(value?name.charAt(0):name,'shop-joker-rarity-filter',()=>{
+    if(rarity===value)return;
+    rarity=value;page=0;draw();
+   });
+   filter.dataset.rarity=value;filter.setAttribute('aria-label',name);filter.title=name;
+   rarityButtons.set(value,filter);filters.append(filter);
+  }
+  heading.append(title,search,filters,closeButton);
   const grid=element('div','','shop-joker-grid');grid.setAttribute('aria-label','Comodines de la colección');
   const pagination=element('div','','shop-joker-pagination'),previous=button('‹','shop-joker-arrow',()=>{page--;draw();}),next=button('›','shop-joker-arrow',()=>{page++;draw();}),pageLabel=element('span','','shop-joker-page');
   previous.id='shop-joker-prev';next.id='shop-joker-next';pageLabel.id='shop-joker-page';pageLabel.setAttribute('role','status');
@@ -137,11 +147,17 @@ export function openShopJokerPicker(options:ShopJokerPickerOptions,trigger?:HTML
   error=element('p','','shop-joker-error');error.id='game-shop-editor-error';error.setAttribute('role','alert');
   panel.replaceChildren(heading,grid,pagination,back,error);
   function draw(){
-   const matching=filterCollection(data?.jokers??[]).filter(joker=>normalizeSearch([joker.id,engineIds.get(joker.id),joker.names.es,joker.names.en,joker.localization.es.description,joker.localization.en.description].join(' ')).includes(normalizeSearch(query).trim()));
+   for(const [value,filter] of rarityButtons)filter.setAttribute('aria-pressed',String(rarity===value));
+   const term=normalizeSearch(query).trim();
+   const matching=filterCollection(data?.jokers??[],'',rarity).filter(joker=>{
+    if(!term)return true;
+    const fields=[joker.id,engineIds.get(joker.id),joker.names.es,joker.names.en,joker.localization.es.description,joker.localization.en.description];
+    return normalizeSearch(fields.join(' ')).includes(term);
+   });
    const pages=Math.max(1,Math.ceil(matching.length/15));page=(page+pages)%pages;grid.replaceChildren();pageLabel.textContent=`Página ${page+1}/${pages}`;
    previous.disabled=next.disabled=pages===1;
    for(const joker of matching.slice(page*15,(page+1)*15)){
-    const card=button('','shop-joker-card',()=>select(joker));card.dataset.shopJoker=engineIds.get(joker.id)??joker.engineId??joker.id;
+    const card=button('','shop-joker-card',()=>select(joker));card.dataset.shopJoker=engineIds.get(joker.id)??joker.engineId??joker.id;card.dataset.rarity=String(joker.rarity);
     card.setAttribute('aria-label',joker.names.es+' · '+joker.names.en);card.append(jokerArt(joker.id,joker.names.es));grid.append(card);
    }
    if(!matching.length)grid.append(element('p','Sin coincidencias.','shop-joker-empty'));

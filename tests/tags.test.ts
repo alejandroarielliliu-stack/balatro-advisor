@@ -167,3 +167,111 @@ test('record_skip aplica Economía, Veloz, Orbital, Doble, cola y sobres gratuit
  assert.equal(secondSkip.phase,'blind_select');
  if(secondSkip.observed.nextBlind.status==='known')assert.equal(secondSkip.observed.nextBlind.value.kind,'boss');
 });
+
+test('Manual y Basura pagan acumulados observados, incluido cero y sin contar saltos',()=>{
+ let run=act(start(),{type:'record_skip',tag:'tag_double'});
+ run=act(run,{type:'enter_round'});
+ // The entered final balance may contain hand/discard Joker payouts beyond the receipt.
+ run=act(run,{type:'record_cashout',amount:5,money:29,handsPlayed:2,discardsRemaining:0,jokerUpdates:[]});
+ assert.deepEqual(run.observed.money,known(29));
+ assert.deepEqual(run.skipTagTotals,{handsPlayed:known(2),unusedDiscards:known(0)});
+ run=act(run,{type:'leave_shop'});
+ run=act(run,{type:'enter_round'});
+ run=act(run,{type:'report_result',outcome:'won',handsUsed:4,discardsRemaining:3});
+ run=act(run,{type:'collect_cashout',money:35});
+ assert.deepEqual(run.skipTagTotals,{handsPlayed:known(6),unusedDiscards:known(3)});
+ run=act(run,{type:'leave_shop'});
+ const manual=act(run,{type:'record_skip',tag:'tag_handy'});
+ const garbage=act(run,{type:'record_skip',tag:'tag_garbage'});
+ assert.deepEqual(manual.observed.money,known(47));
+ assert.deepEqual(garbage.observed.money,known(41));
+ assert.deepEqual(manual.skipTagTotals,run.skipTagTotals);
+});
+
+test('Un acumulado incompleto requiere saldo observado y no se confunde con cero',()=>{
+ let run=act(start(),{type:'enter_round'});
+ run=act(run,{type:'record_cashout',amount:5,discardsRemaining:0,jokerUpdates:[]});
+ run=act(run,{type:'leave_shop'});
+ assert.equal(run.skipTagTotals?.handsPlayed.status,'unknown');
+ assert.deepEqual(run.skipTagTotals?.unusedDiscards,known(0));
+ const unchanged=structuredClone(run),options={expectedRevision:run.revision,updatedAt:time,inventory:{unchanged:true}} as const;
+ error(applyRunProgress(run,{type:'record_skip',tag:'tag_handy'},options),'skip_balance_required');
+ assert.deepEqual(run,unchanged);
+ assert.deepEqual(act(run,{type:'record_skip',tag:'tag_garbage'}).observed.money,run.observed.money);
+ const manual=act(run,{type:'record_skip',tag:'tag_handy',observedMoneyAfter:23});
+ assert.deepEqual(manual.observed.money,known(23));
+ assert.equal(manual.skipTagTotals?.handsPlayed.status,'unknown');
+ const nextRound=act(manual,{type:'enter_round'});
+ const collected=act(nextRound,{type:'record_cashout',amount:5,handsPlayed:2,discardsRemaining:1,jokerUpdates:[]});
+ assert.equal(collected.skipTagTotals?.handsPlayed.status,'unknown');
+ assert.deepEqual(collected.skipTagTotals?.unusedDiscards,known(1));
+});
+
+test('Los guardados antiguos conservan sus datos y piden el saldo del premio que no pueden calcular',()=>{
+ const run=start();delete run.skipTagTotals;
+ const options={expectedRevision:run.revision,updatedAt:time,inventory:{unchanged:true}} as const;
+ error(applyRunProgress(run,{type:'record_skip',tag:'tag_garbage'},options),'skip_balance_required');
+ assert.deepEqual(act(run,{type:'record_skip',tag:'tag_garbage',observedMoneyAfter:0}).observed.money,known(0));
+ run.observed.jokerContext=known({tags:unknown,blindsSkipped:known(0)});
+ error(applyRunProgress(run,{type:'record_skip',tag:'tag_economy'},options),'skip_balance_required');
+ assert.deepEqual(act(run,{type:'record_skip',tag:'tag_economy',observedMoneyAfter:42}).observed.money,known(42));
+ error(applyRunProgress(run,{type:'record_skip',tag:'tag_investment',observedMoneyAfter:42},options),'invalid_skip_balance');
+});
+
+test('Recarga registra comodines comunes, respeta orden Negativa, Showman y huecos llenos',()=>{
+ const base=start();
+ const opts=(s:GameStateV02)=>({expectedRevision:s.revision,updatedAt:time,inventory:{unchanged:true as const}});
+
+ // Missing or incomplete observations when slots are open:
+ error(applyRunProgress(base,{type:'record_skip',tag:'tag_top_up'},opts(base)),'missing_top_up');
+ error(applyRunProgress(base,{type:'record_skip',tag:'tag_top_up',topUpJokers:[{catalogId:'joker',edition:'base'}]},opts(base)),'incomplete_top_up');
+ // Non-Common or duplicate without Showman:
+ error(applyRunProgress(base,{type:'record_skip',tag:'tag_top_up',topUpJokers:[{catalogId:'blueprint',edition:'base'},{catalogId:'joker',edition:'base'}]},opts(base)),'invalid_top_up_joker');
+ error(applyRunProgress(base,{type:'record_skip',tag:'tag_top_up',topUpJokers:[{catalogId:'joker',edition:'base'},{catalogId:'joker',edition:'base'}]},opts(base)),'duplicate_top_up_joker');
+ // Non-top-up tag rejects topUpJokers:
+ error(applyRunProgress(base,{type:'record_skip',tag:'tag_economy',topUpJokers:[]},opts(base)),'invalid_top_up');
+
+ // Valid 2-joker Top-up with resource deltas (juggler +1 handSize) and Negative (+1 jokerSlots) + Green Joker counter:
+ const created=act(base,{type:'record_skip',tag:'tag_top_up',topUpJokers:[
+  {catalogId:'juggler',edition:'negative'},
+  {catalogId:'green_joker',edition:'foil'},
+ ]});
+ assert.equal(created.phase,'blind_select');
+ assert.deepEqual(created.observed.resources.jokerSlots,known(6));
+ assert.deepEqual(created.observed.resources.handSize,known(9));
+ if(created.observed.jokers.status==='known'){
+  assert.deepEqual(created.observed.jokers.value.map(j=>[j.catalogId,j.edition]),[
+   ['juggler',known('negative')],
+   ['green_joker',known('foil')],
+  ]);
+  assert.deepEqual(created.observed.jokers.value[1]!.counters.greenMult,known(0));
+ }else assert.fail();
+
+ // With 1 free slot (4/5): Balatro only reserves min(2, 1) = 1 creation even if it rolls Negative, OR order Negative -> Base also fits; Base -> Negative fails order:
+ const oneSlot=start();
+ oneSlot.observed.resources.jokerSlots=known(2);
+ oneSlot.observed.jokers=known([{instanceId:'owned-1',catalogId:'scholar',edition:known('base'),stickers:known([]),sellValue:known(2),counters:{}}]);
+ error(applyRunProgress(oneSlot,{type:'record_skip',tag:'tag_top_up',topUpJokers:[
+  {catalogId:'joker',edition:'base'},
+  {catalogId:'banner',edition:'negative'},
+ ]},opts(oneSlot)),'no_slots');
+ const singleNegative=act(oneSlot,{type:'record_skip',tag:'tag_top_up',topUpJokers:[{catalogId:'joker',edition:'negative'}]});
+ assert.deepEqual(singleNegative.observed.resources.jokerSlots,known(3));
+ if(singleNegative.observed.jokers.status==='known')assert.equal(singleNegative.observed.jokers.value.length,2);else assert.fail();
+
+ // With Showman (ring_master) and full slots: Showman allows duplicates; full slots (0 room) skips immediately with 0 jokers:
+ const withShowman=start();
+ withShowman.observed.jokers=known([{instanceId:'sm',catalogId:'ring_master',edition:known('base'),stickers:known([]),sellValue:known(2),counters:{}}]);
+ const dupCreated=act(withShowman,{type:'record_skip',tag:'tag_top_up',topUpJokers:[
+  {catalogId:'joker',edition:'base'},
+  {catalogId:'joker',edition:'base'},
+ ]});
+ if(dupCreated.observed.jokers.status==='known')assert.equal(dupCreated.observed.jokers.value.filter(j=>j.catalogId==='joker').length,2);else assert.fail();
+
+ const fullSlots=start();
+ fullSlots.observed.resources.jokerSlots=known(1);
+ fullSlots.observed.jokers=known([{instanceId:'full-1',catalogId:'joker',edition:known('base'),stickers:known([]),sellValue:known(1),counters:{}}]);
+ const skippedFull=act(fullSlots,{type:'record_skip',tag:'tag_top_up'});
+ if(skippedFull.observed.jokers.status==='known')assert.equal(skippedFull.observed.jokers.value.length,1);else assert.fail();
+ if(skippedFull.observed.nextBlind.status==='known')assert.equal(skippedFull.observed.nextBlind.value.kind,'big');else assert.fail();
+});
