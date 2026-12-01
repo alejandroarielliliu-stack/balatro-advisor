@@ -506,6 +506,26 @@ try{
  }
  pass('automatic-shop-mark-uses-deck-and-owned-joker-synergy-with-the-editor-open');
 
+ const noBossSimSave=JSON.parse(shopFixture(true));
+ for(const state of [noBossSimSave.initialState,noBossSimSave.state]){
+  const boss={ante:1,kind:'boss',bossId:known('the_club'),target:known(600),reward:known(5)};
+  state.observed.nextBlind=known(boss);state.observed.visibleBoss=known(boss);
+  state.observed.money=known(9);
+  const offer=(offerId,price,couponed=false)=>({offerId,catalogId:offerId,kind:'joker',label:offerId,price:known(price),edition:known('base'),stickers:known([]),couponed});
+  state.observed.shop=known({shopId:'unsupported-boss-shelf',cardOffers:[offer('bootstraps',0,true),offer('diet_cola',6)],ignoredOtherOffers:[],
+   voucherOffers:[{offerId:'seed',catalogId:'v_seed_money',price:known(10)}],
+   packOffers:[{offerId:'buffoon',catalogId:'buffoon-normal',price:known(4)},{offerId:'arcana',catalogId:'arcana-jumbo',price:known(6)}]});
+ }
+ const fallback=await session(desktop,JSON.stringify(noBossSimSave),'reduce',false),fb=fallback.page;
+ await continueRun(fb);const beforeFallback=await raw(fb);
+ await shopAdviceReady(fb);
+ await fb.waitForFunction(()=>document.querySelector('.blind-speech strong')?.textContent==='Compra Bootstraps');
+ assert.match(await fb.locator('.blind-speech p').innerText(),/\$0.*\+2 Mult.*te quedan \$9/);
+ assert.equal(await fb.locator('[data-game-shop-offer="bootstraps"]').getAttribute('data-offer-preference'),'conditional');
+ assert.equal(await fb.locator('[data-offer-preference]').count(),1);
+ assert.equal(await raw(fb),beforeFallback,'The shop recommendation does not save a purchase');
+ await fallback.context.close();pass('unsupported-boss-falls-back-to-an-actionable-visible-shop-recommendation');
+
  // The normal cashout/continue path begins with an unobserved shop, including the
  // legacy annotation for offers still pending. An unknown boss leaves room for an explicit plan.
  const guide=await session(desktop,shopFixture(true),'reduce',false),g=guide.page;await continueRun(g);

@@ -1,5 +1,6 @@
 import type {Fact,GameState} from '../state/model.js';
 import type {ShopSnapshot} from '../advisor/shop-context.js';
+import {recordedShopSnapshot} from '../advisor/shop-context.js';
 import type {ShopRecommendation} from '../advisor/run-diagnosis.js';
 import {ALL_JOKER_FACTS} from '../catalog/all-joker-facts.js';
 import {VOUCHER_CATALOG} from '../catalog/voucher-catalog.js';
@@ -9,7 +10,6 @@ import {engineArt,jokerArt} from './collection.js';
 import {inspectShopDecision} from '../advisor/decision.js';
 import {buildShopAdviceSummary} from './shop-advice-summary.js';
 import {currentShopPlan} from './shop-plan-view.js';
-import {observedRerollQuote} from '../rules/reroll-quote.js';
 import {openShopJokerPicker,previewShopJoker} from './shop-joker-picker.js';
 import {normalizeShopSnapshot} from '../rules/shop-offer-prices.js';
 import {quoteShopPrice} from '../rules/shop-pricing.js';
@@ -142,24 +142,7 @@ export function mountGameShop(stage:HTMLElement,options:GameShopOptions){
  const fail=(message:string|null)=>{error.textContent=message??'';};
  next.onclick=()=>{if(!state||!writable)return;fail(options.next({runId:state.runId,revision:state.revision}));};
  reroll.onclick=()=>{if(state&&writable)options.reroll({runId:state.runId,revision:state.revision});};
- const readSnapshot=(current:GameState):ShopSnapshot=>{
-  const shop=current.observed.shop.status==='known'?current.observed.shop.value:undefined,extras=current.schemaVersion==='0.2'&&current.observed.shop.status==='known'?current.observed.shop.value:undefined;
-  return normalizeShopSnapshot(current,{id:shop?.shopId??snapshot.id,jokers:(shop?.cardOffers??[]).filter(offer=>offer.kind==='joker').map(offer=>{
-   const counters=extras?.cardOffers.find(item=>item.offerId===offer.offerId)?.counters;
-   const extra=extras?.cardOffers.find(item=>item.offerId===offer.offerId);
-   return {offerId:offer.offerId,catalogId:offer.catalogId,price:value(offer.price)??null,edition:value(offer.edition)??'unknown',stickers:[...(value(offer.stickers)??['unknown'])],...(counters?{counters:structuredClone(counters)}:{}),...(extra?.couponed===undefined?{}:{couponed:extra.couponed})};
-  }),
-   vouchers:(extras?.voucherOffers??[]).map(offer=>({offerId:offer.offerId,catalogId:offer.catalogId,price:value(offer.price)??null})),
-   packs:(extras?.packOffers??[]).flatMap(offer=>{const definition=BOOSTER_CATALOG.find(pack=>pack.id===offer.catalogId);return definition?[{offerId:offer.offerId,family:definition.family,size:definition.size,price:value(offer.price)??null,...(offer.couponed===undefined?{}:{couponed:offer.couponed})}]:[];}),
-   others:(shop?.cardOffers??[]).flatMap(offer=>{
-    const kind=CONSUMABLE_KINDS[offer.catalogId];
-    const edition=value(offer.edition);
-    return offer.kind!=='joker'&&kind?[{offerId:offer.offerId,catalogId:offer.catalogId,kind,name:offer.label,price:value(offer.price)??null,
-     ...(edition==='base'||edition==='negative'?{edition}:{}),
-     ...('couponed'in offer&&typeof offer.couponed==='boolean'?{couponed:offer.couponed}:{})}]:[];
-   }),
-   rerollCost:observedRerollQuote(current)}).snapshot;
- };
+ const readSnapshot=(current:GameState)=>normalizeShopSnapshot(current,recordedShopSnapshot(current,snapshot.id)).snapshot;
  function inspectJoker(existing?:JokerOffer,trigger?:HTMLElement){
   if(!state)return;
   closeExtraOffer();

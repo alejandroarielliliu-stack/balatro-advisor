@@ -2,11 +2,13 @@ import type {GameState,Fact,JokerInstance,Issue} from '../state/model.js';
 import {validateState} from '../state/validation.js';
 import {ALL_JOKER_FACTS} from '../catalog/all-joker-facts.js';
 import {jokerDefinition} from '../catalog/initial.js';
+import {simpleJoker} from '../catalog/simple-jokers.js';
 import {currentDeckCards,summarizeDeckCards} from '../state/deck-material.js';
 import type {Card} from '../catalog/initial.js';
 import {initialCounters,counterSpecs} from '../catalog/joker-counters.js';
 import {applyShopAction} from '../rules/shop.js';
 import {quoteShopPrice} from '../rules/shop-pricing.js';
+import {mainBonus} from '../rules/simple-jokers.js';
 import {FIT_PROFILES} from './fit-profiles.js';
 import type {FitProfile,FitRole} from './fit-profiles.js';
 import {inspectCompositions} from './composition-signals.js';
@@ -162,6 +164,11 @@ function preparation(state:GameState,profile:FitProfile,instance:JokerInstance|u
   case 'money':{
    const money=v(state.observed.money);if(money===undefined)return missing('Falta el dinero actual.');
    if(id==='j_bootstraps'&&money<5||id==='j_bull'&&money<=0)return absent(`Saldo $${money}: no aporta por dinero ahora.`);
+   const definition=simpleJoker(engineId(id)??'');
+   if(definition?.condition==='money_mult'){
+    const {mult}=mainBonus(definition,state,'',[],[],0,true);
+    return ready(`Mantener $${money} da +${mult} Mult por mano.`);
+   }
    return ready(`Saldo registrado $${money}; depende de conservar dinero.`);
   }
   case 'counter':{

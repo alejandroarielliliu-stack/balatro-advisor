@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {assessRun} from '../src/advisor/run-diagnosis.js';
+import {assessRun,assessRunWithShopPlans} from '../src/advisor/run-diagnosis.js';
 import {cardChips,standardDeck} from '../src/catalog/initial.js';
 import type {Card} from '../src/catalog/initial.js';
 import {applyRunProgress} from '../src/run/progress.js';
 import {createNewRun} from '../src/run/start.js';
+import {freshJokerInstance} from '../src/rules/shop.js';
 import type {CurrentShop,GameStateV02} from '../src/state/model.js';
 import {known,success} from './helpers.js';
 
@@ -79,4 +80,29 @@ test('an affordable unknown offer prevents marking a winner and closed packs sta
  assert.equal(assessRun(s).shop?.kind,'pack');
  s.observed.shop=known({...stock,cardOffers:[offer('joker',2),{...offer('golden_joker',6),price:unknown}]});
  assert.equal(assessRun(s).shop?.kind,'compare');
+});
+
+test('an unsupported boss still leaves an actionable and legal $0 Bootstraps recommendation',()=>{
+ const s=setup(standardDeck(),9);
+ const boss={ante:1,kind:'boss' as const,bossId:known('the_club'),target:known(600),reward:known(5)};
+ s.observed.nextBlind=known(boss);
+ s.observed.visibleBoss=known(boss);
+ s.observed.shop=known({...stock,cardOffers:[{...offer('bootstraps',0),couponed:true},offer('diet_cola',6)],
+  voucherOffers:[voucher('v_seed_money')],packOffers:[
+   {offerId:'buffoon',catalogId:'buffoon-normal',price:known(4)},
+   {offerId:'arcana',catalogId:'arcana-jumbo',price:known(6)},
+  ]});
+ const before=structuredClone(s),result=assessRunWithShopPlans(s);
+ assert.equal(result.diagnosis.next,null);
+ assert.match(result.diagnosis.reason,/Jefe catalogado/);
+ assert.equal(result.shop?.kind,'plan');
+ assert.equal(result.shop.title,'Compra Bootstraps');
+ assert.deepEqual(result.shop.visiblePurchase,{offerId:'bootstraps',kind:'joker'});
+ assert.equal(result.shop.partial,true);
+ assert.equal(result.shop.moneyAfter,9);
+ assert.match(result.shop.reason,/\$0.*\+2 Mult/);
+ assert.deepEqual(s,before);
+ assert.equal(assessRunWithShopPlans(s,undefined,Infinity,{need:'save'}).shop?.kind,'hold');
+ s.observed.jokers=known(['joker','jolly','droll','blue_joker','diet_cola'].map((id,i)=>freshJokerInstance(id,`owned-${i}`,'base',s)));
+ assert.equal(assessRunWithShopPlans(s).shop?.kind,'hold','Full inventory blocks the price-only recommendation');
 });

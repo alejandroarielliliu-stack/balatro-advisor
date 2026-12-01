@@ -5,6 +5,7 @@ import type {Schema} from '../state/schema.js';
 import {ALL_JOKER_FACTS} from '../catalog/all-joker-facts.js';
 import {BOOSTER_CATALOG} from '../catalog/booster-catalog.js';
 import {VOUCHER_CATALOG} from '../catalog/voucher-catalog.js';
+import {CONSUMABLE_KINDS} from '../catalog/generation-jokers.js';
 import {supportsVoucher,voucherResources,voucherShopSlots} from '../catalog/vouchers.js';
 import {stakeDefinition} from '../catalog/stakes.js';
 import {deckProfile,resolveDeck} from '../catalog/decks.js';
@@ -57,6 +58,31 @@ const known=<T>(data:T):Fact<T>=>({status:'known',value:data,source:'manual'});
 const unknown=(reason:string):Fact<number>=>({status:'unknown',reason});
 const key=(id:string)=>Object.hasOwn(ALL_JOKER_FACTS,id)?id:Object.keys(ALL_JOKER_FACTS).find(k=>ALL_JOKER_FACTS[k]!.artId===id);
 const nullablePrice:Schema<number|null>={check:(input,path,errors)=>input===null||integer(0).check(input,path,errors)};
+export function recordedShopSnapshot(state:GameState,fallbackId:string):ShopSnapshot {
+ const shop=value(state.observed.shop),current=state.schemaVersion==='0.2'?value(state.observed.shop):undefined;
+ return {
+  id:shop?.shopId??fallbackId,
+  jokers:(shop?.cardOffers??[]).filter(offer=>offer.kind==='joker').map(offer=>{
+   const extra=current?.cardOffers.find(item=>item.offerId===offer.offerId);
+   return {offerId:offer.offerId,catalogId:offer.catalogId,price:value(offer.price)??null,edition:value(offer.edition)??'unknown',
+    stickers:[...(value(offer.stickers)??['unknown'])],...(extra?.counters?{counters:structuredClone(extra.counters)}:{}),
+    ...(extra?.couponed===undefined?{}:{couponed:extra.couponed})};
+  }),
+  vouchers:(current?.voucherOffers??[]).map(offer=>({offerId:offer.offerId,catalogId:offer.catalogId,price:value(offer.price)??null})),
+  packs:(current?.packOffers??[]).flatMap(offer=>{
+   const pack=BOOSTER_CATALOG.find(item=>item.id===offer.catalogId);
+   return pack?[{offerId:offer.offerId,family:pack.family,size:pack.size,price:value(offer.price)??null,
+    ...(offer.couponed===undefined?{}:{couponed:offer.couponed})}]:[];
+  }),
+  others:(shop?.cardOffers??[]).flatMap(offer=>{
+   const kind=CONSUMABLE_KINDS[offer.catalogId],edition=value(offer.edition);
+   return offer.kind!=='joker'&&kind?[{offerId:offer.offerId,catalogId:offer.catalogId,kind,name:offer.label,
+    price:value(offer.price)??null,...(edition==='base'||edition==='negative'?{edition}:{}),
+    ...('couponed'in offer&&typeof offer.couponed==='boolean'?{couponed:offer.couponed}:{})}]:[];
+  }),
+  rerollCost:observedRerollQuote(state),
+ };
+}
 const snapshotSchema=object({
  id:text(),
  jokers:array(object({offerId:text(),catalogId:text(),price:nullablePrice,edition:text(),stickers:array(text(),100)},{replacementId:text(),counters:offerCountersSchema,couponed:boolean}),100),
