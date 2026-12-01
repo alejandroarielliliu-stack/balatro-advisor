@@ -1,5 +1,5 @@
 /* A single shop stage on the same logical 1280px table as blind selection. */
-.game-shop{position:absolute;left:394px;top:181px;bottom:0;width:568px;min-height:396px;border:3px solid #ed554e;border-bottom:0;border-radius:14px 14px 0 0;background:#182b30;box-shadow:inset 4px 0 #405151,inset -4px 0 #405151,inset 0 4px #405151,0 0 0 3px #203637;padding:12px 13px 0;color:#f5f2df;font-family:'Balatro Pixel',monospace;display:grid;grid-template-columns:138px 1fr;grid-template-rows:164px minmax(176px,1fr) 24px;gap:17px 8px}
+.game-shop{position:absolute;left:394px;top:181px;bottom:0;width:568px;min-height:396px;border:3px solid #ed554e;border-bottom:0;border-radius:14px 14px 0 0;background:#182b30;box-shadow:inset 4px 0 #405151,inset -4px 0 #405151,inset 0 4px #405151,0 0 0 3px #203637;padding:12px 13px 0;color:#f5f2df;font-family:'Balatro Pixel',monospace;display:grid;grid-template-columns:138px 1fr;grid-template-rows:164px minmax(176px,1fr) 12px;gap:17px 8px}
 .game-shop[hidden]{display:none!important}
 .game-shop-controls{display:flex;flex-direction:column;align-items:stretch;gap:8px;padding-top:1px}
 .game-shop-next,.game-shop-reroll{height:73px;flex-shrink:0;border:0;border-radius:9px;color:#fff6e6;box-shadow:0 5px #133032;font:26px/1 'Balatro Pixel',monospace;white-space:pre-line;padding:6px;text-align:center}
@@ -47,18 +47,10 @@
 .game-shop-empty{height:132px;width:94px;flex-direction:column;gap:6px;border:3px dashed #839a8c;background:#233c3e;border-radius:8px;color:#e1e9d8;box-shadow:inset 0 0 0 2px #193033}
 .game-shop-empty>span{font:45px/1 'Balatro Pixel',monospace}.game-shop-empty>small{font:20px/1 'Balatro Pixel',monospace}.game-shop-empty:disabled{cursor:default;opacity:.5}.game-shop-empty:hover:enabled{background:#38564d;border-color:#f3c55d}
 .game-shop-unknown-art{display:grid;place-items:center;height:100%;font:70px/1 'Balatro Pixel',monospace;background:#294348;border:2px solid #c1cdc0;border-radius:6px}
-.game-shop-details{position:absolute;bottom:5px;right:13px;height:22px;min-height:22px;padding:0;border:0;border-radius:0;background:none;box-shadow:none;color:#c6d2bb;text-decoration:underline;text-underline-offset:3px;font:15px/22px 'Balatro Pixel',monospace;cursor:pointer}
-.game-shop-details:hover:not(:disabled){background:none;color:#fff0c7}.game-shop-error{position:absolute;left:12px;right:12px;bottom:22px;max-height:55px;overflow:auto;color:#ffcf9b;font:17px/1.05 'Balatro Pixel',monospace;margin:0;pointer-events:none}
-.game-shop-links{position:absolute;inset:auto 13px 5px;display:flex;align-items:center;justify-content:space-between;gap:4px}
-.game-shop-links .game-shop-details{position:static}
-.game-shop-links .game-shop-details:last-child{margin-inline-start:auto}
+.game-shop-error{position:absolute;left:12px;right:12px;bottom:8px;max-height:55px;overflow:auto;color:#ffcf9b;font:17px/1.05 'Balatro Pixel',monospace;margin:0;pointer-events:none}
 .game-shop-consumable-offer{border:2px solid #81918d;background:#263e49;padding:6px;font-size:18px;overflow-wrap:anywhere}
 .game-shop-consumable-offer:hover:not(:disabled){background:#314f5c;border-color:#b6c6c1}
 .game-shop-card-well:has(.game-shop-consumable-offer){overflow:auto}
-.shop-compared-plans{display:grid;gap:8px;list-style:none;margin:0;padding:0}
-.shop-compared-plans li{display:grid;gap:4px;border:1px solid #6d8784;border-radius:6px;padding:9px 12px}
-.shop-compared-plans li[data-preferred]{border-color:#82d7aa;background:#294c43}
-.shop-plan-comparison h3{margin:16px 0 8px}
 .game-shop-editor{width:540px;max-width:calc(100% - 24px);max-height:calc(var(--app-height) - 24px);overflow:auto;padding:18px;border:4px solid #f15b50;border-radius:12px;background:#293f45;color:#f5f0db;box-shadow:0 6px #152c31;font-family:'Balatro Pixel',monospace}
 .game-shop-editor::backdrop{background:#071a22bb}.game-shop-editor-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:15px;margin-bottom:15px}.game-shop-editor h2{font:30px/1 'Balatro Pixel',monospace;margin:0}.game-shop-editor-close{border:0;border-radius:6px;background:#ff5549;color:#fff6e0;font:22px/1 'Balatro Pixel',monospace;padding:6px 11px}
 .game-shop-editor>label{display:flex;flex-direction:column;gap:5px;font:22px/1 'Balatro Pixel',monospace;margin:13px 0}.game-shop-editor select,.game-shop-editor input[type=number]{width:100%;height:38px;padding:5px 8px;border:2px solid #7a9485;border-radius:6px;background:#182f34;color:#f7f3da;box-shadow:none;font:23px/1 'Balatro Pixel',monospace}
@@ -75,7 +67,7 @@
     min-height: 0;
     padding: 9px 10px 0 14px;
     border-width: 2px;
-    background: linear-gradient(to bottom, #1a282c 355px, #132225 355px 358px, #2c3a3d 358px);
+    background: #1a282c;
     grid-template-columns: 122px minmax(0, 1fr);
     grid-template-rows: 150px 157px;
     gap: 26px 7px;
@@ -113,7 +105,6 @@
     font-size: 21px;
   }
   .game-shop-voucher-caption { left: 9px; text-align: center; font-size: 17px; }
-  .game-shop-details { right: 14px; bottom: 6px; font-size: 13px; }
   /* Extra recorded offers stay reachable on their own shelf. Keep their
      price labels inside the scrolling area. */
   :is(.game-shop-card-well:has(.game-shop-shelf>:nth-child(4)),

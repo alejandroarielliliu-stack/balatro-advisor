@@ -48,6 +48,29 @@ try{
  assert.equal(await p.locator('[data-kind=small] .blind-score-target').innerText(),'300');assert.equal(await p.locator('[data-kind=big] .blind-score-target').innerText(),'450');assert.equal(await p.locator('[data-kind=boss] .blind-score-target').innerText(),'—');
  assert.equal(await p.locator('[data-tag-slot][data-empty=true]').count(),2);assert.equal(await p.locator('[data-tag-slot=small]').evaluate(e=>getComputedStyle(e).borderTopStyle),'dashed');assert.equal(await p.locator('#blind-select-big').isDisabled(),true);assert.equal(await p.locator('#blind-skip-big').isDisabled(),true);
  const initial=await record(p);await p.locator('[data-tag-slot=small]').click();await p.locator('#blind-picker').waitFor();await p.keyboard.press('Escape');await p.locator('#blind-picker').waitFor({state:'hidden'});assert.deepEqual(await record(p),initial,'Browsing a picker never changes recorded facts');
+ // Clicking #blind-deck opens the Mazo actual modal right on #blind instead of navigating to #table:
+ await p.locator('#blind-deck').hover();
+ assert.equal(await p.locator('#blind-deck').evaluate(el=>getComputedStyle(el).backgroundColor),'rgba(0, 0, 0, 0)','Hovering #blind-deck paints no background box');
+ await p.locator('#blind-deck').click();
+ assert.equal(await p.evaluate(()=>location.hash),'#blind','Clicking the deck never leaves #blind for #table');
+ const deckModal=p.locator('#blind-deck-dialog');
+ await deckModal.waitFor({state:'visible'});
+ assert.equal(await deckModal.locator('#blind-deck-title').innerText(),'Mazo actual');
+ assert.equal(await deckModal.locator('[data-deck-card]').count(),52);
+ await p.locator('#blind-deck-close').click();
+ await deckModal.waitFor({state:'hidden'});
+ assert.deepEqual(await record(p),initial,'Inspecting the current deck modal is read-only');
+ // Editing and restoring a card inside Mazo actual updates the saved deck in place:
+ await p.locator('#blind-deck').click();
+ await deckModal.waitFor({state:'visible'});
+ await deckModal.locator('[data-deck-card="AS"]').click();
+ await deckModal.locator('#blind-deck-card-enhancement').selectOption('steel');
+ await deckModal.locator('#blind-deck-save').click();
+ assert.equal(await deckModal.locator('[data-deck-card="AS"]').getAttribute('data-enhancement'),'steel');
+ await p.locator('#blind-deck-close').click();
+ await deckModal.waitFor({state:'hidden'});
+ // Undo that synthetic edit via #table undo or reset so the rest of main's assertions start from initial:
+ await p.evaluate(({key,rawValue})=>{localStorage.setItem(key,rawValue);window.dispatchEvent(new StorageEvent('storage',{key,newValue:rawValue,storageArea:localStorage}));},{key,rawValue:JSON.stringify(initial)});
  pass('direct-start-and-literal-red-initial-values-not-copied-from-image');
  const beforeAdvice=await raw(p);
  await p.locator('#blind-compare').click();await p.locator('#blind-risk').selectOption('tight');

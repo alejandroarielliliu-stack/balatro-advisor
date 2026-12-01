@@ -412,14 +412,14 @@ function recommendedPlan(state:GameStateV02,base:RatedPlan,ranked:RatedPlan[],in
  });
  if(!leader||!survived(leader.metrics))return compare(
   incomplete?'Espera antes de gastar':'Busca un refuerzo',
-  'Los planes simulados quedan por debajo de la meta. Abre «Comparar planes» y revisa las opciones antes de gastar o salir.');
+  'Los planes simulados quedan por debajo de la meta. Revisa las ofertas antes de gastar o salir.');
  const keepingIsClose=leader===base||comparablePlans(leader,base);
  if(keepingIsClose&&base.metrics.winsWithSpareHand>=base.metrics.samples*.75){
   const {winsWithSpareHand,samples}=base.metrics;
   return hold('Pasa a la siguiente ronda. Tu equipo ganó con manos de sobra en '+winsWithSpareHand+' de '+samples+' pruebas y las ofertas evaluadas no muestran una mejora clara.');
  }
  if(leader===base)return incomplete
-  ?compare('Guarda el dinero por ahora','Conservar es la mejor opción evaluada. Abre «Comparar planes» para ver qué falta revisar antes de salir.')
+  ?compare('Guarda el dinero por ahora','Conservar es la mejor opción evaluada. Completa las ofertas visibles antes de salir.')
   :hold('Conserva el dinero. Ningún plan comparable mejora el margen y el saldo.');
  const close=keepingIsClose||!!other&&comparablePlans(leader,other);
  // With a fragile baseline, break close calls among viable upgrades. Avoid
@@ -498,7 +498,7 @@ export function assessRunWithShopPlans(state:GameState,estimate:EstimateRound=es
   if(candidate===baselinePlan&&typeof rating==='string'){
    const shopComparison={plans:[],reveals,pending:[...pending],incomplete:true,threatLabel:null,preferred:null};
    const reason=rating.startsWith('Falta un resultado explícito')
-    ?'Un efecto aleatorio del equipo aún queda fuera de la simulación. Abre «Comparar planes» para ver cuál.'
+    ?'Un efecto aleatorio del equipo aún queda fuera de la simulación.'
     :rating;
    const missing=state.observed.money.status==='unknown'||state.observed.jokers.status==='unknown'?missingShopInput(state):null;
    return {diagnosis:{priority:null,reason,next:null,later:null,limitations:[...pending]},
@@ -544,7 +544,7 @@ export function assessRunWithShopPlans(state:GameState,estimate:EstimateRound=es
  const result=recommendedPlan(state,base,ranked,incomplete);
  const missing=incomplete?missingShopInput(state):null;
  if(result.shop.kind==='compare'&&missing)result.shop=missing;
- if(result.shop.kind==='plan'&&incomplete)result.shop.reason+=' '+(missing?.reason??'Hay opciones pendientes en «Comparar planes».');
+ if(result.shop.kind==='plan'&&incomplete)result.shop.reason+=' '+(missing?.reason??'Quedan ofertas o efectos pendientes de registrar.');
  if(result.shop.kind==='compare'&&!incomplete&&!survived(ranked[0]!.metrics)){
   const option=bestSearch(reveals,objective)??conditionalPack(state);
   if(option)result.shop=option;

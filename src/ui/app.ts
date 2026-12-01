@@ -879,6 +879,13 @@ const blindScreen=mountBlindScreen({
   if(!commit(()=>store.progress({confirmationId:uuid(),confirmed:true,expected:analysisBinding(state),updatedAt:now(),command:{type:'record_cashout',...submission,...(next?{nextBlind:next}:{})},inventory:{unchanged:true}})))return $('message').textContent||'No se pudo guardar el cobro.';
   if(record?.state.phase==='finished')location.hash='table';return null;
  },
+ changeDeckCard:(operation,binding)=>{
+  if(!record||record.state.revision!==binding.revision||record.state.runId!==binding.runId)return 'La partida cambió. Revisa el mazo actual.';
+  if(dirty||!lock.owned||loadFailed)return 'Termina la edición o recupera el control de escritura antes de modificar el mazo.';
+  const changes=inventoryChanges(record,{expectedRevision:record.state.revision,confirmUnchangedOthers:true,discardSavedScenarios:false,target:'deck',operations:[operation]});
+  if(!changes.ok){problem(changes.errors);return changes.errors[0]?.message??'No se pudo actualizar el mazo.';}
+  return commit(()=>store.correct({confirmationId:uuid(),confirmed:true,expected:analysisBinding(record!.state),updatedAt:now(),patch:changes.value.patch,discardSavedScenarios:changes.value.discardSavedScenarios,reason:changes.value.description}))?null:$('message').textContent||'No se pudo guardar el mazo.';
+ },
  shop:{
   observeQuote:observeShopQuote,
   observe:(snapshot,binding)=>{
@@ -933,8 +940,7 @@ const blindScreen=mountBlindScreen({
     if(jokers.status==='known')for(const joker of jokers.value)if(joker.catalogId==='flash')for(const key of Object.keys(joker.counters))joker.counters[key]=unknown();
     return commit(()=>store.correct({confirmationId:uuid(),confirmed:true,expected:analysisBinding(state),updatedAt:now(),patch:{money:known(money),jokerContext:known(context),...(flash?{jokers}:{}),shop:known({...(previous??{shopId:uuid()}),cardOffers:[],ignoredOtherOffers:['Cartas de la renovación pendientes de transcribir.']})},reason:'Renovación observada. Cartas nuevas pendientes.'}));
    });
-  },
-  details:()=>{location.hash='table';$('joker-candidates')?.scrollIntoView({block:'start'});}
+  }
  },
  skip:(binding,tag,orbitalHand,observations)=>{
   if(!record||record.state.revision!==binding.revision||record.state.runId!==binding.runId)return 'La partida cambió. Revisa la ciega antes de saltarla.';

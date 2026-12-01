@@ -22,6 +22,8 @@ import {observedOrbitalHand} from '../run/progress.js';
 import type {SkipObservations} from '../run/progress.js';
 import {TOP_UP_TAG,topUpRoom} from '../run/record-top-up.js';
 import {quoteSkipMoney} from '../run/skip-money.js';
+import type {CardOperation} from '../state/inventory-changes.js';
+import {openBlindDeckDialog} from './blind-deck-view.js';
 import {topUpObservationView} from './blind-top-up-view.js';
 import {handNames} from './full-joker-data.js';
 import type {RunDiagnosisView} from './run-diagnosis-client.js';
@@ -42,6 +44,7 @@ export interface BlindScreenOptions {
  select(binding:ObservationBinding):string|null;
  skip(binding:ObservationBinding,tag?:string,orbitalHand?:HandId,observations?:SkipObservations):string|null;
  cashout(submission:RoundCashoutSubmission,binding:ObservationBinding):string|null;
+ changeDeckCard(operation:CardOperation,binding:ObservationBinding):string|null;
  shop:Parameters<typeof mountGameShop>[1];
  compareBlind():void;
  lost():void;options():void;
@@ -70,7 +73,8 @@ export function mountBlindScreen(options:BlindScreenOptions){
  const hands=stat('Manos','blind-hands','hands'),discards=stat('Descartes','blind-discards','discards'),money=stat('','blind-money','money'),ante=stat('Ante','blind-ante','ante'),round=stat('Ronda','blind-round');stats.append(hands.box,discards.box,money.box,ante.box,round.box);side.append(advisor,info,settings,stats);
  const tray=el('a','','blind-joker-tray');tray.href='#table';tray.setAttribute('aria-label','Ver y editar mis comodines');tray.id='blind-jokers';const jokerCount=el('span','','blind-tray-count');tray.append(jokerCount);
  const consumables=el('a','','blind-consumable-tray');consumables.href='#table';consumables.setAttribute('aria-label','Ver y editar consumibles');const consumableCount=el('span','','blind-tray-count');consumables.append(consumableCount);
- const cards=el('div','','blind-cards'),deck=el('a','','blind-deck');deck.href='#table';deck.id='blind-deck';deck.setAttribute('aria-label','Ver y editar cartas del mazo');const deckCount=el('span');deck.append(deckCount);
+ const cards=el('div','','blind-cards'),deck=el('button','','blind-deck');deck.type='button';deck.id='blind-deck';deck.setAttribute('aria-haspopup','dialog');deck.setAttribute('aria-label','Ver y editar mazo actual');const deckCount=el('span');deck.append(deckCount);
+ deck.onclick=()=>openBlindDeckDialog({snapshot:options.snapshot,changeCard:options.changeDeckCard});
  const tagTray=el('ul','','blind-tag-tray');tagTray.id='blind-tags';tagTray.hidden=true;tagTray.setAttribute('aria-label','Etiquetas acumuladas');
  const error=el('p','','blind-screen-error');error.id='blind-screen-error';error.setAttribute('role','alert');
  const menu=el('a','Menú','blind-menu-link');menu.href='#menu';stage.append(side,tray,consumables,cards,deck,tagTray,error,menu);
@@ -192,7 +196,6 @@ export function mountBlindScreen(options:BlindScreenOptions){
   const recommendation=!snapshot.dirty&&!pending&&!manual&&(hasOffers||proposed?.kind==='plan'||proposed?.kind==='reroll'||proposed?.kind==='compare'||shelf?.ignoredOtherOffers.length===0)
    ?proposed??null:null;
   shop.paintAdvice(recommendation,pending,manual);
-  shop.paintComparison(!snapshot.dirty&&!pending?result?.shopComparison??null:null);
   bubble.setAttribute('aria-busy',String(pending));
   if(snapshot.dirty){title.textContent='Guarda los cambios';reason.textContent='Actualiza los datos para ver el consejo.';}
   else if(pending){title.textContent=pendingBlindAdvice;reason.textContent='';}
@@ -223,8 +226,8 @@ export function mountBlindScreen(options:BlindScreenOptions){
   }
   else if(!hasOffers){title.textContent='Registra las ofertas';reason.textContent=result?.diagnosis.reason??'Añade las cartas que ves en la tienda.';}
   else {title.textContent='Espera antes de gastar';reason.textContent=view.status==='unavailable'
-   ?view.reason+' Abre «Ver análisis de tienda» para revisar lo registrado.'
-   :result?.diagnosis.reason??'Abre «Ver análisis de tienda» para revisar las opciones registradas.';}
+   ?view.reason
+   :result?.diagnosis.reason??'Revisa las ofertas registradas antes de comprar.';}
   bubble.scrollTop=0;
  }
  function refresh(){

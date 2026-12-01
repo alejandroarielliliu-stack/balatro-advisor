@@ -24,7 +24,7 @@ body[data-view="blind"] #app-shell{overflow:hidden;background:#246d50}body[data-
 .blind-amounts{width:100%;min-height:73px;padding:7px 2px;background:#172c2c;border-radius:8px;box-shadow:0 4px #152728;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;font-size:19px}.blind-score-target{font:33px/1 'Balatro Pixel',monospace;color:#fc5147;display:block}.blind-score-target::before{content:'✺';color:#e3eeeb;font-size:27px;margin-right:7px}.blind-reward{color:#f5cc58}.blind-boss-effect{font:17px/1 'Balatro Pixel',monospace;min-height:26px;margin:0 4px 5px!important;color:#e1e6d9}
 .blind-or{font-size:27px;line-height:26px}.blind-skip-row{display:flex;align-items:center;gap:7px;width:100%}.blind-tag-slot{flex-shrink:0;width:39px;height:39px;display:grid;place-items:center;padding:0;background:#344b4c;border:3px solid #869a96;border-radius:8px;box-shadow:0 3px #152b2c;--tag-art-size:30px}.blind-tag-slot[data-empty="true"]{border:3px dashed #e8eee4;background:#263f3b;border-radius:7px;box-shadow:0 0 0 2px #142e29}.blind-pixel-plus{font:38px/.8 'Balatro Pixel',monospace;color:#fbf7e9;text-shadow:2px 2px #344d47}.blind-tag-slot:hover:enabled{background:#4c6c5c}.blind-skip{background:#ff4d46;color:#fff6e5;border:0;border-radius:8px;box-shadow:0 4px #983333;padding:3px;width:100%;height:45px;font:20px/1 'Balatro Pixel',monospace}.blind-skip:hover:enabled{background:#ff6b58}.blind-skip:disabled{background:#465b55;color:#a0aaa3;box-shadow:0 3px #293d36;opacity:.65}
 .blind-up-ante{color:#bd9134;display:flex;flex-direction:column;gap:4px;font-size:18px;line-height:1.05;padding-top:2px}.blind-up-ante strong{font:28px/1 'Balatro Pixel',monospace}
-.blind-deck{position:absolute;left:1030px;top:auto;bottom:28px;--deck-art-width:85px;text-decoration:none;display:flex;align-items:center;flex-direction:column;gap:10px}.blind-deck .deck-art{filter:drop-shadow(3px 3px #b6c8ba) drop-shadow(4px 5px #667f70) drop-shadow(3px 3px #294f40)}.blind-deck>span:last-child{font-size:19px}.blind-tag-tray{position:absolute;left:1132px;bottom:28px;max-height:390px;margin:0;padding:0;list-style:none;display:flex;flex-direction:column-reverse;flex-wrap:wrap;align-items:center;gap:6px;z-index:3}.blind-queued-tag{display:grid;place-items:center;width:38px;height:38px;--tag-art-size:34px;filter:drop-shadow(2px 3px 0 #0e2420b8)}.blind-screen-error{position:absolute;left:380px;top:145px;color:#ffe5bc;font:18px/1 'Balatro Pixel',monospace;margin:0}.blind-menu-link{position:absolute;left:20px;bottom:20px;font:18px/1 'Balatro Pixel',monospace;color:#d4e8d4;text-decoration:none}
+.blind-deck{position:absolute;left:1030px;top:auto;bottom:28px;--deck-art-width:85px;min-height:0;padding:0;border:0;background:transparent;box-shadow:none;color:#f4f2df;font:inherit;text-decoration:none;display:flex;align-items:center;flex-direction:column;gap:10px;cursor:pointer}.blind-deck:hover:not(:disabled){background:transparent;color:#fff8e7;transform:translateY(-3px)}.blind-deck .deck-art{filter:drop-shadow(3px 3px #b6c8ba) drop-shadow(4px 5px #667f70) drop-shadow(3px 3px #294f40)}.blind-deck>span:last-child{font-size:19px}.blind-tag-tray{position:absolute;left:1132px;bottom:28px;max-height:390px;margin:0;padding:0;list-style:none;display:flex;flex-direction:column-reverse;flex-wrap:wrap;align-items:center;gap:6px;z-index:3}.blind-queued-tag{display:grid;place-items:center;width:38px;height:38px;--tag-art-size:34px;filter:drop-shadow(2px 3px 0 #0e2420b8)}.blind-screen-error{position:absolute;left:380px;top:145px;color:#ffe5bc;font:18px/1 'Balatro Pixel',monospace;margin:0}.blind-menu-link{position:absolute;left:20px;bottom:20px;font:18px/1 'Balatro Pixel',monospace;color:#d4e8d4;text-decoration:none}
 .blind-tag-tray .blind-queued-tag-button{display:grid;place-items:center;width:100%;height:100%;min-height:0;padding:0;border:0;border-radius:5px;background:transparent;box-shadow:none}
 .blind-skip-balance{grid-column:1/-1;width:min(320px,100%);display:grid;gap:10px}
 .blind-skip-balance p,.blind-skip-balance label{margin:0;font:19px/1.1 'Balatro Pixel',monospace}
@@ -48,6 +48,34 @@ body[data-view="blind"] #app-shell{overflow:hidden;background:#246d50}body[data-
 .blind-picker-item.top-up-save{justify-content:center;background:#2fb88b;border-color:#6edbb5;color:#fffdf6}
 .blind-picker-item.top-up-save:hover:not(:disabled){background:#3ec99b;border-color:#fff2be}
 .blind-picker-item.top-up-save:disabled{opacity:.5;cursor:default}
+dialog.blind-deck-dialog:modal{overscroll-behavior:contain;border:3px solid #95a8aa;background:#22383e;font-family:'Balatro Pixel',monospace}
+dialog.blind-deck-dialog::backdrop{overflow:hidden;overscroll-behavior:contain;background:#081a1fcc}
+.blind-deck-header{align-items:center}
+.blind-deck-heading{display:flex;flex-direction:column;gap:3px}
+.blind-deck-heading h1{margin:0;font:clamp(26px,3.5cqw,36px)/1 'Balatro Pixel',monospace;color:#fff8e7}
+.blind-deck-subtitle{margin:0;font:18px/1.1 'Balatro Pixel',monospace;color:#c9dcd2}
+.blind-deck-close{min-height:38px;padding:6px 16px;border:0;border-radius:8px;background:#ffa500;box-shadow:0 4px #a96b00;color:#fff8e7;font:22px/1 'Balatro Pixel',monospace;cursor:pointer}
+.blind-deck-close:hover:not(:disabled){background:#ffb528}
+.blind-deck-stats{display:flex;flex-wrap:wrap;gap:6px;flex:none}
+.blind-deck-stat{display:inline-flex;align-items:center;gap:6px;padding:4px 9px;border:2px solid #486468;border-radius:7px;background:#16292e;font:17px/1 'Balatro Pixel',monospace;color:#eef2df}
+.blind-deck-stat small{font:16px/1 'Balatro Pixel',monospace;color:#bfd1c7}
+.blind-deck-stat b{font:20px/1 'Balatro Pixel',monospace;color:#fff8e7}
+.blind-deck-stat.suit-red small{color:#ff6b63}
+.blind-deck-suits .pack-hand-suit{background:#172a30;border:1px solid #395458}
+.blind-deck-suits .pack-hand-suit-title{font:18px/1.1 'Balatro Pixel',monospace;color:#e4efe6}
+.blind-deck-suit-empty,.blind-deck-empty,.blind-deck-hint{margin:0;font:17px/1.15 'Balatro Pixel',monospace;color:#bfd1c7}
+.blind-deck-card:hover:not(:disabled){filter:brightness(1.04);transform:translateY(-2px)}
+.blind-deck-card[data-drawn="true"]{opacity:.52}
+.blind-deck-footer{border-top-color:#496568}
+.blind-deck-add{min-height:38px;padding:5px 12px}
+.blind-deck-editor{width:100%;display:grid;gap:8px}
+.blind-deck-editor-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:8px}
+.blind-deck-editor-fields label{display:flex;flex-direction:column;gap:4px;margin:0;font:16px/1 'Balatro Pixel',monospace;color:#dce8de}
+.blind-deck-editor-fields select{min-height:34px;padding:4px 7px;border:2px solid #6b8684;border-radius:6px;background:#15282d;color:#fff8e7;font:17px/1 'Balatro Pixel',monospace}
+.blind-deck-editor-actions{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end}
+.blind-deck-editor-actions .blind-picker-item{min-height:36px;padding:5px 12px;font-size:18px}
+.blind-picker-item.blind-deck-remove{background:#b54440;border-color:#e07c76;color:#fff6ee}
+.blind-picker-item.blind-deck-remove:hover:not(:disabled){background:#cc524d;border-color:#ffd7cf}
 .blind-tag-tray .blind-queued-tag-button:hover:enabled{background:#f9f0d52b}
 .blind-tag-tray .blind-queued-tag-button:disabled{opacity:1;cursor:default}
 .blind-screen button:focus-visible,.blind-screen a:focus-visible{outline:3px solid #fff8d7;outline-offset:3px}

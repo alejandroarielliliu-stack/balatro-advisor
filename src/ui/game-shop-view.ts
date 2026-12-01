@@ -1,6 +1,6 @@
 import type {Fact,GameState} from '../state/model.js';
 import type {ShopSnapshot} from '../advisor/shop-context.js';
-import type {RankedShopPlan,RoundDiagnosis,ShopPlanComparison,ShopRecommendation} from '../advisor/run-diagnosis.js';
+import type {ShopRecommendation} from '../advisor/run-diagnosis.js';
 import {ALL_JOKER_FACTS} from '../catalog/all-joker-facts.js';
 import {VOUCHER_CATALOG} from '../catalog/voucher-catalog.js';
 import {BOOSTER_CATALOG} from '../catalog/booster-catalog.js';
@@ -37,7 +37,6 @@ interface GameShopOptions {
  confirmConsumable(offerId:string,useNow:boolean,binding:Binding):string|null;
  next(binding:Binding):string|null;
  reroll(binding:Binding):void;
- details():void;
 }
 
 /** A view of manually observed offers. Rendering and opening an editor never acquire them. */
@@ -49,81 +48,13 @@ export function mountGameShop(stage:HTMLElement,options:GameShopOptions){
  const cards=el('div','','game-shop-card-well'),cardShelf=el('div','','game-shop-shelf');cards.append(cardShelf);cards.setAttribute('aria-label','Comodines de la tienda');
  const voucher=el('div','','game-shop-voucher-well'),voucherCaption=el('span','VALE','game-shop-voucher-caption'),voucherShelf=el('div','','game-shop-shelf');voucher.append(voucherCaption,voucherShelf);voucher.setAttribute('aria-label','Vales de la tienda');
  const packs=el('div','','game-shop-pack-well'),packShelf=el('div','','game-shop-shelf');packs.append(packShelf);packs.setAttribute('aria-label','Sobres de la tienda');
- const detail=el('button','Ver análisis de tienda','game-shop-details');detail.type='button';detail.id='game-shop-details';detail.onclick=options.details;
- const plans=el('button','Comparar planes','game-shop-details game-shop-plan-list');plans.type='button';plans.id='game-shop-plan-list';plans.hidden=true;plans.setAttribute('aria-haspopup','dialog');
- const addConsumable=el('button','Registrar consumible','game-shop-details game-shop-add-consumable');addConsumable.type='button';addConsumable.id='game-shop-add-consumable';addConsumable.setAttribute('aria-haspopup','dialog');
  const error=el('p','','game-shop-error');error.id='game-shop-error';error.setAttribute('role','alert');
- const links=el('div','','game-shop-links');links.append(plans,addConsumable,detail);
- section.append(controls,cards,voucher,packs,links,error);stage.append(section);
+ section.append(controls,cards,voucher,packs,error);stage.append(section);
  let state:GameState|null=null,snapshot:ShopSnapshot={id:crypto.randomUUID(),jokers:[],vouchers:[],packs:[],rerollCost:null},writable=false,rendered='';
  let syncCatalogControls=()=>{};
  let advice:ReturnType<typeof buildShopAdviceSummary>|null=null;
- let shopComparison:ShopPlanComparison|null=null;
- let planDialog:HTMLDialogElement|null=null;
 
- function outcome(round:RoundDiagnosis):string {
-  return round.wins+'/'+round.samples+' victorias'
-   +(round.rescues?' · '+round.rescues+' rescates':'')
-   +' · '+round.winsWithSpareHand+' con mano de margen';
- }
- function renderPlan(item:RankedShopPlan,report:ShopPlanComparison):HTMLLIElement {
-  const row=el('li');
-  const preferred=report.preferred?.steps.join('\n')===item.steps.join('\n');
-  if(preferred)row.setAttribute('data-preferred','true');
-  row.append(el('strong',item.steps.join(' → ')),el('span',outcome(item.next)));
-  if(item.balances.length>1&&item.balances.every(balance=>balance!==null))
-   row.append(el('span','Saldo '+item.balances.map(balance=>'$'+balance).join(' → ')));
-  else if(item.balance!==null)row.append(el('span','Saldo al salir $'+item.balance));
-  if(item.next.meanCashoutBalance!==null)row.append(el('span','Saldo medio al cobrar $'+item.next.meanCashoutBalance.toLocaleString('es',{maximumFractionDigits:1})+' · '+item.next.cashouts+' cobros'));
-  if(item.threat&&report.threatLabel)row.append(el('span',report.threatLabel+' · '+outcome(item.threat)));
-  return row;
- }
- plans.onclick=()=>{
-  if(!shopComparison||planDialog)return;
-  const report=shopComparison,dialog=el('dialog','','game-shop-editor shop-plan-dialog shop-plan-comparison');
-  planDialog=dialog;
-  const heading=el('div','','game-shop-editor-heading'),title=el('h2','Planes de esta tienda');
-  title.id='shop-plan-comparison-title';dialog.setAttribute('aria-labelledby',title.id);
-  const close=el('button','Cerrar','game-shop-editor-close');close.type='button';close.onclick=()=>dialog.close();
-  heading.append(title,close);dialog.append(heading);
-  dialog.append(el('p','Hasta dos operaciones por plan. Las victorias corresponden a los robos probados.','game-shop-editor-note'));
-  if(report.plans.length){
-   const list=el('ol','','shop-compared-plans');
-   for(const item of report.plans)list.append(renderPlan(item,report));
-   dialog.append(list);
-  }
-  if(report.reveals.length){
-   const list=el('ul','','shop-compared-plans');
-   for(const item of report.reveals){
-    const row=el('li'),cost=item.price===null?'Precio desconocido':'Coste $'+item.price;
-    row.append(el('strong',item.title),el('span',cost+(item.moneyAfter===null?'':' · quedan $'+item.moneyAfter)));
-    if(item.reserve!==null)row.append(el('span','Reserva $'+item.reserve));
-    if(item.reason)row.append(el('span',item.reason));
-    if(item.status==='affordable')row.append(el('span',item.nextObservation));
-    list.append(row);
-   }
-   dialog.append(el('h3','Opciones que revelan información'),list);
-  }
-  if(report.pending.length){
-   const notes=el('ul');
-   for(const item of report.pending)notes.append(el('li',item));
-   dialog.append(el('h3',report.incomplete?'Comparación parcial':'Condiciones de la comparación'),notes);
-  }
-  document.body.append(dialog);
-  dialog.addEventListener('close',()=>{
-   dialog.remove();
-   if(planDialog===dialog)planDialog=null;
-   if(plans.isConnected&&!plans.hidden)plans.focus({preventScroll:true});
-  },{once:true});
-  dialog.showModal();
- };
- function paintComparison(report:ShopPlanComparison|null){
-  if(report===shopComparison)return;
-  shopComparison=report;
-  plans.hidden=!report;
-  if(planDialog?.open)planDialog.close();
- }
- function editConsumable(existing?:ConsumableOffer,trigger:HTMLElement=addConsumable){
+ function editConsumable(existing:ConsumableOffer,trigger:HTMLElement){
   if(!state||document.getElementById('game-shop-consumable'))return;
   const initial=state,binding={runId:initial.runId,revision:initial.revision};
   const offerId=existing?.offerId??crypto.randomUUID();
@@ -171,7 +102,6 @@ export function mountGameShop(stage:HTMLElement,options:GameShopOptions){
   dialog.addEventListener('close',()=>{dialog.remove();if(trigger.isConnected)trigger.focus({preventScroll:true});},{once:true});
   dialog.showModal();
  }
- addConsumable.onclick=()=>editConsumable();
  function paintAdvice(recommendation:ShopRecommendation|null,pending=false,allowManualFallback=false){
   section.setAttribute('aria-busy',String(pending));
   const provisionalOffer=recommendation?.kind==='pack'?{offerId:recommendation.offerId,kind:'pack'}
@@ -207,7 +137,6 @@ export function mountGameShop(stage:HTMLElement,options:GameShopOptions){
   rendered='';
   closeExtraOffer();
   paintAdvice(null);
-  paintComparison(null);
  }
  const fail=(message:string|null)=>{error.textContent=message??'';};
  next.onclick=()=>{if(!state||!writable)return;fail(options.next({runId:state.runId,revision:state.revision}));};
@@ -382,7 +311,6 @@ export function mountGameShop(stage:HTMLElement,options:GameShopOptions){
  };
  function refresh(current:GameState,canWrite:boolean,dirty:boolean){
   state=current;writable=canWrite&&current.phase==='shop';next.disabled=!writable;reroll.disabled=!writable;
-  addConsumable.disabled=!writable||current.schemaVersion!=='0.2';
   section.querySelectorAll<HTMLButtonElement>('[data-game-shop-empty="true"]').forEach(button=>button.disabled=!writable);
   syncCatalogControls();
   const plan=currentShopPlan(current),token=JSON.stringify([current,writable,dirty,plan]);if(token===rendered)return;
@@ -416,5 +344,5 @@ export function mountGameShop(stage:HTMLElement,options:GameShopOptions){
   for(const offer of snapshot.packs)packShelf.append(tile('pack',offer));for(let i=snapshot.packs.length;i<2;i++)packShelf.append(tile('pack'));
   const origin=current.schemaVersion==='0.2'&&current.phase==='shop'?value(current.phaseData.origin):undefined;voucherCaption.textContent=(origin?'ANTE '+origin.ante+' · ':'')+'VALE';
  }
- return {refresh,cancelAdvice,paintAdvice,paintComparison,focus:()=>next.focus({preventScroll:true}),advice:()=>advice};
+ return {refresh,cancelAdvice,paintAdvice,focus:()=>next.focus({preventScroll:true}),advice:()=>advice};
 }

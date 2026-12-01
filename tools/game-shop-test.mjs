@@ -143,7 +143,8 @@ try{
  const beginPurchase=async(page,id)=>{await openOffer(page,id);await activeEditor(page).locator('#game-shop-buy').click();await page.locator('#confirmation').waitFor({state:'visible'});};
  const confirmPurchase=async page=>{await page.locator('#performed').check();await page.locator('#dialog-accept').click();await page.locator('#confirmation').waitFor({state:'hidden'});};
  const geometry=async(page,viewport)=>{
-  for(const selector of ['#game-shop-next','#game-shop-reroll','#game-shop-details','[data-game-shop-kind="joker"]','[data-game-shop-kind="voucher"]','[data-game-shop-kind="pack"]','#blind-run-info','#blind-deck']){
+  assert.equal(await page.locator('.game-shop-links,#game-shop-details,#game-shop-plan-list,#game-shop-add-consumable').count(),0,'Bottom shop links are removed');
+  for(const selector of ['#game-shop-next','#game-shop-reroll','[data-game-shop-kind="joker"]','[data-game-shop-kind="voucher"]','[data-game-shop-kind="pack"]','#blind-run-info','#blind-deck']){
    const bounds=await page.locator(selector).first().boundingBox();assert.ok(bounds&&bounds.x>=-1&&bounds.y>=-1&&bounds.x+bounds.width<=viewport.width+1&&bounds.y+bounds.height<=viewport.height+1,selector+' clipped '+JSON.stringify({viewport,bounds}));
   }
   const height=await page.locator('#app-viewport').evaluate(element=>element.clientHeight),[sidebar,panel]=await page.locator('.blind-sidebar,#game-shop').evaluateAll(logicalBounds);
@@ -492,7 +493,7 @@ try{
  const guide=await session(desktop,shopFixture(true),'reduce',false),g=guide.page;await continueRun(g);
  await observe(g,'joker','joker',2);await observe(g,'joker','golden_joker',6);
  const plan=async(page,need,reserve='',quote='5',complete=true)=>{
-  await page.locator('#game-shop-details').click();await page.locator('#store-shop-plan').click();
+  await page.locator('#blind-run-info').click();await page.locator('#store-shop-plan').click();
   await page.locator('#shop-plan-dialog').waitFor({state:'visible'});
   await page.locator('#shop-plan-need').selectOption(need);
   if(['score','economy'].includes(need))await page.locator('#shop-plan-reserve').fill(reserve);
@@ -534,7 +535,7 @@ try{
  assert.equal(await h.locator('#game-shop-reroll b').innerText(),'$5');
  await plan(h,'score','24','5');await shopAdviceReady(h);assert.match(await h.locator('.blind-speech strong').innerText(),/Ahorra/);
  assert.equal(await raw(h),budget,'Only the search budget changed');
- await h.locator('#game-shop-details').click();await h.locator('#shop-recommendation').waitFor({state:'visible'});
+ await h.locator('#blind-run-info').click();await h.locator('#shop-recommendation').waitFor({state:'visible'});
  assert.match(await h.locator('#shop-recommendation').innerText(),/Guarda/);
  await h.locator('#store-shop-plan').click();await h.locator('#shop-plan-reserve').fill('8');await h.locator('#shop-plan-apply').click();
  await h.locator('#shop-recommendation').click();assert.match(await h.locator('#shop-advice-summary').innerText(),/Renueva una vez/);
