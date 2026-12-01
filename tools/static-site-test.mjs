@@ -16,7 +16,7 @@ const key='balatro-advisor.confirmed.v1';
 await mkdir(evidence,{recursive:true});
 const report={date:new Date().toISOString(),mode:'static artifact under project subpath',mount:prefix,artifact:'out/',environment:'Chrome desktop and mobile emulation; temporary profile',gameObservation:false,cases:[]};
 const pass=(id,expected,observed)=>report.cases.push({id,expected,observed,status:'passed'});
-const mime={'.html':'text/html; charset=utf-8','.css':'text/css; charset=utf-8','.js':'text/javascript; charset=utf-8','.json':'application/json; charset=utf-8','.png':'image/png','.ttf':'font/ttf','.svg':'image/svg+xml'};
+const mime={'.html':'text/html; charset=utf-8','.css':'text/css; charset=utf-8','.js':'text/javascript; charset=utf-8','.json':'application/json; charset=utf-8','.png':'image/png','.ttf':'font/ttf','.svg':'image/svg+xml','.txt':'text/plain; charset=utf-8','.xml':'application/xml; charset=utf-8'};
 const server=createServer(async(req,res)=>{
   try{
     if(!['GET','HEAD'].includes(req.method)){res.writeHead(405).end();return;}
@@ -36,6 +36,8 @@ try{
   const visit=async dir=>{for(const item of await readdir(dir,{withFileTypes:true})){const file=resolve(dir,item.name);if(item.isDirectory())await visit(file);else files.push(relative(artifact,file).replaceAll('\\','/'));}};
   await visit(artifact);
   assert.ok(files.includes('index.html'));
+  assert.ok(files.includes('robots.txt'));
+  assert.ok(files.includes('sitemap.xml'));
   assert.ok(files.includes('dist/src/ui/app.js'));
   assert.ok(files.includes('dist/src/ui/blind-survival-worker.js'));
   assert.ok(files.includes('dist/src/ui/run-diagnosis-worker.js'));
@@ -51,6 +53,8 @@ try{
   pass('artifact','Browser modules/assets and exactly two public examples; source/test/docs/Node imports excluded',{files:files.length,assets:report.assetCount,forbidden});
   for(const path of ['/', '/web/assets/jokers/catalog.json','/dist/src/ui/app.js','/examples/round-plan.json'])assert.equal((await fetch(origin+path)).status,404);
   assert.equal((await fetch(base+'index.html')).status,200);
+  assert.equal((await fetch(base+'robots.txt')).status,200);
+  assert.equal((await fetch(base+'sitemap.xml')).status,200);
   pass('subpath','Root-level web/dist/examples paths return 404; only project-mounted artifact is served',{mount:prefix,root:'404',index:'200'});
 
   browser=await chromium.launch({headless:true,channel:'chrome'});
