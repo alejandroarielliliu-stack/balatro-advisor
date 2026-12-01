@@ -383,6 +383,7 @@ try{
  await preferredOffer(q,plain);
  await shopAdviceReady(q);
  assert.equal(await q.locator('[data-offer-preference]').count(),1);
+ assert.equal(await tile.evaluate(el=>getComputedStyle(el).outlineWidth),'3px','Recommended Joker displays a crisp 3px green frame');
  assert.equal(await q.locator('#game-shop [data-advised-action]').count(),0,'The suggested Joker gets the only green recommendation in the shop');
  assert.equal(await tile.locator('.game-shop-preferred-mark').count(),0,'The green recommendation has no check mark');
  await observe(q,'pack','buffoon-normal',4);
@@ -395,6 +396,23 @@ try{
  await shopAdviceReady(q);
  assert.equal(await q.locator('[data-offer-preference]').count(),0,'An unknown edition removes the price comparison');
  pass('automatic-shop-mark-prefers-survival-over-income-and-needs-known-price-data');await compared.context.close();
+
+ // Real post-cashout shop with unknown consumables (—/2) clears ignoredOtherOffers once all 5 slots are filled:
+ const fullNatural=await session(desktop,null,'reduce',false),fn=fullNatural.page;
+ await start(fn);await enterCashout(fn);
+ await fn.locator('#round-cashout-amount').fill('6');await fn.locator('#round-cashout-submit').click();await shopReady(fn);
+ await observe(fn,'joker','blueprint',10);
+ await observe(fn,'joker','blueprint',10);
+ await observe(fn,'voucher','v_reroll_surplus',10);
+ await observe(fn,'pack','arcana-normal',4);
+ await observe(fn,'pack','celestial-normal',4);
+ assert.deepEqual((await record(fn)).state.observed.shop.value.ignoredOtherOffers,[],'Filling all visible shelves marks the shop offers complete');
+ await shopAdviceReady(fn);
+ assert.notEqual(await fn.locator('.blind-speech strong').innerText(),'Completa las ofertas','A full shop never asks to complete offers');
+ assert.equal(await fn.locator('.blind-speech strong').innerText(),'Ahorra');
+ assert.equal(await fn.locator('#game-shop-next').getAttribute('data-advised-action'),'');
+ await fullNatural.context.close();
+ pass('natural-full-shop-clears-pending-offers-and-advises-without-false-prompt');
 
  // 25 suited kings score 3,760 per five-card hand. Four hands cannot clear
  // 16,500; a fifth hand from Grabber can. Golden Joker cannot add points.

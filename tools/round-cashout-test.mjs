@@ -57,7 +57,8 @@ try{
   return after;
  };
  const visibleBounds=async(page,viewport)=>{
-  for(const selector of ['#round-cashout-submit','#round-cashout-amount','#round-cashout-money','#round-cashout-hands-played','#round-cashout-discards-remaining','#blind-run-info','#blind-deck','.blind-joker-tray','.blind-consumable-tray']){
+  assert.equal(await page.locator('#round-cashout-observations').count(),0,'Optional round data section is removed');
+  for(const selector of ['#round-cashout-submit','#round-cashout-amount','#blind-run-info','#blind-deck','.blind-joker-tray','.blind-consumable-tray']){
    const bounds=await page.locator(selector).boundingBox();
    assert.ok(bounds&&bounds.x>=-1&&bounds.y>=-1&&bounds.x+bounds.width<=viewport.width+1&&bounds.y+bounds.height<=viewport.height+1,selector+' is clipped: '+JSON.stringify({viewport,bounds}));
   }
@@ -66,7 +67,6 @@ try{
   assert.ok(Math.abs(sidebar.top)<=1&&Math.abs(sidebar.bottom-height)<=1,'Sidebar remains full height');
   assert.ok(Math.abs(panel.bottom-height)<=2,'Cashout panel continues to the bottom edge');
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,'No horizontal page overflow');
-  assert.equal(await page.locator('#round-cashout-observations input[required]').count(),0,'Optional receipt fields never block an amount-only cashout');
   assert.equal(await page.locator('#round-cashout-submit').innerText(),'Siguiente');
   assert.equal(await page.locator('#round-cashout-blind #round-cashout-amount').count(),1,'Cash Out input replaces the reward marks inside the blind row');
   assert.equal(await page.locator('#round-cashout-blind .round-cashout-reward').count(),0,'Static reward marks are replaced by the editable Cash Out box');
@@ -81,7 +81,7 @@ try{
  assert.equal(await p.locator('.blind-cards').evaluate(element=>getComputedStyle(element).visibility),'hidden','Reduced motion hides the old blinds immediately');
  assert.equal(await p.locator('.blind-cards').evaluate(element=>getComputedStyle(element).pointerEvents),'none');
  assert.equal(await p.locator('#round-cashout-jokers').innerText(),'','No growth editors or placeholder content without dynamic jokers');
- assert.equal(await p.locator('#round-cashout-amount').inputValue(),'');assert.equal(await p.locator('#round-cashout-money').inputValue(),'');
+ assert.equal(await p.locator('#round-cashout-amount').inputValue(),'');
  assert.equal(inRound.state.observed.money.value,4,'Opening cashout grants neither payout nor victory');
  await visibleBounds(p,{width:1280,height:600});await p.screenshot({path:dir+'/desktop-empty.png'});
  const beforeEdit=await raw(p);await p.locator('#round-cashout-amount').fill('3');
@@ -97,7 +97,6 @@ try{
  assert.equal(collected.state.phase,'shop');assert.equal(collected.state.observed.money.value,7);
  assert.equal(collected.state.revision,inRound.state.revision+1);assert.equal(collected.history.length,inRound.history.length+1,'Win, payout and joker observations are one history entry');
  assert.equal(collected.history.at(-1).progress.command.type,'record_cashout');
- for(const field of ['money','handsPlayed','discardsRemaining'])assert.equal(Object.hasOwn(collected.history.at(-1).progress.command,field),false,'Blank receipt fields are absent from the saved action');
  assert.equal(collected.history.at(-1).progress.command.amount,3);assert.equal(collected.state.observed.nextBlind.value.kind,'big');
  pass('storage-failure-preserves-draft-retry-saves-one-history-entry');await main.context.close();
 
@@ -106,18 +105,13 @@ try{
  receipt.observed.jokerContext.value.tags=known(['tag_investment']);
  const observed=await session(undefined,fixture(receipt)),o=observed.page;await continueRun(o);await enter(o);
  assert.match(await o.locator('#round-cashout-investment').innerText(),/Inversión.*Cash Out/);
- await o.locator('#round-cashout-amount').fill('30');await o.locator('#round-cashout-money').fill('42');
- await o.locator('#round-cashout-hands-played').fill('101');await o.locator('#round-cashout-discards-remaining').fill('0');
- const beforeReceipt=await raw(o);await o.locator('#round-cashout-submit').click();
- assert.match(await o.locator('#round-cashout-error').innerText(),/Manos jugadas/);assert.equal(await raw(o),beforeReceipt);
- await o.locator('#round-cashout-hands-played').fill('2');await o.locator('#round-cashout-submit').click();
+ await o.locator('#round-cashout-amount').fill('30');await o.locator('#round-cashout-submit').click();
  await o.waitForFunction(()=>document.querySelector('#blind-screen')?.dataset.mode==='shop');
  const reconciled=await record(o),receiptCommand=reconciled.history.at(-1).progress.command;
- assert.equal(reconciled.state.observed.money.value,42,'The observed final balance includes all round earnings and the cashout once');
- assert.equal(receiptCommand.amount,30);assert.equal(receiptCommand.money,42);
- assert.equal(receiptCommand.handsPlayed,2);assert.equal(receiptCommand.discardsRemaining,0,'Zero remaining discards is a confirmed observation');
+ assert.equal(reconciled.state.observed.money.value,34);
+ assert.equal(receiptCommand.amount,30);
  assert.deepEqual(reconciled.state.observed.jokerContext.value.tags.value,[],'Investment is consumed on the won boss');
- pass('observed-final-balance-and-optional-tag-counters-save-together');await observed.context.close();
+ pass('investment-note-and-boss-payout-consume-investment-tag');await observed.context.close();
 
  const dynamic=structuredClone(generated.value);dynamic.runId='cashout-duplicates';dynamic.observed.money=known(23);
  dynamic.observed.jokers=known([
@@ -144,10 +138,7 @@ try{
 
  const cashout=progress(progress(structuredClone(generated.value),{type:'enter_round'}),{type:'report_result',outcome:'won',handsUsed:1,discardsRemaining:0});
  const resumed=await session(undefined,fixture(cashout)),r=resumed.page;await continueRun(r);await r.locator('#round-cashout').waitFor({state:'visible'});
- assert.equal(await r.locator('#round-cashout-hands-played').getAttribute('placeholder'),'Ya consta: 1');
- assert.equal(await r.locator('#round-cashout-discards-remaining').getAttribute('placeholder'),'Ya consta: 0');
- assert.equal(await r.locator('#round-cashout-discards-remaining').inputValue(),'','Previously saved counts are displayed without creating a draft');
- const cashoutRaw=await raw(r);assert.equal(await r.locator('#round-cashout-money').inputValue(),'');await r.locator('#round-cashout-amount').fill('4');assert.equal(await raw(r),cashoutRaw);
+ const cashoutRaw=await raw(r);await r.locator('#round-cashout-amount').fill('4');assert.equal(await raw(r),cashoutRaw);
  await r.locator('#round-cashout-submit').click();await r.waitForFunction(()=>document.body.dataset.view==='blind'&&document.querySelector('#blind-screen')?.dataset.mode==='shop');assert.equal((await record(r)).state.observed.money.status,'unknown','A payout does not reconstruct an unknown earlier balance');
  pass('previously-recorded-cashout-resumes-without-inferring-unknown-balance');await resumed.context.close();
 
@@ -188,7 +179,6 @@ try{
 
  const stale=await session(undefined,fixture(dynamic)),s=stale.page;await continueRun(s);await enter(s);
  await s.locator('#round-cashout-amount').fill('7');
- await s.locator('#round-cashout-money').fill('0');await s.locator('#round-cashout-hands-played').fill('2');
  await s.locator('[data-cashout-joker="green-a"] [data-counter="greenMult"]').fill('10');
  await s.locator('[data-cashout-joker="green-b"] [data-counter="greenMult"]').fill('22');
  const draftRaw=await raw(s);let externalRaw=draftRaw;
@@ -200,7 +190,6 @@ try{
  await s.evaluate(({key,previous,next})=>{localStorage.setItem(key,next);window.dispatchEvent(new StorageEvent('storage',{key,oldValue:previous,newValue:next,storageArea:localStorage,url:location.href}));},{key,previous:draftRaw,next:externalRaw});
  await s.locator('#round-cashout-reload').waitFor({state:'visible'});
  assert.equal(await s.locator('#round-cashout-amount').inputValue(),'7');
- assert.equal(await s.locator('#round-cashout-money').inputValue(),'0');assert.equal(await s.locator('#round-cashout-hands-played').inputValue(),'2');
  assert.equal(await s.locator('[data-cashout-joker="green-a"] [data-counter="greenMult"]').inputValue(),'10');
  assert.equal(await s.locator('[data-cashout-joker="green-b"] [data-counter="greenMult"]').inputValue(),'22');
  assert.equal(await s.locator('#round-cashout-submit').isDisabled(),true,'A stale revision cannot be submitted');
@@ -208,7 +197,7 @@ try{
  assert.equal(await raw(s),externalRaw,'Refreshing the stale draft does not overwrite the newer valid record');
  await s.locator('#round-cashout-jokers').evaluate(element=>element.scrollTop=0);await s.screenshot({path:dir+'/stale-draft.png'});
  await s.locator('#round-cashout-reload').click();
- assert.equal(await s.locator('#round-cashout-amount').inputValue(),'');assert.equal(await s.locator('#round-cashout-money').inputValue(),'');assert.equal(await s.locator('#round-cashout-hands-played').inputValue(),'');
+ assert.equal(await s.locator('#round-cashout-amount').inputValue(),'');
  assert.equal(await s.locator('[data-cashout-joker="green-a"] [data-counter="greenMult"]').inputValue(),'');
  assert.match(await s.locator('[data-cashout-joker="green-a"] [data-counter="greenMult"]').getAttribute('placeholder'),/18/,'Explicit refresh loads the current observation');
  assert.equal(await s.locator('#round-cashout-submit').isDisabled(),false);assert.equal(await s.locator('#round-cashout-reload').isVisible(),false);

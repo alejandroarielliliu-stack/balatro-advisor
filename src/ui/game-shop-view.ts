@@ -3,6 +3,7 @@ import type {ShopSnapshot} from '../advisor/shop-context.js';
 import type {ShopRecommendation} from '../advisor/run-diagnosis.js';
 import {ALL_JOKER_FACTS} from '../catalog/all-joker-facts.js';
 import {VOUCHER_CATALOG} from '../catalog/voucher-catalog.js';
+import {voucherShopSlots} from '../catalog/vouchers.js';
 import {BOOSTER_CATALOG} from '../catalog/booster-catalog.js';
 import {engineArt,jokerArt} from './collection.js';
 import {inspectShopDecision} from '../advisor/decision.js';
@@ -339,7 +340,8 @@ export function mountGameShop(stage:HTMLElement,options:GameShopOptions){
    button.setAttribute('aria-label',offer.name+' · '+price);button.onclick=()=>editConsumable(offer,button);
    cardShelf.append(button);
   }
-  for(let i=snapshot.jokers.length+(snapshot.others?.length??0);i<2;i++)cardShelf.append(tile('joker'));
+  const cardSlots=voucherShopSlots(value(current.observed.outOfScope)?.vouchers??[]);
+  for(let i=snapshot.jokers.length+(snapshot.others?.length??0);i<cardSlots;i++)cardShelf.append(tile('joker'));
   for(const offer of snapshot.vouchers)voucherShelf.append(tile('voucher',offer));if(!snapshot.vouchers.length)voucherShelf.append(tile('voucher'));
   for(const offer of snapshot.packs)packShelf.append(tile('pack',offer));for(let i=snapshot.packs.length;i<2;i++)packShelf.append(tile('pack'));
   const origin=current.schemaVersion==='0.2'&&current.phase==='shop'?value(current.phaseData.origin):undefined;voucherCaption.textContent=(origin?'ANTE '+origin.ante+' · ':'')+'VALE';

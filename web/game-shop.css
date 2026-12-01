@@ -114,15 +114,29 @@
     .game-shop-price-tag { top: 0; }
   }
 }
-/* Trace the sprite's opaque edges, including cutouts in voucher art. */
+/* Highlight the recommended offer with a clear 3px emerald frame matching advised shop buttons. */
+.game-shop-offer[data-offer-preference] {
+  --offer-edge: #4df294;
+  outline: 3px solid var(--offer-edge);
+  outline-offset: 3px;
+  border-radius: 9px;
+  box-shadow: 0 0 0 2px #102a22, 0 0 14px #4df29466;
+}
+.game-shop-offer[data-offer-preference="conditional"] {
+  outline-style: dashed;
+}
 .game-shop-offer[data-offer-preference] .game-shop-offer-art {
-  --offer-edge: #53d389;
-  filter: drop-shadow(1px 0 var(--offer-edge)) drop-shadow(-1px 0 var(--offer-edge))
-    drop-shadow(0 1px var(--offer-edge)) drop-shadow(0 -1px var(--offer-edge))
+  filter: drop-shadow(2px 0 var(--offer-edge)) drop-shadow(-2px 0 var(--offer-edge))
+    drop-shadow(0 2px var(--offer-edge)) drop-shadow(0 -2px var(--offer-edge))
     drop-shadow(2px 3px #162c2f88);
 }
-.game-shop-offer[data-offer-preference="conditional"] .game-shop-offer-art { --offer-edge: #53d38999; }
-.game-shop-controls button[data-advised-action] {outline:3px solid #53d389;outline-offset:3px}
+.game-shop-controls button[data-advised-action] {outline:3px solid #4df294;outline-offset:3px}
+@media (forced-colors: active) {
+  .game-shop-offer[data-offer-preference],
+  .game-shop-controls button[data-advised-action] {
+    outline-color: Highlight;
+  }
+}
 .shop-plan-dialog {width:min(520px,calc(100vw - 24px));max-height:calc(var(--app-height,100dvh) - 24px);overflow:auto}
 .shop-plan-dialog form {display:grid;gap:14px}
 .shop-plan-dialog form label {display:grid;gap:5px}

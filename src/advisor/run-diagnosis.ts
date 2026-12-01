@@ -400,7 +400,8 @@ function missingShopInput(state:GameStateV02):ShopFollowUp|null {
    :'Falta calcular el precio de '+name+'. '+price.reason;
   return {kind:'compare',title:'Revisa el precio',reason};
  }
- if(value(jokerContext)?.consumables?.status==='unknown')return {kind:'compare',title:'Revisa tu bandeja',reason:'Abre la bandeja de arriba y entra en «Mis consumibles» para registrarlos o confirmar que está vacía.'};
+ if(value(jokerContext)?.consumables?.status==='unknown'&&shelf.cardOffers.some(offer=>offer.kind!=='joker'))
+  return {kind:'compare',title:'Revisa tu bandeja',reason:'Confirma tus consumibles actuales para evaluar si cabe guardar esta carta.'};
  return null;
 }
 
@@ -483,7 +484,10 @@ export function assessRunWithShopPlans(state:GameState,estimate:EstimateRound=es
   const step=branch.actions.map(action=>labelStep(state,action)).join(' → ');
   pending.add(step+': vuelve a comparar tras registrar '+(branch.reason==='pack_contents'?'el contenido del sobre':'las nuevas ofertas')+'.');
  }
- let incomplete=report.truncated||!recorded||!!recorded.ignoredOtherOffers.length||report.blocked.some(branch=>branch.status==='unknown');
+ const hasConsumableOffer=recorded?.cardOffers.some(offer=>offer.kind!=='joker')??false;
+ const blocksShopPlan=(error:{path:string})=>error.path!=='$.observed.jokerContext.consumables'||hasConsumableOffer;
+ let incomplete=report.truncated||!recorded||!!recorded.ignoredOtherOffers.length
+  ||report.blocked.some(branch=>branch.status==='unknown'&&branch.errors.some(blocksShopPlan));
  let evaluated:RatedPlan[]=[];
  const baselinePlan=candidates[0]??{actions:[],state,balances:[]};
  for(const candidate of candidates.length?candidates:[baselinePlan]){

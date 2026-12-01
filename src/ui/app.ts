@@ -22,7 +22,7 @@ import {markPreview,previewIssueStatus} from './preview-state.js';
 import {historyResourceDelta} from '../rules/history-jokers.js';
 import {mountCounterFields} from './joker-counters.js';
 import {jokerResourceDelta} from '../catalog/joker-resources.js';
-import {cataloguedVouchers,voucherResources} from '../catalog/vouchers.js';
+import {cataloguedVouchers,voucherResources,voucherShopSlots} from '../catalog/vouchers.js';
 import {mountVouchers} from './vouchers.js';
 import {invalidateCandidates,readShopSnapshot,refreshCandidateControls} from './storefront.js';
 import {blindRequirement} from '../catalog/blinds.js';
@@ -509,7 +509,22 @@ function renderRecord(){
         const initial=liveState();
         initial.observed.shop=known({shopId:uuid(),cardOffers:offers,ignoredOtherOffers:['Otras cartas: solo consulta de esta sesión.']});
         saved=store.initialize(initial);
-      }else saved=shopSession.observeJokerOffers({confirmationId:uuid(),confirmed:true,expected:analysisBinding(record.state),updatedAt:now(),shopId:previous?.shopId??uuid(),offers,...(record.state.schemaVersion==='0.2'?{voucherOffers,packOffers,pricingTags:pricing.pricingTags,consumedPricingTags:pricing.consumedPricingTags}:{})});
+      }else{
+        const shopId=previous?.shopId??uuid();
+        const ownedVouchers=value(record.state.observed.outOfScope)?.vouchers??[];
+        const expectedCards=voucherShopSlots(ownedVouchers);
+        const currentAnte=record.state.schemaVersion==='0.2'&&record.state.phase==='shop'?value(record.state.phaseData.origin)?.ante:undefined;
+        const voucherRedeemedInAnte=currentAnte!==undefined&&record.history.some(entry=>
+          entry.kind==='action'&&entry.action?.type==='buy_voucher'&&entry.before.schemaVersion==='0.2'&&entry.before.phase==='shop'&&value(entry.before.phaseData.origin)?.ante===currentAnte);
+        const rerollCardsOnly=previous?.shopId===shopId&&previous.ignoredOtherOffers.length===1&&previous.ignoredOtherOffers[0]==='Cartas de la renovación pendientes de transcribir.';
+        const alreadyComplete=previous?.shopId===shopId&&previous.ignoredOtherOffers.length===0;
+        const allShelvesFilled=offers.length>=expectedCards&&packOffers.length>=2&&(voucherOffers.length>=1||voucherRedeemedInAnte);
+        const sceneComplete=scope==='scene'&&record.state.schemaVersion==='0.2'&&(alreadyComplete||allShelvesFilled||(rerollCardsOnly&&offers.length>=expectedCards&&(voucherOffers.length>=1||packOffers.length>=1||voucherRedeemedInAnte)));
+        saved=shopSession.observeJokerOffers({
+          confirmationId:uuid(),confirmed:true,expected:analysisBinding(record.state),updatedAt:now(),shopId,offers,
+          ...(record.state.schemaVersion==='0.2'?{voucherOffers,packOffers,pricingTags:pricing.pricingTags,consumedPricingTags:pricing.consumedPricingTags,...(sceneComplete?{ignoredOtherOffers:[]}:{})}:{})
+        });
+      }
       if(!saved.ok){problem(saved.errors);return saved.errors.map(e=>e.message).join(' ');}
       record=saved.value;Object.assign(workingBase,structuredClone(record.state));
       try{seenRaw=localStorage.getItem(CONFIRMED_STORAGE_KEY);}catch{loadFailed=true;}
