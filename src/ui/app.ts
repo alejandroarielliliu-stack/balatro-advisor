@@ -17,12 +17,13 @@ import {renderObservationRequests} from './observations-view.js';
 import {inventoryChanges} from '../state/inventory-changes.js';
 import {renderInventoryChanges} from './inventory-changes-view.js';
 import {observedDetails} from '../state/observed-details.js';
+import type {ObservedDetailOperation} from '../state/observed-details.js';
 import {appendObservedDetailsControl} from './observed-details-view.js';
 import {markPreview,previewIssueStatus} from './preview-state.js';
 import {historyResourceDelta} from '../rules/history-jokers.js';
 import {mountCounterFields} from './joker-counters.js';
 import {jokerResourceDelta} from '../catalog/joker-resources.js';
-import {cataloguedVouchers,voucherResources,voucherShopSlots} from '../catalog/vouchers.js';
+import {cataloguedVouchers,voucherConsumableSlots,voucherResources,voucherShopSlots} from '../catalog/vouchers.js';
 import {mountVouchers} from './vouchers.js';
 import {invalidateCandidates,readShopSnapshot,refreshCandidateControls} from './storefront.js';
 import {blindRequirement} from '../catalog/blinds.js';
@@ -847,7 +848,7 @@ function observeShopQuote(price:number|null,binding:Pick<GameState,'runId'|'revi
 }
 const blindScreen=mountBlindScreen({
  compareBlind:()=>$('run-compare-blind')?.click(),
- snapshot:()=>({state:record?structuredClone(record.state):null,writable:lock.owned&&!loadFailed,dirty}),
+ snapshot:()=>({state:record?structuredClone(record.state):null,history:record?structuredClone(record.history):[],writable:lock.owned&&!loadFailed,dirty}),
  diagnosis:runDiagnosis.read,
  observeTag:(kind,tag,binding,orbitalHand)=>{
   if(!record||record.state.revision!==binding.revision||record.state.runId!==binding.runId)return 'La partida cambió. Abre de nuevo la etiqueta.';
@@ -900,6 +901,50 @@ const blindScreen=mountBlindScreen({
   const changes=inventoryChanges(record,{expectedRevision:record.state.revision,confirmUnchangedOthers:true,discardSavedScenarios:false,target:'deck',operations:[operation]});
   if(!changes.ok){problem(changes.errors);return changes.errors[0]?.message??'No se pudo actualizar el mazo.';}
   return commit(()=>store.correct({confirmationId:uuid(),confirmed:true,expected:analysisBinding(record!.state),updatedAt:now(),patch:changes.value.patch,discardSavedScenarios:changes.value.discardSavedScenarios,reason:changes.value.description}))?null:$('message').textContent||'No se pudo guardar el mazo.';
+ },
+ updateHand:(handId,base,runCount,binding)=>{
+  if(!record||record.state.revision!==binding.revision||record.state.runId!==binding.runId)return 'La partida cambió. Vuelve a abrir la mano.';
+  if(dirty||!lock.owned||loadFailed)return 'Termina la edición o recupera el control de escritura antes de modificar las manos.';
+  const state=record.state;
+  const operations:ObservedDetailOperation[]=[
+   {kind:'hand_base',handId,value:known(base)},
+   ...(runCount===null?[]:[{kind:'hand_history' as const,scope:'run' as const,handId,value:known(runCount)}]),
+  ];
+  const changed=observedDetails(state,{expectedRevision:state.revision,confirmUnchangedOthers:true,operations});
+  if(!changed.ok){problem(changed.errors);return changed.errors[0]?.message??'No se pudo actualizar la mano.';}
+  return commit(()=>store.correct({confirmationId:uuid(),confirmed:true,expected:analysisBinding(state),updatedAt:now(),patch:changed.value.patch,reason:changed.value.description}))?null:$('message').textContent||'No se pudo guardar la mano.';
+ },
+ setVouchers:(voucherIds,binding)=>{
+  if(!record||record.state.revision!==binding.revision||record.state.runId!==binding.runId)return 'La partida cambió. Revisa los vales.';
+  if(dirty||!lock.owned||loadFailed)return 'Termina la edición o recupera el control de escritura antes de modificar los vales.';
+  const state=record.state,deckId=value(state.observed.deckId),stakeId=value(state.observed.stakeId)??'white';
+  const prevVouchers=value(state.observed.outOfScope)?.vouchers??[];
+  const req:BasicObservationRequest={voucherIds};
+  if(deckId&&deckDefinition(deckId)){
+   const prevRes=voucherResources(deckId,prevVouchers,stakeId),nextRes=voucherResources(deckId,voucherIds,stakeId);
+   const resPatch:NonNullable<BasicObservationRequest['resources']>={};
+   for(const [k,fieldKey] of [['hands','handsPerRound'],['discards','discardsPerRound'],['handSize','handSize'],['jokerSlots','jokerSlots']] as const){
+    const cur=value(state.observed.resources[fieldKey]),delta=nextRes[k]-prevRes[k];
+    if(cur!==undefined&&delta!==0)resPatch[fieldKey]=known(Math.max(0,cur+delta));
+   }
+   if(Object.keys(resPatch).length)req.resources=resPatch;
+  }
+  const prepared=prepareBasicObservation(state,req);
+  if(!prepared.ok){problem(prepared.errors);return prepared.errors[0]?.message??'No se pudieron actualizar los vales.';}
+  if(!prepared.value.changed)return null;
+  const patch={...prepared.value.patch};
+  if(deckId&&deckDefinition(deckId)&&prevVouchers.includes('v_crystal_ball')!==voucherIds.includes('v_crystal_ball')){
+   const ctx=value(state.observed.jokerContext);
+   if(ctx){patch.jokerContext=known({...structuredClone(ctx),consumableSlots:known(voucherConsumableSlots(deckId,voucherIds))});}
+  }
+  return commit(()=>store.correct({confirmationId:uuid(),confirmed:true,expected:analysisBinding(state),updatedAt:now(),patch,reason:prepared.value.description}))?null:$('message').textContent||'No se pudieron guardar los vales.';
+ },
+ undoLatest:()=>{
+  const last=record?.history.at(-1);
+  if(!record||!last||last.kind==='undo')return 'No hay un último registro disponible para deshacer.';
+  if(dirty||!lock.owned||loadFailed)return 'Termina la edición o recupera el control de escritura antes de deshacer.';
+  const ok=commit(()=>store.undoLatest({confirmationId:uuid(),confirmed:true,expected:analysisBinding(record!.state),updatedAt:now(),targetEntryId:last.id,reason:'El usuario corrigió el último registro desde Opciones · Estadísticas.'}));
+  return ok?null:$('message').textContent||'No se pudo deshacer el último registro.';
  },
  shop:{
   observeQuote:observeShopQuote,
@@ -966,7 +1011,7 @@ const blindScreen=mountBlindScreen({
    inventory:{unchanged:true}
   }))?null:$('message').textContent||'No se pudo registrar el salto.';
  },
- lost:()=>{$('run-report-result')?.click();const outcome=$<HTMLSelectElement>('progress-outcome');if(outcome)outcome.value='lost';},options:()=>{const dialog=$<HTMLDialogElement>('menu-settings');dialog.addEventListener('close',()=>$('blind-screen').focus(),{once:true});$('menu-options').click();}
+ lost:()=>{$('run-report-result')?.click();const outcome=$<HTMLSelectElement>('progress-outcome');if(outcome)outcome.value='lost';}
 });
 refreshBlindScreen=blindScreen.refresh;
 refreshRunDiagnosis=blindScreen.refreshDiagnosis;

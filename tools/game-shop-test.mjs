@@ -531,7 +531,7 @@ try{
  const guide=await session(desktop,shopFixture(true),'reduce',false),g=guide.page;await continueRun(g);
  await observe(g,'joker','joker',2);await observe(g,'joker','golden_joker',6);
  const plan=async(page,need,reserve='',quote='5',complete=true)=>{
-  await page.locator('#blind-run-info').click();await page.locator('#store-shop-plan').click();
+  await page.locator('#blind-jokers').click();await page.locator('#store-shop-plan').click();
   await page.locator('#shop-plan-dialog').waitFor({state:'visible'});
   await page.locator('#shop-plan-need').selectOption(need);
   if(['score','economy'].includes(need))await page.locator('#shop-plan-reserve').fill(reserve);
@@ -573,7 +573,7 @@ try{
  assert.equal(await h.locator('#game-shop-reroll b').innerText(),'$5');
  await plan(h,'score','24','5');await shopAdviceReady(h);assert.match(await h.locator('.blind-speech strong').innerText(),/Ahorra/);
  assert.equal(await raw(h),budget,'Only the search budget changed');
- await h.locator('#blind-run-info').click();await h.locator('#shop-recommendation').waitFor({state:'visible'});
+ await h.locator('#blind-jokers').click();await h.locator('#shop-recommendation').waitFor({state:'visible'});
  assert.match(await h.locator('#shop-recommendation').innerText(),/Guarda/);
  await h.locator('#store-shop-plan').click();await h.locator('#shop-plan-reserve').fill('8');await h.locator('#shop-plan-apply').click();
  await h.locator('#shop-recommendation').click();assert.match(await h.locator('#shop-advice-summary').innerText(),/Renueva una vez/);

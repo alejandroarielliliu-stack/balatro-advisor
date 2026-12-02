@@ -77,7 +77,78 @@ try{
  assert.equal(await deckModal.locator('[data-deck-card="AS"]').getAttribute('data-enhancement'),'steel');
  await p.locator('#blind-deck-close').click();
  await deckModal.waitFor({state:'hidden'});
- // Undo that synthetic edit via #table undo or reset so the rest of main's assertions start from initial:
+
+ // Verify Balatro Options modal (#blind-options-dialog) and its functional sub-views:
+ await p.locator('#blind-options').click();
+ const optionsModal=p.locator('#blind-options-dialog');
+ await optionsModal.waitFor({state:'visible'});
+ assert.deepEqual(
+  await optionsModal.locator('.blind-options-action-btn').allInnerTexts(),
+  ['Ajustes','Nueva partida','Menú principal','Estadísticas','Colección','Personalizar mazo'],
+ );
+ await optionsModal.locator('#blind-options-settings').hover();
+ assert.notEqual(
+  await optionsModal.locator('#blind-options-settings').evaluate(el=>getComputedStyle(el).backgroundColor),
+  'rgb(255, 151, 130)',
+  'Options buttons never paint salmon hover',
+ );
+ await p.mouse.move(10,10);
+ await p.screenshot({path:dir+'/options-modal.png'});
+ // Stats sub-view shows live run facts and undoes the synthetic AS steel edit:
+ await optionsModal.locator('#blind-options-stats').click();
+ assert.match(await optionsModal.innerText(),/Baraja\s+Baraja roja/);
+ await optionsModal.locator('#blind-options-undo').click();
+ await optionsModal.locator('#blind-options-sub-back').click();
+ // Collection opens over the run and returns to #blind when clicking Volver on Home:
+ await optionsModal.locator('#blind-options-collection').click();
+ await p.locator('#collection-view').waitFor({state:'visible'});
+ await p.locator('#collection-back').click();
+ await p.waitForFunction(()=>location.hash==='#blind'&&document.body.dataset.view==='blind');
+ // Customize Deck opens #blind-deck-dialog directly:
+ await p.locator('#blind-options').click();
+ await optionsModal.waitFor({state:'visible'});
+ await optionsModal.locator('#blind-options-deck').click();
+ await deckModal.waitFor({state:'visible'});
+ await p.locator('#blind-deck-close').click();
+ await deckModal.waitFor({state:'hidden'});
+
+ // Verify Balatro Run Info modal (#run-info-dialog) across all 3 tabs:
+ await p.locator('#blind-run-info').click();
+ const runInfoModal=p.locator('#run-info-dialog');
+ await runInfoModal.waitFor({state:'visible'});
+ assert.equal(await p.evaluate(()=>location.hash),'#blind','Run Info opens as a modal on #blind');
+ assert.deepEqual(
+  await runInfoModal.locator('[role="tab"]').allInnerTexts(),
+  ['Manos de póker','Ciegas','Vales'],
+ );
+ assert.equal(await runInfoModal.locator('[data-hand-row]').count(),9);
+ assert.match(await runInfoModal.locator('[data-hand-row="straight_flush"]').innerText(),/niv\.1[\s\S]*Escalera de color[\s\S]*100[\s\S]*8[\s\S]*0/);
+ await p.mouse.move(10,10);
+ await p.screenshot({path:dir+'/run-info-hands.png'});
+ // Functional Poker Hand edit (level up Straight to lvl.2 => 60 X 7, played 2 times):
+ await runInfoModal.locator('[data-hand-row="straight"]').click();
+ await runInfoModal.locator('#run-hand-editor button[aria-label="Subir nivel"]').click();
+ assert.equal(await runInfoModal.locator('#run-hand-chips-input').inputValue(),'60');
+ assert.equal(await runInfoModal.locator('#run-hand-mult-input').inputValue(),'7');
+ await runInfoModal.locator('#run-hand-count-input').fill('2');
+ await runInfoModal.locator('#run-hand-save').click();
+ assert.match(await runInfoModal.locator('[data-hand-row="straight"]').innerText(),/niv\.2[\s\S]*60[\s\S]*7[\s\S]*2/);
+ // Tab 2: Ciegas
+ await runInfoModal.locator('#run-info-tab-blinds').click();
+ assert.equal(await runInfoModal.locator('[data-blind-col]').count(),3);
+ assert.match(await runInfoModal.locator('[data-blind-col="small"]').innerText(),/Próxima[\s\S]*Ciega pequeña[\s\S]*300[\s\S]*Premio salto/);
+ await p.evaluate(()=>Promise.all([...document.querySelectorAll('#run-info-dialog img')].map(img=>img.complete?Promise.resolve():new Promise(r=>{img.onload=img.onerror=r;}))));
+ await p.mouse.move(10,10);
+ await p.screenshot({path:dir+'/run-info-blinds.png'});
+ // Tab 3: Vales
+ await runInfoModal.locator('#run-info-tab-vouchers').click();
+ assert.match(await runInfoModal.locator('#run-info-panel-vouchers').innerText(),/Ningún vale canjeado en esta partida/);
+ await p.mouse.move(10,10);
+ await p.screenshot({path:dir+'/run-info-vouchers.png'});
+ await runInfoModal.locator('#run-info-close').click();
+ await runInfoModal.waitFor({state:'hidden'});
+
+ // Reset to initial so the rest of main's assertions start from clean initial state:
  await p.evaluate(({key,rawValue})=>{localStorage.setItem(key,rawValue);window.dispatchEvent(new StorageEvent('storage',{key,newValue:rawValue,storageArea:localStorage}));},{key,rawValue:JSON.stringify(initial)});
  pass('direct-start-and-literal-red-initial-values-not-copied-from-image');
  const beforeAdvice=await raw(p);
@@ -361,7 +432,11 @@ try{
  for(const viewport of [{width:1024,height:768},{width:1920,height:1080},{width:844,height:390},{width:390,height:844},{width:568,height:320}]){
   const mobile=await session(viewport),m=mobile.page;await start(m,'blue');assert.equal(await m.locator('#blind-hands').innerText(),'5');assert.equal(await m.locator('#blind-discards').innerText(),'3');
   await fillsHeight(m);
-  for(const selector of ['.blind-stage','#blind-select-small','[data-tag-slot=small]','[data-tag-slot=big]','#blind-boss-picker','#blind-run-info','#blind-deck']){const b=await m.locator(selector).boundingBox();assert.ok(b&&b.x>=-1&&b.y>=-1&&b.x+b.width<=viewport.width+1&&b.y+b.height<=viewport.height+1,selector+' clipped '+JSON.stringify({viewport,b}));}
+  for(const selector of ['.blind-stage','#blind-select-small','[data-tag-slot=small]','[data-tag-slot=big]','#blind-boss-picker','#blind-run-info','#blind-options','#blind-deck']){const b=await m.locator(selector).boundingBox();assert.ok(b&&b.x>=-1&&b.y>=-1&&b.x+b.width<=viewport.width+1&&b.y+b.height<=viewport.height+1,selector+' clipped '+JSON.stringify({viewport,b}));}
+  await m.locator('#blind-run-info').click();await m.locator('#run-info-dialog').waitFor({state:'visible'});
+  const infoPanelBox=await m.locator('.run-info-panel').boundingBox();
+  assert.ok(infoPanelBox&&infoPanelBox.x>=-1&&infoPanelBox.y>=-1&&infoPanelBox.x+infoPanelBox.width<=viewport.width+1&&infoPanelBox.y+infoPanelBox.height<=viewport.height+1,'run-info-panel fits '+JSON.stringify({viewport,infoPanelBox}));
+  await m.locator('#run-info-close').click();await m.locator('#run-info-dialog').waitFor({state:'hidden'});
   await m.locator('[data-tag-slot=small]').click();await m.locator('#blind-picker').waitFor();assert.equal(await m.locator('[data-tag-choice]').count(),24);await m.locator('[data-tag-choice=tag_uncommon]').click();await m.locator('#blind-picker').waitFor({state:'hidden'});assert.equal((await record(m)).state.phaseData.skipTag.value,'tag_uncommon');
   await m.screenshot({path:`${dir}/mobile-${viewport.width}x${viewport.height}.png`});await mobile.context.close();
  }

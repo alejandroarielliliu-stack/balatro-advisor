@@ -24,6 +24,8 @@ import {TOP_UP_TAG,topUpRoom} from '../run/record-top-up.js';
 import {quoteSkipMoney} from '../run/skip-money.js';
 import type {CardOperation} from '../state/inventory-changes.js';
 import {openBlindDeckDialog} from './blind-deck-view.js';
+import {openBlindOptionsDialog,openRunInfoDialog} from './blind-modals-view.js';
+import type {BlindModalSnapshot,MotionPreference} from './blind-modals-view.js';
 import {topUpObservationView} from './blind-top-up-view.js';
 import {handNames} from './full-joker-data.js';
 import type {RunDiagnosisView} from './run-diagnosis-client.js';
@@ -36,7 +38,7 @@ const tagDescriptions=new Map(COLLECTION_TAGS.map(item=>[item.id,item.descriptio
 type Kind=keyof typeof labels;
 type ObservationBinding=Pick<GameState,'runId'|'revision'>;
 export interface BlindScreenOptions {
- snapshot():{state:GameState|null;writable:boolean;dirty:boolean};
+ snapshot():BlindModalSnapshot;
  diagnosis():RunDiagnosisView;
  observeTag(kind:'small'|'big',tag:string|null,binding:ObservationBinding,orbitalHand?:HandId):string|null;
  removeQueuedTag(index:number,tagId:string,binding:ObservationBinding):string|null;
@@ -45,9 +47,12 @@ export interface BlindScreenOptions {
  skip(binding:ObservationBinding,tag?:string,orbitalHand?:HandId,observations?:SkipObservations):string|null;
  cashout(submission:RoundCashoutSubmission,binding:ObservationBinding):string|null;
  changeDeckCard(operation:CardOperation,binding:ObservationBinding):string|null;
+ updateHand(handId:HandId,base:{level:number;chips:number;mult:number},runCount:number|null,binding:ObservationBinding):string|null;
+ setVouchers(voucherIds:string[],binding:ObservationBinding):string|null;
+ undoLatest():string|null;
  shop:Parameters<typeof mountGameShop>[1];
  compareBlind():void;
- lost():void;options():void;
+ lost():void;
 }
 /** A presentation of recorded observations. Opening it never plays or skips a blind. */
 export function mountBlindScreen(options:BlindScreenOptions){
@@ -67,8 +72,29 @@ export function mountBlindScreen(options:BlindScreenOptions){
   reason.textContent=packAdvice?'':packInstructions;
  };
  document.addEventListener('shop-plan-change',refresh);
- const info=el('a','Info\npartida','blind-hud-button blind-info');info.href='#table';info.id='blind-run-info';
- const settings=el('button','Opciones','blind-hud-button blind-options');settings.type='button';settings.onclick=options.options;
+ const info=el('button','Info\npartida','blind-hud-button blind-info');info.type='button';info.id='blind-run-info';info.setAttribute('aria-haspopup','dialog');
+ info.onclick=()=>openRunInfoDialog({
+  snapshot:options.snapshot,
+  updateHand:options.updateHand,
+  setVouchers:options.setVouchers,
+  pickBoss:(trigger,onDone)=>{const state=options.snapshot().state;if(state)openPicker('boss',trigger,state,false,'tags',onDone);},
+  pickTag:(kind,trigger,onDone)=>{const state=options.snapshot().state;if(state)openPicker(kind,trigger,state,false,'tags',onDone);},
+ });
+ const settings=el('button','Opciones','blind-hud-button blind-options');settings.type='button';settings.id='blind-options';settings.setAttribute('aria-haspopup','dialog');
+ settings.onclick=()=>openBlindOptionsDialog({
+  snapshot:options.snapshot,
+  getMotion:()=>{try{const v=localStorage.getItem('balatro-advisor.menu-motion.v1');return v==='on'||v==='off'?v:'system';}catch{return 'system';}},
+  setMotion:(pref:MotionPreference)=>{
+   let note:string|null=null;
+   try{localStorage.setItem('balatro-advisor.menu-motion.v1',pref);}catch{note='Se aplicó el cambio, pero no se pudo recordar.';}
+   const menuRadio=document.querySelector<HTMLInputElement>(`#menu-settings input[name="menu-motion"][value="${pref}"]`);
+   if(menuRadio){menuRadio.checked=true;menuRadio.dispatchEvent(new Event('change',{bubbles:true}));}
+   applyMotion();
+   return note;
+  },
+  openCustomizeDeck:()=>openBlindDeckDialog({snapshot:options.snapshot,changeCard:options.changeDeckCard}),
+  undoLatest:options.undoLatest,
+ });
  const stats=el('div','','blind-hud');const stat=(label:string,id:string,tone='')=>{const box=el('div','','blind-stat '+tone);box.append(el('span',label));const n=el('b');n.id=id;box.append(n);return {box,n};};
  const hands=stat('Manos','blind-hands','hands'),discards=stat('Descartes','blind-discards','discards'),money=stat('','blind-money','money'),ante=stat('Ante','blind-ante','ante'),round=stat('Ronda','blind-round');stats.append(hands.box,discards.box,money.box,ante.box,round.box);side.append(advisor,info,settings,stats);
  const tray=el('a','','blind-joker-tray');tray.href='#table';tray.setAttribute('aria-label','Ver y editar mis comodines');tray.id='blind-jokers';const jokerCount=el('span','','blind-tray-count');tray.append(jokerCount);
@@ -83,8 +109,15 @@ export function mountBlindScreen(options:BlindScreenOptions){
  const packScene=el('div','','blind-pack-scene');packScene.id='blind-pack-scene';packScene.hidden=true;stage.append(packScene);
  const picker=el('dialog','','blind-picker');picker.id='blind-picker';const heading=el('h2'),close=el('button','Volver','blind-picker-back');heading.id='blind-picker-title';heading.tabIndex=-1;picker.setAttribute('aria-labelledby',heading.id);close.type='button';const grid=el('div','','blind-picker-grid'),pickerError=el('p','','error');pickerError.setAttribute('role','alert');picker.append(heading,grid,pickerError,close);host.append(picker);close.onclick=()=>picker.close();
  picker.addEventListener('click',e=>{if(e.target===picker){const r=picker.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)picker.close();}});
- let returnFocus:HTMLElement|null=null,returnSelector='';picker.addEventListener('close',()=>{if(returnFocus?.isConnected)returnFocus.focus();else host.querySelector<HTMLElement>(returnSelector||'[data-tag-slot],#blind-boss-picker')?.focus();});
- function openPicker(kind:Kind,button:HTMLElement,state:GameState,skipAfterChoose=false,mode:'tags'|'orbital'|'money'|'topup'='tags'){
+ let returnFocus:HTMLElement|null=null,returnSelector='',pickerAfterClose:(()=>void)|null=null;
+ picker.addEventListener('close',()=>{
+  const done=pickerAfterClose;pickerAfterClose=null;
+  if(done)done();
+  if(returnFocus?.isConnected)returnFocus.focus({preventScroll:true});
+  else host.querySelector<HTMLElement>(returnSelector||'[data-tag-slot],#blind-boss-picker')?.focus({preventScroll:true});
+ });
+ function openPicker(kind:Kind,button:HTMLElement,state:GameState,skipAfterChoose=false,mode:'tags'|'orbital'|'money'|'topup'='tags',afterClose?:()=>void){
+  pickerAfterClose=afterClose??null;
   const pickerTitle=kind==='boss'?'Jefe que aparece en tu partida':skipAfterChoose?'Etiqueta al saltar la ciega '+(kind==='small'?'pequeña':'grande'):'Etiqueta de la ciega '+(kind==='small'?'pequeña':'grande');
   returnFocus=button;returnSelector=kind==='boss'?'#blind-boss-picker':skipAfterChoose?'[data-active="true"] .blind-select:not(:disabled)':`[data-tag-slot=${kind}]`;grid.replaceChildren();pickerError.textContent='';heading.textContent=pickerTitle;close.onclick=()=>picker.close();
   const binding={runId:state.runId,revision:state.revision};

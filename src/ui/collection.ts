@@ -56,7 +56,7 @@ export function mountCollection(){
  const itemDialog=el('dialog','','collection-detail');itemDialog.id='collection-detail';
  const bossDialog=el('dialog','','collection-detail boss-catalogue-dialog');bossDialog.id='boss-catalogue-detail';
  host.className='collection-overlay';host.setAttribute('aria-label','Colección');host.replaceChildren(stage,jokerDialog,itemDialog,bossDialog);
- let data:JokerCollection|null=null,pending:Promise<void>|null=null,category:Category|null=null,page=0,returnCategory:Category='joker';
+ let data:JokerCollection|null=null,pending:Promise<void>|null=null,category:Category|null=null,page=0,returnCategory:Category='joker',returnRoute='menu';
  let detailTrigger:HTMLElement|null=null;
  for(const dialog of [jokerDialog,itemDialog,bossDialog])dialog.addEventListener('close',()=>{if(host.open&&detailTrigger?.isConnected)detailTrigger.focus({preventScroll:true});});
  const resize=()=>resizeCollectionStage(stage);
@@ -98,7 +98,7 @@ export function mountCollection(){
   for(const id of ['enhancement','seal','edition','pack','tag','blind'] as const)right.append(categoryButton(id));home.append(left,right);panel.replaceChildren(home,backButton());
   if(focus)panel.querySelector<HTMLElement>(`[data-collection-category="${returnCategory}"]`)?.focus({preventScroll:true});
  }
- function back(){if(category)renderHome();else location.hash='menu';}
+ function back(){if(category)renderHome();else location.hash=returnRoute;}
  function renderCategory(id:Category){
   category=id;page=0;panel.dataset.category=id;panel.setAttribute('aria-label',names[id]);host.setAttribute('aria-label','Colección · '+names[id]);note.hidden=!['enhancement','seal','edition'].includes(id);note.textContent='Cada carta puede tener una mejora, una edición y un sello.';
   if(id==='voucher'||id==='pack'){
@@ -149,11 +149,21 @@ export function mountCollection(){
   pending=(async()=>{const response=await fetch('./web/assets/jokers/catalog.json');if(!response.ok)throw Error('catalog');const parsed=await response.json() as JokerCollection;if(parsed.schemaVersion!==1||parsed.jokers.length!==150)throw Error('catalog');data=parsed;})().finally(()=>{pending=null;});return pending;
  };
  const sync=()=>{
-  if(location.hash!=='#collection'){for(const dialog of [jokerDialog,itemDialog,bossDialog])if(dialog.open)dialog.close();if(host.open)host.close();return;}
+  if(location.hash!=='#collection'){
+   if(location.hash==='#blind'||location.hash==='#pack')returnRoute=location.hash.slice(1);
+   else if(location.hash==='#menu'||location.hash==='#setup')returnRoute='menu';
+   for(const dialog of [jokerDialog,itemDialog,bossDialog])if(dialog.open)dialog.close();
+   if(host.open)host.close();
+   return;
+  }
   host.hidden=false;resize();if(!host.open){renderHome(false);host.showModal();panel.querySelector<HTMLElement>('[data-collection-category]')?.focus({preventScroll:true});}
   void load().then(()=>{if(host.open&&category==='joker'&&!panel.querySelector('[data-joker]'))renderCategory('joker');else if(host.open&&panel.querySelector(':scope > .error'))renderHome();}).catch(()=>{if(!host.open)return;category=null;panel.dataset.category='home';const retry=button('Reintentar','collection-category',()=>sync());panel.replaceChildren(el('p','No se pudo cargar la colección.','error'),retry,backButton());retry.focus();});
  };
  host.addEventListener('cancel',event=>{event.preventDefault();back();});
- host.addEventListener('close',()=>{if(location.hash==='#collection')location.hash='menu';else if(location.hash==='#menu')document.getElementById('menu-collection')?.focus({preventScroll:true});});
+ host.addEventListener('close',()=>{
+  if(location.hash==='#collection')location.hash=returnRoute;
+  else if(location.hash==='#menu')document.getElementById('menu-collection')?.focus({preventScroll:true});
+  else if(location.hash==='#blind'||location.hash==='#pack')(document.getElementById('blind-options')??document.getElementById('blind-screen'))?.focus({preventScroll:true});
+ });
  window.addEventListener('hashchange',sync);sync();
 }
