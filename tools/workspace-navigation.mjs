@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 // Only then does the fixture select an internal route so tests for shop, deck,
 // journal, etc. remain isolated from the separately tested startup wizard.
 // This does not prove that a deep link or reload opens the requested workspace.
-const screens=new Set(['menu','table','evaluation','archive','collection']);
+const screens=new Set(['menu','table','blind','pack','evaluation','archive','collection']);
 const storageKey='balatro-advisor.confirmed.v1';
 
 async function enterWorkspace(page,screen){
@@ -13,8 +13,9 @@ async function enterWorkspace(page,screen){
  assert.equal(await page.locator('#menu-view').isVisible(),true,'Document navigation first opens the main menu');
  if(screen==='menu')return;
  const before=await page.evaluate(key=>localStorage.getItem(key),storageKey);
+ const expected=screen==='table'?'archive':screen==='pack'?'blind':screen;
  await page.evaluate(target=>{location.hash=target;},screen);
- await page.waitForFunction(target=>document.body.dataset.view===target,screen);
+ await page.waitForFunction(target=>document.body.dataset.view===target,expected);
  assert.equal(await page.evaluate(key=>localStorage.getItem(key),storageKey),before,'Fixture route selection never writes the confirmed run');
 }
 

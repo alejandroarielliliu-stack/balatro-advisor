@@ -1012,7 +1012,6 @@ export function openBlindOptionsDialog(options:BlindOptionsDialogOptions):void {
    return btn;
   };
   toolLinks.append(
-   makeNavButton('blind-options-open-table','Mesa y encaje','table'),
    makeNavButton('blind-options-open-eval','Cálculo de manos','evaluation'),
    makeNavButton('blind-options-open-archive','Registro y copias','archive'),
   );

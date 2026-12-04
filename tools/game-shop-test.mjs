@@ -529,9 +529,10 @@ try{
  // The normal cashout/continue path begins with an unobserved shop, including the
  // legacy annotation for offers still pending. An unknown boss leaves room for an explicit plan.
  const guide=await session(desktop,shopFixture(true),'reduce',false),g=guide.page;await continueRun(g);
+ assert.equal(await g.locator('a[href="#table"]').count(),0,'Shop scene exposes no links to retired Mesa');
  await observe(g,'joker','joker',2);await observe(g,'joker','golden_joker',6);
  const plan=async(page,need,reserve='',quote='5',complete=true)=>{
-  await page.locator('#blind-jokers').click();await page.locator('#store-shop-plan').click();
+  await page.locator('#game-shop-plan').click();
   await page.locator('#shop-plan-dialog').waitFor({state:'visible'});
   await page.locator('#shop-plan-need').selectOption(need);
   if(['score','economy'].includes(need))await page.locator('#shop-plan-reserve').fill(reserve);
@@ -542,7 +543,7 @@ try{
   }
   await page.locator('#shop-plan-complete').setChecked(complete);
   await page.locator('#shop-plan-apply').click();await page.locator('#shop-plan-dialog').waitFor({state:'hidden'});
-  await page.locator('#run-journey a[href="#blind"]').click();await shopReady(page);
+  await shopReady(page);
  };
  await plan(g,'score');
  await shopAdviceReady(g);
@@ -573,12 +574,15 @@ try{
  assert.equal(await h.locator('#game-shop-reroll b').innerText(),'$5');
  await plan(h,'score','24','5');await shopAdviceReady(h);assert.match(await h.locator('.blind-speech strong').innerText(),/Ahorra/);
  assert.equal(await raw(h),budget,'Only the search budget changed');
- await h.locator('#blind-jokers').click();await h.locator('#shop-recommendation').waitFor({state:'visible'});
- assert.match(await h.locator('#shop-recommendation').innerText(),/Guarda/);
- await h.locator('#store-shop-plan').click();await h.locator('#shop-plan-reserve').fill('8');await h.locator('#shop-plan-apply').click();
- await h.locator('#shop-recommendation').click();assert.match(await h.locator('#shop-advice-summary').innerText(),/Renueva una vez/);
- await h.locator('#shop-advice-dialog').getByRole('button',{name:'Cerrar',exact:true}).click();
- await h.evaluate(()=>location.hash='blind');await shopReady(h);
+ await h.locator('#game-shop-advice-detail').click();await h.locator('#game-shop-advice-dialog').waitFor({state:'visible'});
+ assert.match(await h.locator('#game-shop-advice-summary').innerText(),/Ahorra|Guarda|conserv/i);
+ await h.locator('#game-shop-advice-dialog .game-shop-editor-close').click();
+ await h.locator('#game-shop-advice-dialog').waitFor({state:'hidden'});
+ await plan(h,'score','8','5');
+ await h.locator('#game-shop-advice-detail').click();await h.locator('#game-shop-advice-dialog').waitFor({state:'visible'});
+ assert.match(await h.locator('#game-shop-advice-summary').innerText(),/Renueva una vez/);
+ await h.locator('#game-shop-advice-dialog .game-shop-editor-close').click();
+ await h.locator('#game-shop-advice-dialog').waitFor({state:'hidden'});
  await h.locator('.blind-speech strong').filter({hasText:/Renueva/}).waitFor({state:'visible'});
  await shopAdviceReady(h);
  assert.equal(await raw(h),budget,'Scene and detail consult the same plan and saved balance');
@@ -586,7 +590,36 @@ try{
  await shopAdviceReady(h);
  assert.match(await h.locator('#game-shop-reroll').innerText(),/\$0/);
  await h.screenshot({path:dir+'/guide-search-mobile.png'});await search.context.close();
- pass('guide-renews-with-purchase-budget-and-shares-plan-with-table-without-spending');
+ pass('guide-renews-with-purchase-budget-and-shares-plan-in-shop-without-spending');
+
+ // Shop consumable registration via empty slot picker + owned joker selling right in shop.
+ const shopTools=await session(desktop,shopFixture(true),'reduce',false),st=shopTools.page;await continueRun(st);
+ await st.locator('[data-game-shop-kind="joker"][data-game-shop-empty="true"]').first().click();
+ await st.locator('#shop-joker-picker').waitFor({state:'visible'});
+ await st.locator('#shop-picker-consumable').click();
+ await st.locator('#game-shop-consumable').waitFor({state:'visible'});
+ await st.locator('#game-shop-consumable-card').selectOption('c_mercury');
+ await st.locator('#game-shop-consumable-price').fill('3');
+ await st.locator('#game-shop-consumable-save').click();
+ await st.locator('#game-shop-consumable').waitFor({state:'hidden'});
+ assert.equal(await st.locator('[data-game-shop-kind="consumable"]').count(),1,'Shop consumable offer appears in card shelf');
+ await st.locator('#blind-jokers-add').click();
+ await st.locator('#owned-joker-add-dialog').waitFor({state:'visible'});
+ await st.locator('#owned-joker-search').fill('Comodín dorado');
+ await st.locator('[data-add-joker-id="golden_joker"]').click();
+ await st.locator('#owned-joker-add-submit').click();
+ await st.locator('#owned-joker-add-dialog').waitFor({state:'hidden'});
+ assert.equal((await record(st)).state.observed.jokers.value.length,1);
+ const beforeSellMoney=(await record(st)).state.observed.money.value;
+ await st.locator('#blind-jokers button.blind-owned-card').first().click();
+ await st.locator('#owned-joker-dialog').waitFor({state:'visible'});
+ await st.locator('#owned-joker-sell').click();
+ await st.locator('#owned-joker-dialog').waitFor({state:'hidden'});
+ assert.equal((await record(st)).state.observed.jokers.value.length,0);
+ assert.ok((await record(st)).state.observed.money.value>beforeSellMoney,'Selling owned Joker in shop adds sell value without leaving shop');
+ assert.equal(await st.evaluate(()=>location.hash),'#blind');
+ await shopTools.context.close();
+ pass('shop-consumable-registration-and-owned-joker-sale-work-directly-in-shop');
 
  const customized=await session(desktop,shopFixture(),'reduce',false),c=customized.page;await continueRun(c);
  await c.locator('[data-game-shop-kind="joker"][data-game-shop-empty="true"]').first().click();

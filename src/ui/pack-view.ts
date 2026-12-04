@@ -39,6 +39,7 @@ const stickerNames:Record<string,string>={eternal:'Eterna',perishable:'Pereceder
 const suitSymbols={S:'♠',H:'♥',D:'♦',C:'♣'};
 const cardArt=new Map([...COLLECTION_PLANETS,...COLLECTION_TAROT,...COLLECTION_SPECTRAL].map(item=>[item.id,item]));
 const packDrafts=new WeakMap<HTMLElement,{key:string;cards:Map<number,string>;removed:number|null}>();
+const arcanaEntry=(entryId:string,catalogId:string):PackEntry=>({entryId,catalogId,kind:tarotUseDefinition(catalogId)?'tarot':'unsupported'});
 export function packEntryLabel(entry:PackEntry):string {
  if(entry.kind==='joker')return ALL_JOKER_FACTS[entry.joker.catalogId]?.name??entry.joker.catalogId;
  if(entry.kind==='playing_card')return entry.card.enhancement==='stone'?'Carta de piedra':tarotCardLabel(entry.card);
@@ -86,6 +87,7 @@ export interface PackViewOptions {
  state:GameState|null;writable:boolean;dirty:boolean;
  confirm:(action:PackAction)=>string|null;
  recordHand:(cardIds:string[])=>string|null;
+ recordContents:(contents:PackEntry[])=>string|null;
  controlsChanged:()=>void;
  onRecommendation:(name:string|null)=>void;
 }
@@ -117,8 +119,7 @@ export function renderPackView(host:HTMLElement,options:PackViewOptions){
  host.replaceChildren();host.hidden=true;host.className='pack-panel';
  const state=options.state;if(state?.schemaVersion!=='0.2'||state.phase!=='open_pack'){packDrafts.delete(host);options.onRecommendation(null);return;}
  host.hidden=false;const ctx=state.phaseData.context;
- const tableLink=el('a','Mesa','pack-table-link');tableLink.href='#table';
- if(!ctx){options.onRecommendation(null);host.append(el('h2','Sobre abierto'),el('p','Esta copia no tiene el contexto del sobre. Conserva la copia o deshaz el último registro; no se reconstruye su contenido.','notice'),tableLink);return;}
+ if(!ctx){options.onRecommendation(null);host.append(el('h2','Sobre abierto'),el('p','Esta copia no tiene el contexto del sobre. Conserva la copia o deshaz el último registro; no se reconstruye su contenido.','notice'));return;}
  const definition=BOOSTER_CATALOG.find(p=>p.id===ctx.catalogId),family=definition?.family;
  const supportsTranscription=family!==undefined;
  const draftKey=JSON.stringify([state.runId,ctx.offerId,ctx.contents]);
@@ -131,7 +132,7 @@ export function renderPackView(host:HTMLElement,options:PackViewOptions){
  const header=el('header','','pack-table-header'),title=el('h2',definition?.name??ctx.catalogId);
  const remaining=el('p',`${ctx.remainingChoices} ${ctx.remainingChoices===1?'elección restante':'elecciones restantes'}`,'pack-remaining');
  const art=el('span','','booster-art pack-'+ctx.catalogId);art.setAttribute('aria-hidden','true');
- header.append(art,title,remaining,tableLink);body.append(packInventory(state));table.append(body);host.append(table);
+ header.append(art,title,remaining);body.append(packInventory(state));table.append(body);host.append(table);
  const error=el('p','','error');error.id='pack-error';error.setAttribute('role','status');
  const request=(action:PackAction)=>{error.textContent=options.confirm(action)??'';};
  const write=(b:HTMLButtonElement,disabled=false)=>{b.type='button';b.dataset.write='';b.dataset.localDisabled=String(disabled||options.dirty);b.disabled=disabled||options.dirty||!options.writable;return b;};
@@ -149,7 +150,7 @@ export function renderPackView(host:HTMLElement,options:PackViewOptions){
   const face=locked?el('div','','pack-hand-box'):write(el('button','','pack-hand-box'),!deck);
   const label=el('span','','pack-hand-label'),cards=el('span','','pack-hand-cards');
   label.append(el('strong','Mano del sobre'));
-  if(held===undefined)label.append(el('small',deck?'Seleccionar del mazo':'Registra el mazo en Mesa'));
+  if(held===undefined)label.append(el('small',deck?'Seleccionar del mazo':'Abre el mazo para registrar tus cartas'));
   else if(!locked)label.append(el('small','Editar','pack-hand-edit'));
   face.append(label);
   if(held?.length){
@@ -164,7 +165,7 @@ export function renderPackView(host:HTMLElement,options:PackViewOptions){
   }
   if(face instanceof HTMLButtonElement){
    face.id='pack-hand-open';face.setAttribute('aria-haspopup','dialog');
-   const openHand=(trigger:HTMLButtonElement)=>{if(deck)openPackHandPicker({state,cards:deck,selected:held??[],count,trigger,canWrite:()=>trigger.isConnected&&!trigger.disabled,onSave:options.recordHand});};
+   const openHand=(trigger:HTMLButtonElement)=>{if(deck)openPackHandPicker({state,selected:held??[],count,trigger,canWrite:()=>trigger.isConnected&&!trigger.disabled,onSave:options.recordHand});};
    face.onclick=()=>openHand(face);
    if(held!==undefined){
     face.setAttribute('aria-label','Editar mano del sobre');
@@ -208,6 +209,14 @@ export function renderPackView(host:HTMLElement,options:PackViewOptions){
      selectControl.value=catalogId;
      selectControl.dispatchEvent(new Event('change'));
      error.textContent='';
+     if(family==='arcana'&&ctx.contents.status==='unknown'&&buttons.every(button=>button.dataset.filled==='true'))
+      return options.recordContents(readers.map(read=>read()));
+    },
+    afterChoose:()=>{
+     if(!form.isConnected||form.hidden){
+      host.querySelector<HTMLElement>(`[data-pack-inspect="${CSS.escape(readers[index]!().entryId)}"]`)?.focus({preventScroll:true});
+      return;
+     }
      const nextEmpty=buttons.find((btn,idx)=>idx>index&&btn.dataset.filled==='false')
       ??buttons.find(btn=>btn.dataset.filled==='false');
      (nextEmpty??save).focus({preventScroll:true});
@@ -306,7 +315,7 @@ export function renderPackView(host:HTMLElement,options:PackViewOptions){
     cardSelects.set(index,choice);
     if(spectral)choice.dataset.packSpectralIndex=String(index);else choice.dataset.packTarotIndex=String(index);
     choice.setAttribute('aria-label',(spectral?'Espectral ':'Tarot ')+(index+1));row.append(choice);
-    const read=():PackEntry|null=>choice.value?{entryId,kind:spectral?'spectral':tarotUseDefinition(choice.value)?'tarot':'unsupported',catalogId:choice.value}:null;
+    const read=():PackEntry|null=>choice.value?(spectral?{entryId,kind:'spectral',catalogId:choice.value}:arcanaEntry(entryId,choice.value)):null;
     choice.onchange=()=>{draft.cards.set(index,choice.value);updateSlot(index,read());};updateSlot(index,read());
     readers.push(()=>{const entry=read();if(!entry)throw Error('Selecciona la carta '+(index+1)+'.');return entry;});
    }else{
@@ -447,7 +456,7 @@ export function renderPackView(host:HTMLElement,options:PackViewOptions){
      arcana?.addEntry(entry.entryId,assessment,ids=>{editor.open=true;picked.clear();for(const id of ids)picked.add(id);refresh();});
     }else{
     arcana?.addEntry(entry.entryId,assessment,()=>{});
-    const action:PackAction={type:'choose_pack_item',entryId:entry.entryId},result=probe(action),button=write(el('button',entry.kind==='planet'||entry.kind==='tarot'||entry.kind==='spectral'?'Usar':'Elegir'),!result.ok);button.dataset.packChoose=entry.entryId;button.onclick=()=>request(action);
+    const action:PackAction={type:'choose_pack_item',entryId:entry.entryId},result=probe(action),button=write(el('button',family==='arcana'||entry.kind==='planet'||entry.kind==='spectral'?'Usar':'Elegir'),!result.ok);button.dataset.packChoose=entry.entryId;button.onclick=()=>request(action);
     if(result.ok){
      details.append(renderPackOutcome(state,result.value.state));
      if(result.value.moneyChange)details.append(renderTarotOutcome(result.value));
@@ -466,7 +475,24 @@ export function renderPackView(host:HTMLElement,options:PackViewOptions){
      if(event.detail===0&&host.closest('#blind-pack-scene'))handTargets?.querySelector<HTMLButtonElement>('.pack-target-card')?.focus({preventScroll:true});
      closeInspection=()=>{card.removeAttribute('data-inspected');art.setAttribute('aria-expanded','false');showTargets(false);closeInspection=undefined;};
     };
-    if(canEdit){
+    if(family==='arcana'&&'catalogId'in entry){
+     const edit=write(el('button','✎','pack-choice-edit'));edit.dataset.packEdit=entry.entryId;
+     edit.setAttribute('aria-label','Editar '+name);edit.title='Corregir carta registrada';edit.setAttribute('aria-haspopup','dialog');
+     edit.onclick=()=>openPackCardPicker({
+      family,slotNumber:index+1,selected:entry.catalogId,
+      usedIds:new Set(contents.flatMap(other=>other.entryId!==entry.entryId&&'catalogId'in other?[other.catalogId]:[])),
+      canWrite:()=>edit.isConnected&&!edit.disabled,
+      choose:catalogId=>catalogId===entry.catalogId?null:
+       options.recordContents(contents.map((other,position)=>position===index?arcanaEntry(entry.entryId,catalogId):other)),
+      restoreFocus:()=>edit.focus({preventScroll:true}),
+      afterChoose:()=>{
+       const updated=host.querySelector<HTMLButtonElement>(`[data-pack-inspect="${CSS.escape(entry.entryId)}"]`);
+       if(updated?.getAttribute('aria-expanded')==='false')updated.click();
+       updated?.focus({preventScroll:true});
+      },
+     });
+     actions.append(edit);
+    }else if(canEdit){
      const remove=write(el('button','×','pack-choice-remove'));remove.dataset.packRemove=entry.entryId;
      remove.setAttribute('aria-label','Quitar '+name+' del registro del sobre');
      remove.onclick=()=>{

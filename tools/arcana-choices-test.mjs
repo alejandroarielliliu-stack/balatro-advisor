@@ -53,8 +53,8 @@ try{
  const go=(page,screen)=>page.locator(`[data-screen="${screen}"]`).click(),panel=page=>page.locator('#arcana-comparison'),status=page=>page.locator('#arcana-choice-status');
  const ready=page=>page.waitForFunction(()=>document.querySelector('#ownership')?.textContent.includes('Esta pestaña tiene'));
  const watch=page=>{lastPage=page;page.on('pageerror',error=>report.pageErrors.push(error.message));};
- const session=async(input=fixture(),viewport={width:1440,height:1000})=>{const context=await browser.newContext({viewport});await context.addInitScript(storageKey=>{window.__arcanaChoiceWrites=0;const original=Storage.prototype.setItem;Storage.prototype.setItem=function(name,value){if(name===storageKey)window.__arcanaChoiceWrites++;return original.call(this,name,value);};},key);const page=await context.newPage();watch(page);await openWorkspace(page,new URL('#table',origin.href).href);await ready(page);await go(page,'archive');await page.locator('#import-file').setInputFiles({name:'synthetic-arcana-choices.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(input))});await page.locator('#dialog-accept').click();await page.locator('#confirmation').waitFor({state:'hidden'});await go(page,'table');await panel(page).waitFor({state:'visible'});return {context,page};};
- const reload=async page=>{await reloadWorkspace(page);await ready(page);await go(page,'table');await panel(page).waitFor({state:'visible'});};
+ const session=async(input=fixture(),viewport={width:1440,height:1000})=>{const context=await browser.newContext({viewport});await context.addInitScript(storageKey=>{window.__arcanaChoiceWrites=0;const original=Storage.prototype.setItem;Storage.prototype.setItem=function(name,value){if(name===storageKey)window.__arcanaChoiceWrites++;return original.call(this,name,value);};},key);const page=await context.newPage();watch(page);await openWorkspace(page,new URL('#archive',origin.href).href);await ready(page);await page.locator('#import-file').setInputFiles({name:'synthetic-arcana-choices.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(input))});await page.locator('#dialog-accept').click();await page.locator('#confirmation').waitFor({state:'hidden'});await (input.state.phaseData.context.contents.status==='known'?panel(page):page.locator('#pack-content-form')).waitFor({state:'visible'});return {context,page};};
+ const reload=async page=>{await reloadWorkspace(page);await ready(page);await panel(page).waitFor({state:'visible'});};
  const finish=async page=>{await page.locator('#performed').check();await page.locator('#dialog-accept').click();await page.locator('#confirmation').waitFor({state:'hidden'});};
  const entry=(page,id)=>page.locator(`[data-pack-entry="${id}"]`),choice=(page,id)=>page.locator(`[data-pack-choose="${id}"]`);
  const detail=(page,id)=>page.locator(`[data-arcana-entry-comparison="${id}"]`);
@@ -93,6 +93,11 @@ try{
  // 5. Unimplemented competitors force global abstention, not false certainty.
  const unsupportedSession=await session(fixture({pack:'arcana-jumbo',entries:[unsupported('soul','c_soul'),unsupported('fool','c_fool'),...standardEntries]})),u=unsupportedSession.page;
  before=await raw(u);count=await writes(u);assert.equal(await status(u).getAttribute('data-kind'),'abstain');assert.match(await panel(u).innerText(),/no compatible|pendiente|cobertura|implementad|evaluad/i);assert.equal(await choice(u,'soul').isDisabled(),true);assert.equal(await choice(u,'fool').isDisabled(),true);await suggest(u,'chariot');assert.equal(await choice(u,'chariot').isEnabled(),true);assert.equal(await raw(u),before);assert.equal(await writes(u),count);
+ await u.evaluate(()=>{location.hash='pack';});await u.locator('#blind-pack-scene #pack-panel').waitFor({state:'visible'});
+ await u.locator('[data-pack-inspect="soul"]').click();
+ assert.equal(await choice(u,'soul').innerText(),'Usar');assert.equal(await choice(u,'soul').isDisabled(),true);
+ assert.match(await entry(u,'soul').locator('.pack-choice-blocked').innerText(),/todavía no está implementada/i);
+ assert.equal(await u.locator('[data-pack-edit="soul"]').isEnabled(),true);
  pass('unsupported-competitor-abstention-keeps-supported-projection',{recommendation:'abstain',unsupportedUsable:false,supportedUsable:true,writes:0},{recommendation:'abstain',unsupportedUsable:false,supportedUsable:true,writes:0});await unsupportedSession.context.close();
 
  // 6. An unknown actual pack hand is not replaced by invented target cards.
@@ -101,7 +106,7 @@ try{
  pass('unknown-hand-abstains-without-inventing-targets',{recommendation:'abstain',suggestedTargets:0,realHand:'unknown',writes:0},{recommendation:'abstain',suggestedTargets:0,realHand:(await record(n)).state.phaseData.context.heldCardIds.status,writes:0});await unknownSession.context.close();
 
  // 7. A read-only second tab may inspect/select projections but not confirm.
- const owner=await session(),o=owner.page;before=await raw(o);const reader=await owner.context.newPage();watch(reader);await openWorkspace(reader,new URL('#table',origin.href).href);await reader.waitForFunction(()=>document.querySelector('#ownership')?.textContent.includes('Modo lectura'));await go(reader,'table');await panel(reader).waitFor({state:'visible'});await suggest(reader,'chariot');assert.equal(await choice(reader,'chariot').isDisabled(),true);assert.equal(await reader.locator('#pack-skip').isDisabled(),true);assert.equal(await raw(reader),before);assert.equal(await writes(reader),0);
+ const owner=await session(),o=owner.page;before=await raw(o);const reader=await owner.context.newPage();watch(reader);await openWorkspace(reader,new URL('#archive',origin.href).href);await reader.waitForFunction(()=>document.querySelector('#ownership')?.textContent.includes('Modo lectura'));await panel(reader).waitFor({state:'visible'});await suggest(reader,'chariot');assert.equal(await choice(reader,'chariot').isDisabled(),true);assert.equal(await reader.locator('#pack-skip').isDisabled(),true);assert.equal(await raw(reader),before);assert.equal(await writes(reader),0);
  pass('readonly-tab-can-compare-without-real-action',{suggestionSelectable:true,confirmationAllowed:false,writes:0},{suggestionSelectable:true,confirmationAllowed:false,writes:0});await owner.context.close();
 
  // 8. 390px is desktop mobile emulation, not a physical Android assertion.
@@ -173,7 +178,7 @@ try{
  };
  await assertFooter();
  const inspect=id=>q.locator(`[data-pack-inspect="${id}"]`);
- const remove=id=>q.locator(`[data-pack-remove="${id}"]`);
+ const edit=id=>q.locator(`[data-pack-edit="${id}"]`),gallery=q.locator('#pack-card-picker');
  await inspect('chariot').click();
  await q.screenshot({path:dir+'/desktop-pack-selected.png'});
  await inspect('chariot').click();
@@ -188,7 +193,7 @@ try{
  const actualTarget=q.locator('#pack-hand-editor [data-pack-hand-target="chariot:KS"]');
  before=await raw(q);count=await writes(q);
  assert.equal(await choice(q,'chariot').isVisible(),false);
- assert.equal(await remove('chariot').isVisible(),false);
+ assert.equal(await edit('chariot').isVisible(),false);
  assert.equal(await inspect('chariot').getAttribute('aria-expanded'),'false');
  await inspect('chariot').click();
  assert.equal(await inspect('chariot').getAttribute('aria-expanded'),'true');
@@ -197,10 +202,11 @@ try{
  assert.equal(await inspect('chariot').getAttribute('aria-expanded'),'false');
  await inspect('chariot').click();
  assert.equal(await choice(q,'chariot').isVisible(),true);
- assert.equal(await remove('chariot').isVisible(),true);
- const useBounds=await choice(q,'chariot').boundingBox(),removeBounds=await remove('chariot').boundingBox();
- assert.ok(useBounds&&removeBounds);
- assert.ok(Math.abs(useBounds.y+useBounds.height/2-removeBounds.y-removeBounds.height/2)<=4,'Use and remove sit alongside one another');
+ assert.equal(await edit('chariot').isVisible(),true);
+ assert.equal(await gallery.count(),0,'Inspecting a recorded card never opens the editor');
+ const useBounds=await choice(q,'chariot').boundingBox(),editBounds=await edit('chariot').boundingBox();
+ assert.ok(useBounds&&editBounds);
+ assert.ok(Math.abs(useBounds.y+useBounds.height/2-editBounds.y-editBounds.height/2)<=4,'Use and edit sit alongside one another');
  assert.equal(await choice(q,'chariot').isDisabled(),true);
  await actualTarget.click();
  assert.equal(await actualTarget.getAttribute('aria-pressed'),'true');
@@ -217,32 +223,62 @@ try{
  await q.locator('#dialog-cancel').click();
  await inspect('lovers').click();
  assert.equal(await choice(q,'chariot').isVisible(),false);
- assert.equal(await remove('lovers').isVisible(),true);
- await remove('lovers').click();
- assert.equal(await q.locator('#pack-content-form').isVisible(),true);
- assert.deepEqual(await q.locator('[data-pack-slot][data-filled="false"]').evaluateAll(slots=>slots.map(slot=>slot.dataset.packSlot)),['1']);
- await q.locator('#pack-cancel-edit').click();
- assert.equal(await q.locator('#pack-content-form').isVisible(),false);
+ assert.equal(await edit('lovers').isVisible(),true);
+ await edit('lovers').click();await gallery.waitFor({state:'visible'});
+ assert.equal(await gallery.locator('[data-pack-card-choice="c_lovers"]').getAttribute('aria-current'),'true');
+ await gallery.locator('#pack-card-back').click();await gallery.waitFor({state:'hidden'});
  assert.equal(await inspect('lovers').isVisible(),true);
  assert.equal(await raw(q),before);
  assert.equal(await writes(q),count);
- await inspect('lovers').click();
- await remove('lovers').click();
- await q.locator('[data-pack-tarot-index="1"]').selectOption('c_empress');
- await q.locator('#pack-observe').click();
- assert.equal(await raw(q),before);
- await finish(q);
+ await edit('lovers').click();await gallery.locator('[data-pack-card-choice="c_empress"]').click();
+ await gallery.waitFor({state:'hidden'});
  const corrected=await record(q);
  assert.deepEqual(corrected.state.phaseData.context.contents.value,[
   tarot('chariot','c_chariot'),tarot('lovers','c_empress'),tarot('magician','c_magician'),
  ]);
  assert.equal(corrected.history.at(-1).action.type,'observe_pack');
+ assert.equal(corrected.state.phaseData.context.remainingChoices,1);
+ assert.deepEqual(corrected.state.phaseData.context.selectedEntryIds,[]);
+ assert.deepEqual(corrected.state.observed,JSON.parse(before).state.observed);
+ assert.equal(await inspect('lovers').getAttribute('aria-expanded'),'true');
  assert.equal(await writes(q),count+1);
  await framed.context.close();
  pass('compact-arcana-sidebar-advice-and-per-card-actions',
-  {entry:'chariot',minimumWidth:4,clearedSlot:1,writesBeforeConfirmation:0,writesAfterConfirmation:1},
-  {entry:'chariot',...edge,clearedSlot:1,writesBeforeConfirmation:0,writesAfterConfirmation:1});
+  {entry:'chariot',minimumWidth:4,independentEdit:true,writesAfterEdit:1},
+  {entry:'chariot',...edge,independentEdit:true,writesAfterEdit:1});
 
- assert.equal(report.cases.length,9);assert.deepEqual(report.pageErrors,[]);report.status='passed';await writeFile(dir+'/report.json',JSON.stringify(report,null,2)+'\n');console.log('PASS Arcana choices',report.cases.length,'browser groups; synthetic observations, not gameplay');
+ // 10. Filling the last visual slot records all options and immediately enables inspection.
+ const blank=fixture();
+ for(const state of [blank.initialState,blank.state])state.phaseData.context.contents=missing('Registra las opciones del sobre.');
+ const opened=await session(blank),b=opened.page;
+ await b.evaluate(()=>{location.hash='pack';});await b.locator('#blind-pack-scene #pack-content-form').waitFor({state:'visible'});
+ const beforeFill=await raw(b),writesBeforeFill=await writes(b),galleryAfterFill=b.locator('#pack-card-picker');
+ for(const [index,id] of ['c_chariot','c_empress','c_magician'].entries()){
+  await b.locator(`[data-pack-slot="${index}"]`).click();
+  await galleryAfterFill.locator(`[data-pack-card-choice="${id}"]`).click();
+  await galleryAfterFill.waitFor({state:'hidden'});
+  if(index<2)assert.equal(await raw(b),beforeFill);
+ }
+ const observed=await record(b),firstEntry=observed.state.phaseData.context.contents.value[0].entryId;
+ assert.equal(observed.state.phaseData.context.remainingChoices,1);
+ assert.equal(observed.history.at(-1).action.type,'observe_pack');
+ assert.equal(await writes(b),writesBeforeFill+1);
+ assert.equal(await b.locator('#confirmation').isVisible(),false);
+ const observedRaw=await raw(b);
+ await b.locator(`[data-pack-inspect="${firstEntry}"]`).click();
+ assert.equal(await galleryAfterFill.count(),0);
+ assert.equal(await choice(b,firstEntry).innerText(),'Usar');
+ assert.equal(await b.locator(`[data-pack-edit="${firstEntry}"]`).isVisible(),true);
+ assert.equal(await raw(b),observedRaw);
+ await b.locator(`[data-pack-hand-target="${firstEntry}:8S"]`).click();
+ await choice(b,firstEntry).click();await finish(b);
+ const used=await record(b);
+ assert.equal(used.state.phase,'shop');
+ assert.equal(cardMap(used.state).get('8S').enhancement,'steel');
+ assert.equal(await writes(b),writesBeforeFill+2);
+ await opened.context.close();
+ pass('completed-visual-arcana-can-inspect-and-use-without-reopening-editor',{observationWrites:1,useWrites:1},{observationWrites:1,useWrites:1});
+
+ assert.equal(report.cases.length,10);assert.deepEqual(report.pageErrors,[]);report.status='passed';await writeFile(dir+'/report.json',JSON.stringify(report,null,2)+'\n');console.log('PASS Arcana choices',report.cases.length,'browser groups; synthetic observations, not gameplay');
 }catch(error){report.status='failed';report.error=error.stack||String(error);await writeFile(dir+'/report.json',JSON.stringify(report,null,2)+'\n');if(lastPage&&!lastPage.isClosed())await lastPage.screenshot({path:dir+'/failed.png',fullPage:true}).catch(()=>{});throw error;}
 finally{await browser?.close();server?.kill();}

@@ -101,8 +101,45 @@ try{
  await r.evaluate(()=>window.__setupFail=false);await start(r);const replaced=await current(r);assert.equal(replaced.state.observed.money.value,14);assert.equal(replaced.state.observed.deckId.value,'yellow');assert.equal(Object.hasOwn(replaced.state,'seed'),false);assert.equal(await writes(r),1);
  pass('only-play-replaces-the-save-and-a-failed-write-can-be-retried');await replacement.context.close();
 
- const draft=await session({saved:fixture}),d=draft.page;await setup(d);await d.locator('#setup-tab-continue').click();await d.locator('#setup-play').click();await d.waitForFunction(()=>document.body.dataset.view==='table');await d.locator('#money').fill('26.5');await d.locator('.brand-link').click();await setup(d);assert.equal(await d.locator('#setup-play').isDisabled(),true);await d.locator('#setup-tab-continue').click();await d.locator('#setup-play').click();await d.waitForFunction(()=>document.body.dataset.view==='table');assert.equal(await d.locator('#money').inputValue(),'26.5');assert.equal(await raw(d),fixture);
- pass('continue-preserves-unsaved-draft-new-start-is-blocked');await draft.context.close();
+ const resume=await session({saved:fixture}),d=resume.page;await setup(d);await d.locator('#setup-tab-continue').click();await d.locator('#setup-play').click();await d.waitForFunction(()=>document.body.dataset.view==='archive');assert.equal(await d.locator('#run-journey-migrate').isVisible(),true,'Legacy 0.1 run opens Registro migration controls');assert.equal(await raw(d),fixture);
+ pass('continue-routes-legacy-run-to-archive-without-writing');await resume.context.close();
+
+ const access=(page,text)=>page.waitForFunction(text=>document.querySelector('#ownership')?.textContent.includes(text),text);
+ const storage=async page=>{await page.evaluate(()=>location.hash='archive');await page.locator('.storage-status > summary').click();};
+ const transfer=await session({saved:fixture});
+ const pending=await transfer.context.newPage();pending.on('pageerror',e=>report.pageErrors.push(e.message));
+ await pending.goto(origin);await access(pending,'Modo lectura');await setup(pending);
+ assert.equal(await pending.locator('#setup-play').isDisabled(),true);
+ await pending.locator('#setup-tab-continue').click();assert.equal(await pending.locator('#setup-play').isEnabled(),true);
+ assert.equal(await raw(pending),fixture,'A competing tab can consult the saved run without acquiring its writer');
+ await storage(pending);await pending.getByRole('button',{name:'Solicitar control'}).click();await access(pending,'Esperando control');
+ await pending.evaluate(()=>location.hash='setup');await pending.locator('#run-setup').waitFor({state:'visible'});
+ await deck(pending,'yellow');await pending.locator('#setup-seeded').check();await pending.locator('#setup-seed').fill('LOCK-TRANSFER');
+ assert.equal(await pending.locator('#setup-play').isDisabled(),true);assert.match(await pending.locator('#setup-error').innerText(),/Esperando/);
+ assert.deepEqual(await pending.evaluate(async()=>{const {held,pending}=await navigator.locks.query();return {held:held.length,queued:pending.length};}),{held:1,queued:1});
+ await transfer.page.close();await access(pending,'Esta pestaña tiene');
+ assert.equal(await pending.locator('#setup-play').isEnabled(),true);
+ assert.equal(await pending.locator('#setup-error').textContent(),'');
+ assert.equal(await pending.locator('#setup-deck-dots input:checked').inputValue(),'yellow');
+ assert.equal(await pending.locator('#setup-seed').inputValue(),'LOCK-TRANSFER');
+ assert.equal(await raw(pending),fixture);await start(pending);
+ assert.equal((await current(pending)).state.seed,'LOCK-TRANSFER');assert.equal(await writes(pending),1);
+ pass('an-open-setup-follows-a-writer-handoff-and-preserves-the-draft');await transfer.context.close();
+
+ const returning=await session({saved:fixture});
+ const reader=await returning.context.newPage();reader.on('pageerror',e=>report.pageErrors.push(e.message));
+ await reader.goto(origin);await access(reader,'Modo lectura');await setup(reader);
+ await reader.evaluate(()=>window.dispatchEvent(new Event('focus')));await access(reader,'Modo lectura');
+ assert.equal(await reader.locator('#setup-play').isDisabled(),true);
+ await returning.page.close();await reader.evaluate(()=>window.dispatchEvent(new Event('focus')));await access(reader,'Esta pestaña tiene');
+ assert.equal(await reader.locator('#setup-play').isEnabled(),true);
+ await storage(reader);await reader.getByRole('button',{name:'Liberar control'}).click();
+ await reader.evaluate(()=>location.hash='setup');await reader.locator('#run-setup').waitFor({state:'visible'});
+ await reader.evaluate(()=>window.dispatchEvent(new Event('focus')));await access(reader,'Modo lectura');
+ assert.equal(await reader.locator('#setup-play').isDisabled(),true);
+ assert.equal(await reader.evaluate(async()=>(await navigator.locks.query()).held.length),0);
+ assert.equal(await raw(reader),fixture);assert.equal(await writes(reader),0);
+ pass('returning-to-a-tab-retries-without-stealing-or-overriding-a-deliberate-release');await returning.context.close();
 
  for(const viewport of [{width:844,height:390},{width:390,height:844},{width:568,height:320}]){
   const mobile=await session({viewport}),m=mobile.page;await setup(m);await deck(m,'blue');await m.locator('#setup-seeded').check();await m.locator('#setup-seed').fill('MOBILE');

@@ -29,6 +29,14 @@
 .round-cashout-joker-fields>.round-cashout-removed{display:flex;flex-direction:row;align-items:center;gap:7px;flex-basis:100%;min-width:0;font-size:16px;color:#c3d1c4}
 .round-cashout-removed input{width:17px;height:17px;margin:0;accent-color:#ffa31a}
 .round-cashout-joker[data-removed=true] .round-cashout-joker-art{opacity:.4}
+.round-cashout-extra{flex-shrink:0;margin:2px 11px 4px;border:1px solid #4c6264;border-radius:7px;background:#223438;padding:4px 9px}
+.round-cashout-extra>summary{cursor:pointer;list-style:none;color:#bfd0c4;font:16px/1.2 'Balatro Pixel',monospace;display:flex;align-items:center;justify-content:space-between}
+.round-cashout-extra>summary::-webkit-details-marker{display:none}
+.round-cashout-extra>summary::after{content:'▾';font-size:15px;color:#93aba1}
+.round-cashout-extra[open]>summary::after{content:'▴'}
+.round-cashout-extra-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;margin-top:6px;padding-bottom:3px}
+.round-cashout-extra-grid label{display:flex;flex-direction:column;gap:3px;margin:0;color:#d6e0d7;font:14px/1.05 'Balatro Pixel',monospace}
+.round-cashout-extra-grid input{width:100%;height:28px;min-width:0;padding:3px 6px;margin:0;border:2px solid #556c64;border-radius:5px;background:#16292d;color:#fff2d4;box-shadow:none;font:19px/1 'Balatro Pixel',monospace}
 .round-cashout-footer{display:flex;gap:8px;align-items:center;justify-content:space-between;flex-shrink:0;padding:2px 13px 8px;min-height:24px}
 .round-cashout-error{margin:0;color:#ffd2a9;font:17px/1.05 'Balatro Pixel',monospace;flex:1;max-height:44px;overflow:auto}
 .round-cashout-lost{margin-left:auto;flex-shrink:0;min-height:24px;padding:0;border:0;border-radius:0;box-shadow:none;background:transparent;color:#afc1b5;font:16px/1 'Balatro Pixel',monospace;text-decoration:underline;text-underline-offset:3px;cursor:pointer}

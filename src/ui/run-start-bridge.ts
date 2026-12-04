@@ -17,6 +17,8 @@ export interface RunStartRequest {
 export interface RunStartSnapshot {
   record:ConfirmedRecord|null;
   writable:boolean;
+  writePending:boolean;
+  writeSupported:boolean;
   dirty:boolean;
   loadFailed:boolean;
 }
@@ -38,25 +40,31 @@ export interface RunStartDependencies {
   now():string;
 }
 
+export function runStartBlocker(context:RunStartSnapshot):string|null {
+  if(context.loadFailed)return 'No se pudo leer la partida. Recupera o importa la copia antes de sustituirla.';
+  if(context.dirty)return 'Hay una transcripción pendiente. Termínala o recarga antes de iniciar otra partida.';
+  if(!context.writeSupported)return 'Este navegador no permite guardar partidas en esta página.';
+  if(context.writePending)return 'Esperando el control de escritura de esta partida.';
+  if(!context.writable)return 'Esta pestaña está en modo de lectura. Solicita el control en Registro.';
+  return null;
+}
+
 /** UI transaction boundary. State creation/validation/storage keep their own rules. */
 export function createRunStartBridge(dependencies:RunStartDependencies):RunStartBridge {
   const fail=(text:string)=>{dependencies.reportError(text);return text;};
-  const blocked=(context:RunStartContext)=>context.loadFailed?'No se pudo leer la partida. Recupera o importa la copia antes de sustituirla.'
-    :!context.writable?'Esta pestaña no tiene el control de escritura. Solicítalo en Registro.'
-    :context.dirty?'Hay una transcripción pendiente. Termínala o recarga antes de iniciar otra partida.':null;
   return {
     snapshot(){
-      const context=dependencies.context();
-      return {record:structuredClone(context.record),writable:context.writable,dirty:context.dirty,loadFailed:context.loadFailed};
+      const {raw:_,record,...status}=dependencies.context();
+      return {record:structuredClone(record),...status};
     },
     requestStart(request,onStarted){
-      const context=dependencies.context(),reason=blocked(context);if(reason)return fail(reason);
+      const context=dependencies.context(),reason=runStartBlocker(context);if(reason)return fail(reason);
       const seed=request.seed===undefined?undefined:typeof request.seed==='string'?request.seed.trim():request.seed;
       if(seed!==undefined){const errors:Issue[]=[];text(64).check(seed,'$newRun.seed',errors);if(errors.length)return fail(errors.map(error=>error.message).join(' '));}
       let saved=false;
       const save=(profileConfirmed:boolean)=>{
         if(saved){fail('Esta selección ya se registró. No se inicia una segunda partida.');return false;}
-        const current=dependencies.context(),unavailable=blocked(current);
+        const current=dependencies.context(),unavailable=runStartBlocker(current);
         if(unavailable){fail(unavailable);return false;}
         if(current.raw!==context.raw){fail('La partida cambió desde que abriste esta selección. Vuelve a revisarla.');return false;}
         if(!profileConfirmed){fail('Confirma Steam 1.0.1o-FULL sin mods antes de iniciar.');return false;}

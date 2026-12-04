@@ -19,6 +19,7 @@ export interface ShopJokerPickerOptions {
  save(offer:ShopJokerDraft):string|null;
  remove?():string|null;
  buy?():string|null;
+ onConsumable?():void;
 }
 const editions:Record<string,string>={base:'Base',foil:'Laminada',holographic:'Holográfica',polychrome:'Policroma',negative:'Negativa',unknown:'Desconocida'};
 const stickerNames:Record<string,string>={eternal:'Eterno',perishable:'Perecedero',rental:'Alquiler',unknown:'Desconocidas'};
@@ -152,8 +153,14 @@ export function openShopJokerPicker(options:ShopJokerPickerOptions,trigger?:HTML
   previous.id='shop-joker-prev';next.id='shop-joker-next';pageLabel.id='shop-joker-page';pageLabel.setAttribute('role','status');
   previous.setAttribute('aria-label','Página anterior');next.setAttribute('aria-label','Página siguiente');pagination.append(previous,pageLabel,next);
   const back=button('Volver','shop-joker-back',close);
+  const footer=element('div','','shop-joker-footer');footer.append(back);
+  if(options.onConsumable){
+   const consumable=button('+ Tarot / Planeta','shop-joker-consumable-btn',()=>{dialog.close();options.onConsumable!();});
+   consumable.id='shop-picker-consumable';consumable.disabled=!options.canWrite();
+   footer.append(consumable);
+  }
   error=element('p','','shop-joker-error');error.id='game-shop-editor-error';error.setAttribute('role','alert');
-  panel.replaceChildren(heading,grid,pagination,back,error);
+  panel.replaceChildren(heading,grid,pagination,footer,error);
   function draw(){
    for(const [value,filter] of rarityButtons)filter.setAttribute('aria-pressed',String(rarity===value));
    const term=normalizeSearch(query).trim();

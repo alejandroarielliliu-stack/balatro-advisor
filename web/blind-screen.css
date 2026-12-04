@@ -14,7 +14,7 @@ body[data-view="blind"] #app-shell{overflow:hidden;background:#246d50}body[data-
 .blind-stat{display:flex;flex-direction:column;align-items:center;justify-content:center;background:#34494e;border:5px solid #1c2c31;border-radius:10px;height:62px;box-shadow:inset 0 2px #55656b}.blind-stat span{font:19px/1 'Balatro Pixel',monospace}.blind-stat b{font:34px/1 'Balatro Pixel',monospace;text-shadow:1px 2px #15282c}.blind-stat.hands b{color:#009afa}.blind-stat.discards b{color:#ff4c45}.blind-stat.money{grid-column:span 2;height:61px}.blind-stat.money b{color:#f9c04f;font-size:42px}.blind-stat.ante b{color:#f0a028}
 .blind-hud-button{position:absolute;left:8px;width:78px;height:83px;min-height:0;border:0;border-radius:9px;color:#fff3dc;text-decoration:none;font:23px/1 'Balatro Pixel',monospace;display:grid;place-items:center;text-align:center;white-space:pre-line;box-shadow:0 5px #132c2c;padding:8px;cursor:pointer}.blind-info{bottom:123px;background:#ff4a43}.blind-options{bottom:27px;background:#ffa500}.blind-sidebar button.blind-options:hover:not(:disabled){background:#ffb528}.blind-sidebar button.blind-info:hover:not(:disabled){background:#ff6c55}
 .blind-joker-tray,.blind-consumable-tray{position:absolute;top:20px;height:122px;background:#143e2cb3;box-shadow:inset 0 4px 8px #092c2455,0 1px #76ac7a14;border-radius:9px;display:flex;gap:12px;align-items:center;padding:8px 10px;text-decoration:none;--joker-width:55px}.blind-joker-tray{left:382px;width:448px}.blind-consumable-tray{left:953px;width:168px}.blind-tray-count{position:absolute;bottom:-20px;left:0;font-size:18px}.blind-consumable-tray .blind-tray-count{left:auto;right:0}
-.blind-joker-tray .joker-art{width:55px;height:74px}.blind-joker-tray:hover,.blind-consumable-tray:hover{background:#123526d9}
+.blind-joker-tray .joker-art{width:55px;height:74px}
 .blind-cards{position:absolute;left:382px;top:166px;bottom:0;display:flex;align-items:flex-start;gap:25px}
 .blind-card{width:180px;height:100%;border-radius:14px 14px 0 0;background:#293d40;border:4px solid #6a807d;box-shadow:inset 0 0 0 3px #172d30,3px 0 #173a2eaa;padding:15px 10px;text-align:center;display:flex;align-items:center;flex-direction:column;gap:8px;position:relative}
 .blind-card-big{border-color:#a98724;margin-top:33px;height:calc(100% - 33px)}.blind-card-boss{margin-top:33px;height:calc(100% - 33px)}.blind-card-small{border-color:#1984c3}.blind-card[data-active="true"]{filter:none}.blind-card:not([data-active="true"]){background:#354a48}.blind-card[data-past="true"]{opacity:.55}
@@ -103,6 +103,16 @@ dialog.blind-deck-dialog::backdrop{overflow:hidden;overscroll-behavior:contain;b
 .blind-deck-panel button.blind-deck-close{position:absolute;left:16px;right:16px;bottom:12px;width:calc(100% - 32px);height:40px;min-height:0;padding:0 16px;border:0;border-radius:9px;background:#ff9800;box-shadow:0 5px #a65f00;color:#ffffff;font:25px/1 'Balatro Pixel',monospace;text-shadow:0 2px #874d00;cursor:pointer;z-index:2}
 .blind-deck-panel button.blind-deck-close:hover:not(:disabled){background:#ffad1f}
 .blind-deck-panel button.blind-deck-close:active:not(:disabled){transform:translateY(2px);box-shadow:0 3px #a65f00}
+.blind-deck-pick-help{position:absolute;inset:10px auto auto 22px;max-width:36%;color:#dce8ea;font:17px/1.08 'Balatro Pixel',monospace}
+.blind-deck-pick-help p{margin:0}
+.blind-deck-pick-help .blind-deck-error{margin-top:4px}
+.blind-deck-pick-count{position:absolute;inset:22px 22px auto auto;color:#9fecdc;font:23px/1 'Balatro Pixel',monospace}
+.blind-deck-panel[data-mode="select"] button.blind-deck-close{left:16px;right:auto;width:calc(40% - 20px)}
+.blind-deck-panel[data-mode="select"] button.blind-deck-pick-submit{left:auto;right:16px;width:calc(60% - 20px);background:#2fb88b;box-shadow:0 5px #186e54;text-shadow:0 2px #12573f}
+.blind-deck-panel[data-mode="select"] button.blind-deck-pick-submit:hover:enabled{background:#3dca9c}
+.blind-deck-panel[data-mode="select"] button.blind-deck-pick-submit:disabled{opacity:.45;cursor:default}
+.blind-deck-panel button.balatro-deck-card[aria-disabled="true"]{cursor:not-allowed;opacity:.72}
+.pack-hand-card-order:not([hidden]){position:absolute;left:3px;bottom:3px;z-index:2;display:grid;place-items:center;min-width:17px;height:17px;border:1px solid #99ebd9;border-radius:999px;background:#145248;color:white;font:700 10px/1 system-ui,sans-serif}
 .blind-deck-editor{position:absolute;left:286px;right:22px;bottom:64px;z-index:40;display:grid;gap:9px;padding:12px 14px;border:3px solid #bccad0;border-radius:11px;background:#26393ef7;box-shadow:0 10px 26px #061216dd}
 .blind-deck-editor-fields{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px}
 .blind-deck-editor-fields label{display:flex;flex-direction:column;gap:4px;margin:0;font:16px/1 'Balatro Pixel',monospace;color:#dce8ea}
@@ -187,21 +197,20 @@ dialog.blind-deck-dialog::backdrop{overflow:hidden;overscroll-behavior:contain;b
 .blind-screen[data-mode="pack"][data-pack-family] :is(.blind-joker-tray,.blind-consumable-tray) {
   background:var(--pack-tray);
 }
-.blind-screen[data-mode="pack"] :is(.blind-joker-tray,.blind-consumable-tray):hover {
-  background:color-mix(in srgb,var(--pack-tray) 74%,#68789580);
-}
 .blind-owned-consumable {
-  --collection-art-width:48px;
+  flex:none;
+  width:48px;
   max-width:100%;
 }
+.blind-owned-consumable .collection-art {--collection-art-width:100%;}
 .blind-stage[data-layout="desktop"] .blind-owned-consumable {
-  --collection-art-width:72px;
+  width:72px;
 }
 .blind-screen[data-mode="pack"] .blind-consumable-tray:has(.blind-owned-consumable:nth-child(4)) {
   gap:5px;
 }
 .blind-consumable-tray:has(.blind-owned-consumable:nth-child(4)) .blind-owned-consumable {
-  --collection-art-width: min(45px,20%);
+  width:min(45px,20%);
 }
 .blind-pack-scene {
   position:absolute;
@@ -363,6 +372,11 @@ dialog.pack-card-picker .collection-item[data-used-elsewhere="true"] {
 .pack-card-picker-note span:empty {
   display:none;
 }
+.pack-card-picker-note .pack-card-picker-error {
+  margin:0;
+  color:#ffd5b0;
+  font:18px/1.1 'Balatro Pixel',monospace;
+}
 .blind-pack-scene .pack-hand-box:has(.pack-hand-cards) {
   background:#1a172d38;
 }
@@ -436,6 +450,10 @@ dialog.pack-card-picker .collection-item[data-used-elsewhere="true"] {
   min-height:29px;
   padding:4px;
   font:16px/1 'Balatro Pixel',monospace;
+}
+.blind-pack-scene .pack-choice-actions .pack-choice-edit {
+  min-width:29px;
+  font:700 18px/1 system-ui,sans-serif;
 }
 .blind-pack-scene .pack-choice-actions .pack-choice-remove {
   display:block;
@@ -1693,4 +1711,519 @@ dialog.balatro-modal-dialog::backdrop {
   background: #254840;
   border-color: #4df294;
   color: #ffffff;
+}
+
+/* ================= OWNED INVENTORY TRAYS, SHOP TOOLS & MODALS ================= */
+.blind-speech button.blind-compare:hover:not(:disabled) {
+  color: #17363b;
+  background: #dce4d4;
+}
+.blind-shop-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 2px 10px;
+  margin-top: 4px;
+}
+.blind-shop-tools[hidden] {
+  display: none;
+}
+.blind-speech .blind-shop-tools button.blind-shop-tool {
+  margin: 0;
+  padding: 2px 4px;
+  font-size: 14px;
+}
+.blind-speech .blind-shop-tools button.blind-shop-tool:hover:not(:disabled) {
+  color: #17363b;
+  background: #dce4d4;
+}
+.blind-joker-tray button.blind-owned-card,
+.blind-consumable-tray button.blind-owned-consumable {
+  position: relative;
+  min-height: 0;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  box-shadow: none;
+  cursor: pointer;
+  transition: transform 110ms ease;
+}
+.blind-joker-tray button.blind-owned-card:hover:not(:disabled),
+.blind-consumable-tray button.blind-owned-consumable:hover:not(:disabled) {
+  background: transparent;
+  transform: translateY(-4px);
+}
+.blind-joker-tray button.blind-owned-card[data-joker-edition="negative"] .joker-art,
+.owned-joker-art-frame[data-joker-edition="negative"] .joker-art {
+  filter: invert(1);
+}
+.blind-consumable-fallback {
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 64px;
+  border: 2px solid #8ea8ad;
+  border-radius: 6px;
+  background: #21373d;
+  color: #fff6e0;
+  font: 15px/1 'Balatro Pixel', monospace;
+}
+.blind-joker-tray button.blind-tray-add,
+.blind-consumable-tray button.blind-tray-add {
+  position: absolute;
+  bottom: -21px;
+  right: 2px;
+  min-height: 0;
+  width: 24px;
+  height: 19px;
+  padding: 0;
+  border: 2px solid #598574;
+  border-radius: 5px;
+  background: #173c2ee6;
+  box-shadow: 0 2px #0d241c;
+  color: #e2f4e8;
+  font: 18px/1 'Balatro Pixel', monospace;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  z-index: 4;
+}
+.blind-consumable-tray button.blind-tray-add {
+  right: auto;
+  left: 2px;
+}
+.blind-stage[data-layout="desktop"] .blind-joker-tray button.blind-tray-add,
+.blind-stage[data-layout="desktop"] .blind-consumable-tray button.blind-tray-add {
+  bottom: -18px;
+  height: 17px;
+  font-size: 16px;
+}
+.blind-joker-tray button.blind-tray-add:hover:not(:disabled),
+.blind-consumable-tray button.blind-tray-add:hover:not(:disabled) {
+  background: #255a45;
+  border-color: #ffe08a;
+  color: #ffffff;
+}
+.blind-joker-tray button.blind-tray-add:disabled,
+.blind-consumable-tray button.blind-tray-add:disabled {
+  opacity: .35;
+  cursor: default;
+}
+
+/* Modal orange tone + owned inventory panels */
+.balatro-modal-panel button.balatro-modal-btn.tone-orange {
+  background: #f59400;
+  box-shadow: 0 4px #9a5a00;
+  color: #ffffff;
+}
+.balatro-modal-panel button.balatro-modal-btn.tone-orange:hover:not(:disabled) {
+  background: #ffab24;
+}
+.owned-joker-panel {
+  width: 600px;
+  height: 486px;
+  padding: 14px 18px 16px;
+}
+.owned-joker-body {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 166px minmax(0, 1fr);
+  gap: 14px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.owned-joker-aside {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 8px;
+  border: 2px solid #162428;
+  border-radius: 10px;
+  background: #1d2d31;
+}
+.owned-joker-art-frame {
+  position: relative;
+  width: 112px;
+  height: 150px;
+  flex-shrink: 0;
+}
+.owned-joker-art-frame .joker-art {
+  display: block;
+  width: 142px;
+  height: 190px;
+  transform: scale(.788);
+  transform-origin: top left;
+}
+.owned-joker-pos {
+  font: 16px/1 'Balatro Pixel', monospace;
+  color: #c7d9dd;
+}
+.owned-joker-order {
+  display: flex;
+  gap: 6px;
+  width: 100%;
+  margin-top: auto;
+}
+.balatro-modal-panel .owned-joker-order button.balatro-modal-btn {
+  flex: 1;
+  min-height: 0;
+  height: 32px;
+  padding: 0 4px;
+  font-size: 14px;
+}
+.owned-joker-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+}
+.owned-joker-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.owned-joker-fields label,
+.owned-add-controls label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  font: 16px/1 'Balatro Pixel', monospace;
+  color: #d6e4e7;
+}
+.owned-joker-fields :is(select, input),
+.owned-add-controls :is(select, input),
+.owned-consumable-inline-edit :is(select, input),
+.owned-consumable-add-fields :is(select, input) {
+  width: 100%;
+  min-height: 0;
+  height: 34px;
+  padding: 3px 7px;
+  border: 2px solid #6a8489;
+  border-radius: 6px;
+  background: #16262a;
+  color: #fff8e7;
+  font: 17px/1 'Balatro Pixel', monospace;
+}
+.owned-joker-stickers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  border: 2px solid #23363b;
+  border-radius: 8px;
+  padding: 7px 10px 8px;
+  margin: 0;
+  background: #1c2c30;
+}
+.owned-joker-stickers legend {
+  padding: 0 5px;
+  font: 16px/1 'Balatro Pixel', monospace;
+  color: #c7d9dd;
+}
+.owned-sticker-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font: 17px/1 'Balatro Pixel', monospace;
+  color: #fff8e7;
+}
+.owned-sticker-check input {
+  width: 17px;
+  height: 17px;
+  margin: 0;
+  accent-color: #f59400;
+}
+.owned-joker-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: auto;
+}
+.balatro-modal-panel .owned-joker-actions button.balatro-modal-btn {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: 36px;
+  padding: 0 10px;
+  font-size: 18px;
+}
+
+/* Add Owned Joker modal */
+.owned-joker-add-panel {
+  width: 620px;
+  height: 516px;
+  padding: 14px 18px 16px;
+}
+.owned-add-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.owned-add-search {
+  width: 100%;
+  min-height: 0;
+  height: 36px;
+  padding: 4px 10px;
+  border: 2px solid #6a8489;
+  border-radius: 8px;
+  background: #16262a;
+  color: #fff8e7;
+  font: 18px/1 'Balatro Pixel', monospace;
+}
+.owned-add-grid {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 7px;
+  padding: 8px;
+  border: 2px solid #162428;
+  border-radius: 10px;
+  background: #1a282c;
+}
+.balatro-modal-panel button.owned-add-choice {
+  min-height: 0;
+  padding: 6px 5px;
+  border: 2px solid #3c535a;
+  border-radius: 8px;
+  background: #25383e;
+  box-shadow: none;
+  color: #e6f0f2;
+  font: 14px/1.05 'Balatro Pixel', monospace;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  text-align: center;
+  cursor: pointer;
+}
+.balatro-modal-panel button.owned-add-choice:hover:not(:disabled) {
+  background: #314950;
+  border-color: #88a7b0;
+}
+.balatro-modal-panel button.owned-add-choice[aria-pressed="true"] {
+  background: #254840;
+  border-color: #4df294;
+  color: #ffffff;
+}
+.owned-add-choice-art {
+  display: block;
+  width: 44px;
+  height: 59px;
+  flex-shrink: 0;
+}
+.owned-add-choice-art .joker-art {
+  display: block;
+  width: 142px;
+  height: 190px;
+  transform: scale(.31);
+  transform-origin: top left;
+}
+.owned-add-controls {
+  display: grid;
+  grid-template-columns: 1fr 110px auto;
+  gap: 8px;
+  align-items: end;
+}
+.balatro-modal-panel .owned-add-controls button.balatro-modal-btn {
+  min-height: 0;
+  height: 36px;
+  padding: 0 16px;
+  font-size: 19px;
+}
+
+/* Owned Consumables modal */
+.owned-consumables-panel {
+  width: 628px;
+  height: 526px;
+  padding: 14px 18px 16px;
+}
+.owned-consumables-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.owned-consumables-list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 8px;
+  border: 2px solid #162428;
+  border-radius: 10px;
+  background: #1a282c;
+}
+.owned-consumables-empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 16px;
+  text-align: center;
+}
+.owned-consumables-empty p,
+.owned-empty-note {
+  margin: 0;
+  font: 18px/1.15 'Balatro Pixel', monospace;
+  color: #cde0e4;
+}
+.owned-consumable-row {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px;
+  border: 2px solid #354c52;
+  border-radius: 8px;
+  background: #23363b;
+}
+.owned-consumable-row[data-highlighted="true"] {
+  border-color: #ffd166;
+}
+.owned-consumable-art {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  --collection-art-width: 40px;
+}
+.owned-consumable-info {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.owned-consumable-info strong {
+  font: 19px/1.05 'Balatro Pixel', monospace;
+  color: #ffffff;
+}
+.owned-consumable-info span {
+  font: 15px/1.05 'Balatro Pixel', monospace;
+  color: #c2d6da;
+}
+.owned-consumable-btns {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.balatro-modal-panel .owned-consumable-btns button.balatro-modal-btn {
+  min-height: 0;
+  height: 32px;
+  padding: 0 9px;
+  font-size: 16px;
+}
+.owned-consumable-inline-edit {
+  display: grid;
+  grid-template-columns: 1fr 96px auto;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: #1c2c31;
+}
+.balatro-modal-panel .owned-consumable-inline-edit button.balatro-modal-btn {
+  min-height: 0;
+  height: 34px;
+  padding: 0 12px;
+  font-size: 16px;
+}
+.owned-consumable-add {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 8px 10px;
+  border: 2px solid #263a40;
+  border-radius: 9px;
+  background: #1e2f34;
+}
+.owned-consumable-kinds {
+  display: flex;
+  gap: 6px;
+}
+.balatro-modal-panel button.owned-kind-pill {
+  flex: 1;
+  min-height: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 2px solid #486168;
+  border-radius: 6px;
+  background: #273c42;
+  box-shadow: none;
+  color: #d6e4e7;
+  font: 16px/1 'Balatro Pixel', monospace;
+  cursor: pointer;
+}
+.balatro-modal-panel button.owned-kind-pill:hover:not(:disabled) {
+  background: #334d55;
+  border-color: #86a4ac;
+}
+.balatro-modal-panel button.owned-kind-pill[aria-pressed="true"] {
+  background: #744eb8;
+  border-color: #d5c1ff;
+  color: #ffffff;
+}
+.owned-consumable-add-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 108px 74px auto;
+  gap: 6px;
+  align-items: center;
+}
+.balatro-modal-panel .owned-consumable-add-fields button.balatro-modal-btn {
+  min-height: 0;
+  height: 34px;
+  padding: 0 11px;
+  font-size: 17px;
+}
+.owned-tarot-targets-box {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.owned-tarot-targets-box > strong {
+  font: 21px/1 'Balatro Pixel', monospace;
+  color: #ffd166;
+}
+.owned-tarot-card-grid {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  gap: 6px;
+  padding: 8px;
+  border: 2px solid #162428;
+  border-radius: 9px;
+  background: #1a282c;
+}
+.shop-advice-body {
+  display: grid;
+  gap: 8px;
+  font: 19px/1.2 'Balatro Pixel', monospace;
+}
+.shop-advice-body p {
+  margin: 0;
+}
+.shop-advice-body ul {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 5px;
 }

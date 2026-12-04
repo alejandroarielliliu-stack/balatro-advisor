@@ -80,6 +80,20 @@ test('Mega usa la misma mano: Steel y luegoDiamond sobre8S; totalTarot7→9 sin 
  const second=select(first,'star').state;assert.equal(second.phase,'shop');assert.equal(card(second).enhancement,'steel');assert.equal(card(second).suit,'D');assert.equal(value(value(second.observed.jokerContext!).tarotsUsed!),9);assert.equal(value(second.observed.money),12);assert.equal(deck(second).length,52);assert.deepEqual(second.observed.resources,state.observed.resources);
  rejection(first,{type:'observe_pack_hand',cardIds:['2S']},'pack_already_selected');rejection(first,{type:'choose_pack_item',entryId:'one',targetCardIds:['8H']},'already_selected');rejection(first,{type:'choose_pack_item',entryId:'star',targetCardIds:['2S']},'card_not_held');
 });
+test('La corrección de una carta arcana sin usar conserva la elección previa y el número disponible',()=>{
+ const first=select(ready(fixture('arcana-mega',8),megaEntries)).state;
+ const correctedEntries=megaEntries.map(entry=>entry.entryId==='star'?tarot('c_world','star'):entry);
+ const corrected=changed(first,{type:'observe_pack',contents:correctedEntries}).state;
+ assert.deepEqual(corrected.observed,first.observed);
+ assert.deepEqual(context(corrected).heldCardIds,context(first).heldCardIds);
+ assert.deepEqual(context(corrected).selectedEntryIds,['one']);
+ assert.equal(context(corrected).remainingChoices,1);
+ assert.deepEqual(value(context(corrected).contents),correctedEntries);
+ assert.equal(card(select(corrected,'star',['8H']).state,'8H').suit,'S');
+ rejection(first,{type:'observe_pack',contents:megaEntries.map(entry=>entry.entryId==='one'?tarot('c_world','one'):entry)},'pack_already_selected');
+ rejection(first,{type:'observe_pack',contents:[...megaEntries].reverse()},'pack_already_selected');
+ rejection(first,{type:'observe_pack',contents:correctedEntries.map(entry=>entry.entryId==='moon'?tarot('c_sun','moon'):entry)},'pack_already_selected');
+});
 test('Dos entradas con el mismo Tarot son fuentes distintas y admiten uso repetido sobre misma carta',()=>{
  const entries=[tarot(),tarot('c_chariot','copy'),...megaEntries.slice(2)],state=ready(fixture('arcana-mega',8),entries),first=select(state).state,after=select(first,'copy').state;assert.equal(card(after).enhancement,'steel');assert.equal(value(value(after.observed.jokerContext!).tarotsUsed!),9);assert.equal(deck(after).length,52);
 });

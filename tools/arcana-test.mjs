@@ -26,7 +26,7 @@ function fixture({consumables=stock,red=false}={}){
  return {schemaVersion:'confirmed-2',initialState:structuredClone(state),state,history:[]};
 }
 const modules=[
- 'dist/src/ui/app.js','dist/src/ui/pack-view.js','dist/src/ui/pack-hand-picker.js','dist/src/ui/tarot-view.js','dist/src/ui/storefront.js',
+ 'dist/src/ui/app.js','dist/src/ui/pack-view.js','dist/src/ui/pack-hand-picker.js','dist/src/ui/blind-deck-view.js','dist/src/ui/tarot-view.js','dist/src/ui/storefront.js',
  'dist/src/rules/pack-shop.js','dist/src/rules/tarot.js','dist/src/rules/core.js','dist/src/rules/generation-jokers.js','dist/src/rules/history-jokers.js',
  'dist/src/state/pack-contract.js','dist/src/state/tarot-contract.js','dist/src/state/model.js','dist/src/state/validation.js',
  'dist/src/storage/confirmed-store.js','dist/src/storage/confirmed-record.js','dist/src/storage/shop-session.js',
@@ -40,14 +40,28 @@ try{
  if(remote)for(const file of ['index.html',...modules,'web/mesa.css']){const local=await readFile('out/'+file),url=new URL(file,origin);url.searchParams.set('arcana',String(Date.now()));const response=await fetch(url);assert.equal(response.status,200,file);const bytes=Buffer.from(await response.arrayBuffer()),hash=data=>createHash('sha256').update(data).digest('hex');assert.equal(hash(bytes),hash(local),'Public artifact differs from out/'+file);report.hashes.push({file,sha256:hash(bytes)});}
  browser=await chromium.launch({channel:'chrome',headless:true});
  const raw=page=>page.evaluate(storageKey=>localStorage.getItem(storageKey),key),record=async page=>JSON.parse(await raw(page)),writes=page=>page.evaluate(()=>window.__arcanaWrites);
- const go=(page,screen)=>page.locator(`[data-screen="${screen}"]`).click(),panel=page=>page.locator('#pack-panel'),editor=page=>page.locator('#store-item-editor');
+ const go=(page,screen)=>page.locator(`[data-screen="${screen}"]`).click(),panel=page=>page.locator('#pack-panel');
  const ready=page=>page.waitForFunction(()=>document.querySelector('#ownership')?.textContent.includes('Esta pestaña tiene'));
- const shelf=page=>page.waitForFunction(()=>document.querySelectorAll('.bay-mini').length===150&&document.querySelector('#store-new-shop')?.dataset.localDisabled==='false');
  const watch=page=>{lastPage=page;page.on('pageerror',error=>report.pageErrors.push(error.message));};
- const session=async(input=fixture(),viewport={width:1440,height:1000})=>{const context=await browser.newContext({viewport});await context.addInitScript(storageKey=>{window.__arcanaWrites=0;window.__arcanaFailWrite=false;const original=Storage.prototype.setItem;Storage.prototype.setItem=function(name,value){if(name===storageKey){if(window.__arcanaFailWrite)throw new DOMException('Synthetic Arcana quota failure','QuotaExceededError');window.__arcanaWrites++;}return original.call(this,name,value);};},key);const page=await context.newPage();watch(page);await openWorkspace(page,new URL('#table',origin.href).href);await ready(page);await go(page,'archive');await page.locator('#import-file').setInputFiles({name:'synthetic-arcana.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(input))});await page.locator('#dialog-accept').click();await page.locator('#confirmation').waitFor({state:'hidden'});await go(page,'table');await shelf(page);return {context,page};};
+ const session=async(input=fixture(),viewport={width:1440,height:1000})=>{const context=await browser.newContext({viewport});await context.addInitScript(storageKey=>{window.__arcanaWrites=0;window.__arcanaFailWrite=false;const original=Storage.prototype.setItem;Storage.prototype.setItem=function(name,value){if(name===storageKey){if(window.__arcanaFailWrite)throw new DOMException('Synthetic Arcana quota failure','QuotaExceededError');window.__arcanaWrites++;}return original.call(this,name,value);};},key);const page=await context.newPage();watch(page);await openWorkspace(page,new URL('#archive',origin.href).href);await ready(page);await page.locator('#import-file').setInputFiles({name:'synthetic-arcana.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(input))});await page.locator('#dialog-accept').click();await page.locator('#confirmation').waitFor({state:'hidden'});await page.evaluate(()=>{location.hash='blind';});await page.locator('#game-shop').waitFor({state:'visible'});return {context,page};};
  const finish=async(page,twice=false)=>{await page.locator('#performed').check();if(twice)await page.locator('#dialog-accept').evaluate(button=>{button.click();button.click();});else await page.locator('#dialog-accept').click();await page.locator('#confirmation').waitFor({state:'hidden'});};
- const add=async(page,catalogId='arcana-normal')=>{await page.locator('#store-pack-add').click();await editor(page).waitFor({state:'visible'});await page.locator('#store-item-id').selectOption(catalogId);await page.locator('#store-item-save').click();await editor(page).waitFor({state:'hidden'});return (await record(page)).state.observed.shop.value.packOffers.at(-1).offerId;};
- const buy=async(page,id)=>{await page.locator(`.store-extra-tile[data-store-kind="pack"][data-offer-id="${id}"] .store-extra-inspect`).click();await page.locator(`[data-pack-confirm="${id}"]`).click();await finish(page,true);await panel(page).waitFor({state:'visible'});};
+ const add=async(page,catalogId='arcana-normal')=>{
+  await page.locator('[data-game-shop-kind="pack"][data-game-shop-empty="true"]').first().click();
+  const picker=page.locator('#shop-catalog-picker');await picker.waitFor({state:'visible'});
+  const pages=Number(await picker.locator('.collection-panel').getAttribute('data-collection-pages'));
+  const item=picker.locator(`[data-collection-item="${catalogId}"]`);
+  for(let seen=1;seen<pages&&await item.count()===0;seen++)await picker.locator('#shop-catalog-next').click();
+  await item.click();await picker.waitFor({state:'hidden'});
+  return (await record(page)).state.observed.shop.value.packOffers.at(-1).offerId;
+ };
+ const buy=async(page,id)=>{
+  await page.locator(`[data-game-shop-offer="${id}"]`).click();
+  await page.locator('#game-shop-buy').click();
+  await page.waitForFunction(()=>location.hash==='#pack');
+  await page.evaluate(()=>{location.hash='archive';});
+  await page.waitForFunction(()=>document.body.dataset.view==='archive');
+  await panel(page).waitFor({state:'visible'});
+ };
  const contents=async(page,ids=['c_chariot','c_moon','c_empress'])=>{for(let index=0;index<ids.length;index++){await page.locator(`[data-pack-slot="${index}"]`).click();await page.locator(`[data-pack-tarot-index="${index}"]`).selectOption(ids[index]);}await page.locator('#pack-observe').click();await finish(page);};
  const handDialog=page=>page.locator('#pack-hand-dialog'),handCard=(page,id)=>handDialog(page).locator(`[data-pack-hand-card="${id}"]`);
  const openHand=async page=>{await page.locator('#pack-hand-open').click();await handDialog(page).waitFor({state:'visible'});};
@@ -66,7 +80,7 @@ try{
  };
  const clickTarget=async(page,entryId,id)=>{await openTargets(page,entryId);await target(page,entryId,id).click();};
  const select=async(page,entryId,ids=['8S'],twice=false)=>{await openTargets(page,entryId);for(const id of ids)await target(page,entryId,id).click();await choice(page,entryId).click();await finish(page,twice);};
- const reload=async(page)=>{await reloadWorkspace(page);await ready(page);await go(page,'table');await panel(page).waitFor({state:'visible'});};
+ const reload=async(page)=>{await reloadWorkspace(page);await ready(page);await panel(page).waitFor({state:'visible'});};
  const actual=state=>state.observed.deck.value.cards.find(card=>card.instanceId==='8S'),entries=state=>state.phaseData.context.contents.value;
  const messages=async page=>(await page.locator('#message,#dialog-error,#pack-error,#pack-panel').allTextContents()).join(' ');
  const open=async(options={},kind='arcana-normal',cards=['c_chariot','c_moon','c_empress'])=>{const current=await session(fixture(options)),id=await add(current.page,kind);await buy(current.page,id);await contents(current.page,cards);await hand(current.page);return current;};
@@ -78,11 +92,24 @@ try{
  assert.deepEqual(saved.state.observed.deck,original.observed.deck);assert.deepEqual(saved.state.observed.jokerContext,original.observed.jokerContext);
  await contents(p);saved=await record(p);assert.equal(saved.state.phaseData.context.heldCardIds.status,'unknown');assert.equal(saved.state.observed.jokerContext.value.tarotsUsed.value,7);assert.equal(await p.locator('[data-pack-target]').count(),0);
  before=await raw(p);count=await writes(p);
+ await p.locator('#run-journey a[href="#pack"]').click();
+ const arcanaScene=p.locator('#blind-screen[data-mode="pack"][data-pack-family="arcana"]');
+ await arcanaScene.locator('#pack-panel').waitFor({state:'visible'});
  await openHand(p);
- assert.equal(await handDialog(p).locator('[data-pack-hand-card]').count(),52);
- assert.deepEqual(await handDialog(p).locator('.pack-hand-suit-cards').first().locator('[data-pack-hand-card]').evaluateAll(cards=>cards.map(card=>card.dataset.packHandCard)),['AS','KS','QS','JS','10S','9S','8S','7S','6S','5S','4S','3S','2S']);
+ assert.equal(new URL(p.url()).hash,'#pack');
+ assert.equal(await p.locator('.app-header,#main').evaluateAll(nodes=>nodes.every(node=>node.hidden)),true);
+ assert.equal(await arcanaScene.evaluate(scene=>getComputedStyle(scene).backgroundColor),'rgb(80, 49, 110)');
+ assert.match(await handDialog(p).getAttribute('class'),/blind-deck-dialog/);
+ assert.equal(await handDialog(p).locator('.blind-deck-sidebar .blind-deck-rank-row').count(),13);
+ assert.equal(await handDialog(p).locator('.blind-deck-well .balatro-deck-card[data-deck-card][data-pack-hand-card]').count(),52);
+ assert.equal(await handDialog(p).locator('#blind-deck-add,#blind-deck-remove,#blind-deck-save').count(),0);
+ assert.deepEqual(await handDialog(p).locator('.blind-deck-row-cards').first().locator('[data-pack-hand-card]').evaluateAll(cards=>cards.map(card=>card.dataset.packHandCard)),['AS','KS','QS','JS','10S','9S','8S','7S','6S','5S','4S','3S','2S']);
+ assert.equal(await handCard(p,held[0]).locator('.balatro-card-face').getAttribute('src'),'./web/assets/decks/playing-cards-hc.png');
  assert.equal(await handDialog(p).locator('#pack-observe-hand').isDisabled(),true);
- await handCard(p,held[0]).click();await handDialog(p).locator('#pack-hand-cancel').click();await handDialog(p).waitFor({state:'hidden'});
+ await handCard(p,held[0]).press('Space');assert.equal(await handCard(p,held[0]).getAttribute('aria-pressed'),'true');
+ assert.equal(await handCard(p,held[0]).locator('.pack-hand-card-order').textContent(),'1');
+ assert.equal(await handDialog(p).locator('.blind-deck-editor').count(),0);
+ await handDialog(p).locator('#pack-hand-cancel').click();await handDialog(p).waitFor({state:'hidden'});
  assert.equal(await raw(p),before);assert.equal(await writes(p),count);
  await p.waitForFunction(()=>document.activeElement?.id==='pack-hand-open');
  await openHand(p);assert.equal(await handDialog(p).locator('[data-pack-hand-card][aria-pressed="true"]').count(),0);
@@ -99,6 +126,8 @@ try{
  assert.equal(await writes(p),count+1);
  assert.deepEqual(await p.locator('#pack-hand-editor [data-pack-held]').evaluateAll(cards=>cards.map(card=>card.dataset.packHeld)),held);
  saved=await record(p);assert.deepEqual(saved.state.observed,JSON.parse(before).state.observed);assert.deepEqual(saved.state.assumptions,original.assumptions);assert.deepEqual(saved.state.phaseData.context.heldCardIds,known(held));assert.equal(saved.history.at(-1).action.type,'observe_pack_hand');assert.equal(saved.state.observed.deck.value.cards.length,52);
+ await p.goBack();
+ await p.waitForFunction(()=>document.body.dataset.view==='archive');
  pass('opening-and-two-independent-observations',{money:16,contents:3,held,tarotsUsed:7,consumables:2,purchases:1},{money:16,contents:3,held:saved.state.phaseData.context.heldCardIds.value,tarotsUsed:7,consumables:2,purchases:1});
 
  // 2. Read-only targets/preview cannot write; only the recorded hand is legal.
@@ -110,7 +139,7 @@ try{
  pass('direct-chariot-preserves-modifiers-and-full-inventory',{money:16,tarotsUsed:8,enhancement:'steel',edition:'foil',seal:'blue',extraChips:7,futureClubDoesNotDebuff:true,previewWrites:0,consumables:2},{money:16,tarotsUsed:8,...actual(saved.state),futureClubDoesNotDebuff:true,previewWrites:0,consumables:2});
 
  // 3. Undo corrects the local record: it restores the open pack, not its price.
- await p.locator('#shop-undo').click();saved=await record(p);assert.equal(saved.state.phase,'open_pack');assert.equal(saved.state.observed.money.value,16);assert.equal(actual(saved.state).enhancement,'bonus');assert.equal(saved.state.observed.jokerContext.value.tarotsUsed.value,7);assert.deepEqual(saved.state.phaseData.context.selectedEntryIds,[]);assert.deepEqual(saved.state.phaseData.context.heldCardIds,known(held));assert.equal(saved.history.at(-1).kind,'undo');before=await raw(p);await reload(p);assert.equal(await raw(p),before);
+ await p.locator('#run-journey-tools > summary').click();await p.locator('#run-undo').click();saved=await record(p);assert.equal(saved.state.phase,'open_pack');assert.equal(saved.state.observed.money.value,16);assert.equal(actual(saved.state).enhancement,'bonus');assert.equal(saved.state.observed.jokerContext.value.tarotsUsed.value,7);assert.deepEqual(saved.state.phaseData.context.selectedEntryIds,[]);assert.deepEqual(saved.state.phaseData.context.heldCardIds,known(held));assert.equal(saved.history.at(-1).kind,'undo');before=await raw(p);await reload(p);assert.equal(await raw(p),before);
  pass('undo-and-reload-restore-same-open-pack',{money:16,enhancement:'bonus',tarotsUsed:7,hand:held,remaining:1},{money:16,enhancement:'bonus',tarotsUsed:7,hand:saved.state.phaseData.context.heldCardIds.value,remaining:saved.state.phaseData.context.remainingChoices});await first.context.close();
 
  // 4. Mega reuses its actual hand after reload: steel then clubs, no redraw.
@@ -147,7 +176,7 @@ try{
  assert.equal(await v.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
  await v.screenshot({path:dir+'/mobile-hand-picker.png',fullPage:false});await saveHand(v);
  content=entries((await record(v)).state);before=await raw(v);await clickTarget(v,content[0].entryId,'8S');assert.equal(await v.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);await panel(v).screenshot({path:dir+'/mobile-preview.png'});await v.screenshot({path:dir+'/mobile-page.png',fullPage:false});await choice(v,content[0].entryId).click();assert.equal(await v.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);await v.screenshot({path:dir+'/mobile-confirmation.png',fullPage:false});await v.locator('#dialog-cancel').click();assert.equal(await raw(v),before);
- const reader=await mobile.context.newPage();watch(reader);await openWorkspace(reader,new URL('#table',origin.href).href);await reader.waitForFunction(()=>document.querySelector('#ownership')?.textContent.includes('Modo lectura'));await go(reader,'table');await panel(reader).waitFor({state:'visible'});await clickTarget(reader,content[0].entryId,'8S');assert.match(await reader.locator(`[data-pack-entry="${content[0].entryId}"] .tarot-preview`).innerText(),/Acero/);assert.equal(await choice(reader,content[0].entryId).isDisabled(),true);assert.equal(await reader.locator('#pack-skip').isDisabled(),true);assert.equal(await reader.locator('#pack-hand-open').isDisabled(),true);assert.equal(await raw(reader),before);
+ const reader=await mobile.context.newPage();watch(reader);await openWorkspace(reader,new URL('#archive',origin.href).href);await reader.waitForFunction(()=>document.querySelector('#ownership')?.textContent.includes('Modo lectura'));await panel(reader).waitFor({state:'visible'});await clickTarget(reader,content[0].entryId,'8S');assert.match(await reader.locator(`[data-pack-entry="${content[0].entryId}"] .tarot-preview`).innerText(),/Acero/);assert.equal(await choice(reader,content[0].entryId).isDisabled(),true);assert.equal(await reader.locator('#pack-skip').isDisabled(),true);assert.equal(await reader.locator('#pack-hand-open').isDisabled(),true);assert.equal(await raw(reader),before);
  pass('mobile390-readonly-target-preview-no-writes',{mobileOverflow:false,readerPreview:true,readerWritesAllowed:false,physicalAndroid:false},{mobileOverflow:false,readerPreview:true,readerWritesAllowed:false,physicalAndroid:false});await mobile.context.close();
 
  assert.equal(report.cases.length,10);assert.deepEqual(report.pageErrors,[]);report.status='passed';await writeFile(dir+'/report.json',JSON.stringify(report,null,2)+'\n');console.log('PASS Arcana',report.cases.length,'browser groups; synthetic observations, not gameplay');

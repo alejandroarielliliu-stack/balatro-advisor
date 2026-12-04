@@ -231,21 +231,86 @@ export interface BlindDeckDialogOptions {
  changeCard(operation:CardOperation,binding:Pick<GameState,'runId'|'revision'>):string|null;
 }
 
+export interface BlindDeckHandSelection {
+ state:GameState;
+ selected:readonly string[];
+ count:number|null;
+ trigger:HTMLElement;
+ canWrite():boolean;
+ onSave(ids:string[]):string|null;
+}
+
 type EditorState={mode:'edit';instanceId:string}|{mode:'add'}|null;
 
-/** Displays and optionally reconciles the full deck in Balatro's native Full Deck layout. */
-export function openBlindDeckDialog(options:BlindDeckDialogOptions):void {
- if(document.getElementById('blind-deck-dialog'))return;
- const initial=options.snapshot().state;
- if(!initial)return;
+function handSelectionControls(selection:BlindDeckHandSelection,cards:readonly Card[],dialog:HTMLDialogElement){
+ const limit=selection.count??cards.length;
+ const cardIds=new Set(cards.map(card=>card.instanceId));
+ const picked=new Set([...new Set(selection.selected.filter(id=>cardIds.has(id)))].slice(0,limit));
+ const controls=new Map<string,{button:HTMLButtonElement;order:HTMLElement}>();
+ const progress=el('output','','blind-deck-pick-count');progress.id='pack-hand-count';progress.setAttribute('aria-live','polite');
+ const submit=el('button','Registrar mano','blind-deck-close blind-deck-pick-submit');
+ submit.id='pack-observe-hand';submit.type='button';submit.dataset.write='';
+ const error=el('p','','blind-deck-error');error.setAttribute('role','alert');
+ const help=el('div','','blind-deck-pick-help');
+ const hint=el('p','Elige las cartas de izquierda a derecha, en el orden en que salieron.');
+ hint.id='pack-hand-dialog-hint';dialog.setAttribute('aria-describedby',hint.id);
+ help.append(hint,error);
+ const incomplete=()=>selection.count!==null&&picked.size!==selection.count;
+ function refresh(){
+  const ordinals=new Map([...picked].map((id,index)=>[id,index+1]));
+  for(const [id,{button,order}] of controls){
+   const position=ordinals.get(id);
+   button.setAttribute('aria-pressed',String(position!==undefined));
+   button.setAttribute('aria-disabled',String(position===undefined&&picked.size>=limit));
+   order.textContent=position===undefined?'':String(position);
+   order.hidden=position===undefined;
+  }
+  const count=selection.count;
+  const total=count===null?String(picked.size):`${picked.size}/${count}`;
+  progress.textContent=`${total} ${count===null&&picked.size===1?'carta':'cartas'}`;
+  submit.dataset.localDisabled=String(incomplete());
+  submit.disabled=incomplete()||!selection.canWrite();
+  submit.textContent=picked.size===0&&!incomplete()?'Registrar mano vacía':'Registrar mano';
+ }
+ function bindCard(button:HTMLButtonElement,id:string){
+  button.dataset.packHandCard=id;
+  const order=el('span','','pack-hand-card-order');order.setAttribute('aria-hidden','true');
+  button.append(order);controls.set(id,{button,order});
+  button.onclick=()=>{
+   error.textContent='';
+   if(!picked.delete(id)){
+    if(picked.size>=limit){error.textContent=`Ya elegiste ${limit} cartas. Quita una para cambiar la mano.`;return;}
+    picked.add(id);
+   }
+   refresh();
+  };
+ }
+ submit.onclick=()=>{
+  if(!selection.canWrite()||incomplete()){refresh();return;}
+  const problem=selection.onSave([...picked]);
+  if(problem){error.textContent=problem;return;}
+  dialog.close();
+ };
+ return {help,progress,submit,bindCard,refresh};
+}
+
+/** The same deck layout supports inspecting the deck or recording an ordered pack hand. */
+export function openBlindDeckDialog(options:BlindDeckDialogOptions|{selection:BlindDeckHandSelection}):void {
+ if(document.querySelector('dialog.blind-deck-dialog'))return;
+ const selection='selection' in options?options.selection:undefined;
+ const snapshot='selection' in options
+  ?()=>({state:options.selection.state,writable:options.selection.canWrite(),dirty:false})
+  :options.snapshot;
+ if(!snapshot().state)return;
 
  const dialog=el('dialog','','blind-deck-dialog');
- dialog.id='blind-deck-dialog';
+ dialog.id=selection?'pack-hand-dialog':'blind-deck-dialog';
  dialog.setAttribute('closedby','any');
  dialog.setAttribute('aria-labelledby','blind-deck-title');
 
  const stage=el('div','','blind-deck-stage');
  const panel=el('div','','blind-deck-panel');
+ if(selection)panel.dataset.mode='select';
  stage.append(panel);
  dialog.append(stage);
 
@@ -285,7 +350,7 @@ export function openBlindDeckDialog(options:BlindDeckDialogOptions):void {
  }
 
  function render() {
-  const {state,writable,dirty}=options.snapshot();
+  const {state,writable,dirty}=snapshot();
   if(!state){dialog.close();return;}
   const canEdit=writable&&!dirty&&state.phase!=='finished';
   const cards=currentDeckCards(state);
@@ -296,8 +361,9 @@ export function openBlindDeckDialog(options:BlindDeckDialogOptions):void {
   const pointer=el('span','','blind-deck-pointer');
   pointer.setAttribute('aria-hidden','true');
   const tab=el('div','','blind-deck-tab');
-  const title=el('h1','Mazo completo');
+  const title=el('h1',selection?'Selecciona la mano visible':'Mazo completo');
   title.id='blind-deck-title';
+  if(selection)title.tabIndex=-1;
   tab.append(title);
   top.append(pointer,tab);
 
@@ -313,9 +379,9 @@ export function openBlindDeckDialog(options:BlindDeckDialogOptions):void {
    panel.querySelector<HTMLElement>('#blind-deck-card-rank')?.focus({preventScroll:true});
   };
 
-  const close=el('button','Volver','blind-deck-close');
+  const close=el('button',selection?'Cancelar':'Volver','blind-deck-close');
   close.type='button';
-  close.id='blind-deck-close';
+  close.id=selection?'pack-hand-cancel':'blind-deck-close';
   close.onclick=()=>dialog.close();
 
   const deckId=value(state.observed.deckId)??'';
@@ -337,7 +403,7 @@ export function openBlindDeckDialog(options:BlindDeckDialogOptions):void {
    const well=el('div','','blind-deck-well blind-deck-well-empty');
    well.append(el('p','La composición actual de este mazo todavía no está registrada.','blind-deck-empty'));
    main.append(sidebar,well);
-   panel.replaceChildren(top,add,main,close);
+   panel.replaceChildren(top,...(selection?[]:[add]),main,close);
    return;
   }
 
@@ -384,6 +450,7 @@ export function openBlindDeckDialog(options:BlindDeckDialogOptions):void {
   sidebar.append(leftCards,rankCol);
 
   const well=el('div','','blind-deck-well');
+  const hand=selection&&handSelectionControls(selection,cards,dialog);
   for(const suit of suits){
    const suitCards=cards.filter(card=>card.suit===suit.id)
     .sort((a,b)=>RANKS.indexOf(b.rank)-RANKS.indexOf(a.rank));
@@ -403,7 +470,7 @@ export function openBlindDeckDialog(options:BlindDeckDialogOptions):void {
     button.style.setProperty('--card-z',String(index+1));
 
     const isDrawn=drawn.has(card.instanceId);
-    if(isDrawn)button.dataset.drawn='true';
+    if(isDrawn&&!selection)button.dataset.drawn='true';
     const selected=editing?.mode==='edit'&&editing.instanceId===card.instanceId;
     button.setAttribute('aria-pressed',String(selected));
 
@@ -420,13 +487,17 @@ export function openBlindDeckDialog(options:BlindDeckDialogOptions):void {
     button.title=label;
     button.setAttribute('aria-label',label);
 
-    button.onclick=()=>{
-     errorMessage='';
-     editing=selected?null:{mode:'edit',instanceId:card.instanceId};
-     render();
-     (panel.querySelector<HTMLElement>('#blind-deck-card-enhancement')
-      ??panel.querySelector<HTMLElement>(`[data-deck-card="${CSS.escape(card.instanceId)}"]`))?.focus({preventScroll:true});
-    };
+    if(hand){
+     hand.bindCard(button,card.instanceId);
+    }else{
+     button.onclick=()=>{
+      errorMessage='';
+      editing=selected?null:{mode:'edit',instanceId:card.instanceId};
+      render();
+      (panel.querySelector<HTMLElement>('#blind-deck-card-enhancement')
+       ??panel.querySelector<HTMLElement>(`[data-deck-card="${CSS.escape(card.instanceId)}"]`))?.focus({preventScroll:true});
+     };
+    }
     rowCards.append(button);
    });
    row.append(rowCards);
@@ -434,10 +505,15 @@ export function openBlindDeckDialog(options:BlindDeckDialogOptions):void {
   }
 
   main.append(sidebar,well);
+  if(hand){
+   panel.replaceChildren(top,hand.help,hand.progress,main,close,hand.submit);
+   hand.refresh();
+   return;
+  }
   panel.replaceChildren(top,add,main,close);
 
   const binding={runId:state.runId,revision:state.revision};
-  if(editing){
+  if(editing&&'changeCard' in options){
    const activeEdit=editing;
    const currentCard=activeEdit.mode==='edit'?cards.find(card=>card.instanceId===activeEdit.instanceId):undefined;
    const form=el('form','','blind-deck-editor');
@@ -548,11 +624,17 @@ export function openBlindDeckDialog(options:BlindDeckDialogOptions):void {
   window.removeEventListener('hashchange',onRoute);
   window.removeEventListener('resize',resize);
   dialog.remove();
+  if(selection&&location.hash===initialHash){
+   const trigger=selection.trigger;
+   const next=trigger.isConnected?trigger:document.getElementById(trigger.id)
+    ??document.getElementById('pack-hand-open')??document.getElementById('pack-hand-editor');
+   next?.focus({preventScroll:true});
+  }
  },{once:true});
 
  render();
  (document.getElementById('app-shell')??document.body).append(dialog);
  resize();
  dialog.showModal();
- panel.querySelector<HTMLElement>('#blind-deck-close')?.focus({preventScroll:true});
+ panel.querySelector<HTMLElement>(selection?'#blind-deck-title':'#blind-deck-close')?.focus({preventScroll:true});
 }

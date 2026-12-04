@@ -111,7 +111,7 @@ export function renderRunJourney(host:HTMLElement,options:JourneyOptions){
    const adviceView=previousAdvice?.view??createBlindGuidanceView();
    const refreshHint=()=>{
     if(!hint.isConnected){adviceView.cancel();return;}
-    const {guidance,pending}=adviceView.read(state,currentBlindAnswers(state),refreshHint,location.hash==='#table');
+    const {guidance,pending}=adviceView.read(state,currentBlindAnswers(state),refreshHint,location.hash==='#archive');
     const summary=!pending&&guidance.ok?compactBlindGuidance(guidance.value):null;
     hint.setAttribute('aria-busy',String(pending));
     hint.textContent=pending?pendingBlindAdvice:summary?`${summary.title} · ${summary.reason}`:'';

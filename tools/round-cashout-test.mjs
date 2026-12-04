@@ -145,9 +145,24 @@ try{
  const final=structuredClone(generated.value);final.runId='cashout-final-eight';final.observed.nextBlind=known({ante:8,kind:'boss',bossId:known('amber_acorn'),target:known(100000),reward:known(8)});
  const ending=await session(undefined,fixture(final)),e=ending.page;await continueRun(e);await enter(e);
  await e.locator('#round-cashout-amount').fill('8');await e.locator('#round-cashout-submit').click();
- await e.waitForFunction(()=>document.body.dataset.view==='table');const finished=await record(e);assert.equal(finished.state.phase,'finished');assert.equal(finished.state.phaseData.outcome,'won');assert.equal(finished.state.observed.money.value,12);
+ await e.waitForFunction(()=>document.body.dataset.view==='archive');const finished=await record(e);assert.equal(finished.state.phase,'finished');assert.equal(finished.state.phaseData.outcome,'won');assert.equal(finished.state.observed.money.value,12);
+ assert.equal(await e.locator('#run-journey').isVisible(),true);assert.match(await e.locator('#run-journey').innerText(),/Partida terminada/);assert.equal(await e.locator('#run-new').isVisible(),true);
  assert.notEqual(finished.state.observed.shop.status,'known','Final boss does not invent an extra shop');
  pass('final-boss-records-payout-and-completes-ante-eight');await ending.context.close();
+
+ const extra=await session(),ex=extra.page;await start(ex);await enter(ex);
+ assert.equal(await ex.locator('#round-cashout-extra').evaluate(node=>node.open),false,'Optional cashout balance/hands drawer is collapsed by default');
+ await ex.locator('#round-cashout-extra > summary').click();
+ await ex.locator('#round-cashout-amount').fill('3');
+ await ex.locator('#round-cashout-money').fill('11');
+ await ex.locator('#round-cashout-hands-played').fill('2');
+ await ex.locator('#round-cashout-discards-remaining').fill('1');
+ await ex.locator('#round-cashout-submit').click();
+ await ex.waitForFunction(()=>document.body.dataset.view==='blind'&&document.querySelector('#blind-screen')?.dataset.mode==='shop');
+ const extraSaved=await record(ex),extraCmd=extraSaved.history.at(-1).progress.command;
+ assert.equal(extraSaved.state.observed.money.value,11,'Explicit post-cashout real balance overrides calculated sum');
+ assert.equal(extraCmd.amount,3);assert.equal(extraCmd.money,11);assert.equal(extraCmd.handsPlayed,2);assert.equal(extraCmd.discardsRemaining,1);
+ pass('optional-cashout-extra-records-real-balance-hands-and-discards');await extra.context.close();
 
  const animated=await session(undefined,null,'no-preference'),a=animated.page;await start(a);
  const shellSelector='.blind-sidebar,.blind-joker-tray,.blind-consumable-tray,#blind-deck';

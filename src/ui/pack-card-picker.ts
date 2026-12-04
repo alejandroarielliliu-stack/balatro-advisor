@@ -29,8 +29,9 @@ export interface PackCardPickerOptions {
  selected?:string|undefined;
  usedIds?:ReadonlySet<string>|undefined;
  canWrite():boolean;
- choose(catalogId:string):void;
+ choose(catalogId:string):string|null|void;
  restoreFocus():void;
+ afterChoose?():void;
 }
 
 const el=<K extends keyof HTMLElementTagNameMap>(tag:K,text='',className='')=>{
@@ -84,11 +85,14 @@ export function openPackCardPicker(options:PackCardPickerOptions):void {
  back.id='pack-card-back';
  back.type='button';
  back.onclick=()=>dialog.close();
+ const error=el('p','','pack-card-picker-error');
+ error.setAttribute('role','alert');
+ error.hidden=true;
 
  const note=el('div','','collection-note pack-card-picker-note');
  const noteName=el('strong','Pasa el cursor o pulsa una carta para elegirla');
  const noteDesc=el('span','');
- note.append(noteName,noteDesc);
+ note.append(noteName,noteDesc,error);
 
  const showNote=(entry:CollectionEntry|undefined)=>{
   if(!entry){
@@ -103,6 +107,7 @@ export function openPackCardPicker(options:PackCardPickerOptions):void {
  const pages=Math.max(1,Math.ceil(entries.length/pageSize));
  const selectedIndex=options.selected?entries.findIndex(entry=>entry.id===options.selected):-1;
  let page=selectedIndex>=0?Math.floor(selectedIndex/pageSize):0;
+ let choseCard=false;
  showNote(selectedIndex>=0?entries[selectedIndex]:entries[0]);
 
  function draw(){
@@ -134,7 +139,9 @@ export function openPackCardPicker(options:PackCardPickerOptions):void {
    card.onfocus=()=>showNote(entry);
    card.onclick=()=>{
     if(!options.canWrite())return;
-    options.choose(entry.id);
+    const problem=options.choose(entry.id);
+    if(problem){error.textContent=problem;error.hidden=false;return;}
+    choseCard=true;
     dialog.close();
    };
    grid.append(card);
@@ -150,12 +157,6 @@ export function openPackCardPicker(options:PackCardPickerOptions):void {
  dialog.append(stage);
 
  const initialHash=location.hash;
- let choseCard=false;
- const originalChoose=options.choose;
- options.choose=(catalogId:string)=>{
-  choseCard=true;
-  originalChoose(catalogId);
- };
 
  const resize=()=>{
   const frame=document.getElementById('app-viewport');
@@ -182,7 +183,8 @@ export function openPackCardPicker(options:PackCardPickerOptions):void {
   window.removeEventListener('resize',resize);
   window.removeEventListener('hashchange',onRoute);
   dialog.remove();
-  if(!choseCard&&location.hash===initialHash)options.restoreFocus();
+  if(location.hash!==initialHash)return;
+  if(choseCard)options.afterChoose?.();else options.restoreFocus();
  },{once:true});
 
  (document.getElementById('app-shell')??document.body).append(dialog);

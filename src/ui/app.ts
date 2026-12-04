@@ -7,6 +7,8 @@ import {renderRunJourney} from './run-progress-view.js';
 import {createNewRun} from '../run/start.js';
 import {createRunStartBridge} from './run-start-bridge.js';
 import {mountBlindScreen} from './blind-screen.js';
+import type {OwnedJokerPatch} from './blind-inventory-view.js';
+import {savedRunRoute} from './run-route.js';
 import {createRunDiagnosisController} from './run-diagnosis-client.js';
 import {nextBlindAfter} from '../run/progress.js';
 import type {BlindInfo} from '../run/progress.js';
@@ -15,6 +17,8 @@ import {prepareBasicObservation} from '../state/basic-observations.js';
 import type {BasicObservationRequest} from '../state/basic-observations.js';
 import {renderObservationRequests} from './observations-view.js';
 import {inventoryChanges} from '../state/inventory-changes.js';
+import type {ConsumableOperation} from '../state/inventory-changes.js';
+import {applyGameEvent} from '../rules/full-events.js';
 import {renderInventoryChanges} from './inventory-changes-view.js';
 import {observedDetails} from '../state/observed-details.js';
 import type {ObservedDetailOperation} from '../state/observed-details.js';
@@ -98,6 +102,7 @@ let preserveBasicDraft=(_text:string)=>{};
 function liveState(quick=false){quietRead=true;try{if(!readLiveState)throw new Error('Completa los datos de la partida.');return readLiveState(quick);}finally{quietRead=false;}}
 let dialogAction:(()=>boolean)|null=null;
 let refreshBlindScreen=()=>{};
+let refreshRunSetup=()=>{};
 let refreshRunDiagnosis=()=>{};
 const runDiagnosis=createRunDiagnosisController(()=>refreshRunDiagnosis());
 document.addEventListener('shop-plan-change',()=>{
@@ -146,6 +151,7 @@ function updateOwnership(){
   if(!lock.owned && $('confirmation')?.hasAttribute('open')){$<HTMLDialogElement>('confirmation').close();dialogAction=null;}
   document.querySelectorAll<HTMLButtonElement>('[data-write]').forEach(b=>b.disabled=!lock.owned||loadFailed||b.dataset.localDisabled==='true');
   refreshBlindScreen();
+  refreshRunSetup();
   // Import can explicitly replace a corrupt document, with validation and confirmation.
   $<HTMLInputElement>('import-file').disabled=!lock.owned;
 }
@@ -194,7 +200,7 @@ function renderJourney(){
   renderRunJourney($('run-journey'),{record:base,dirty,writable:lock.owned&&!loadFailed,open:openDialog,comparisonState:()=>liveState(true),scenarios:()=>{const previous=quietRead;quietRead=true;try{return scenarioReaders.map(read=>read()).filter(Boolean);}finally{quietRead=previous;}},
     riskChanged:()=>refreshBlindScreen(),error:text=>message(text,true),export:()=>$('export').click(),
     migrate:()=>{location.hash='archive';$('run-migrate').click();},
-    submit:(command,inventory)=>{if(!expected){message('Primero registra la partida.',true);return false;}return commit(()=>store.progress({confirmationId:id,confirmed:true,expected,updatedAt:now(),command,inventory}));},
+    submit:(command,inventory)=>{if(!expected){message('Primero registra la partida.',true);return false;}const ok=commit(()=>store.progress({confirmationId:id,confirmed:true,expected,updatedAt:now(),command,inventory}));if(ok&&command.type==='locate'&&record){const target=savedRunRoute(record.state);if(location.hash==='#archive'&&target!=='archive')location.hash=target;}return ok;},
     start:(deckId,profileConfirmed,stakeId)=>{
       const created=createNewRun({runId:uuid(),updatedAt:now(),deckId,profileConfirmed,...(stakeId===undefined?{}:{stakeId})});if(!created.ok){problem(created.errors);return false;}
       return commit(()=>base?store.restoreJson(JSON.stringify(created.value),{confirmed:true,expectedRaw:raw}):store.initialize(created.value));
@@ -205,21 +211,23 @@ function renderJourney(){
   });
   if(base&&['blind_select','in_round','cashout','shop'].includes(base.state.phase)){const link=node('a',base.state.phase==='shop'?'Ver tienda':base.state.phase==='blind_select'?'Ver ciegas':'Ver cobro','button-link');link.href='#blind';$('run-journey').querySelector('.journey-actions')?.append(link);}
   if(base?.state.phase==='open_pack'){const link=node('a','Volver al sobre','button-link');link.href='#pack';$('run-journey').querySelector('.journey-actions')?.append(link);}
-  let packHost=document.getElementById('pack-panel');if(!packHost){packHost=node('section');packHost.id='pack-panel';$('run-journey').after(packHost);}
+  let packHost=document.getElementById('pack-panel');if(!packHost){packHost=node('section');packHost.id='pack-panel';const packTools=document.getElementById('pack-record-tools');if(packTools)packTools.prepend(packHost);else $('run-journey').after(packHost);}
+  const recordPackObservation=(action:Extract<PackAction,{type:'observe_pack'|'observe_pack_hand'}>)=>{
+    if(!expected)return 'Primero registra una partida.';
+    if(dirty||demoMode)return 'Vuelve a la partida registrada antes de guardar el sobre.';
+    const saved=commit(()=>shopSession.confirm({confirmationId:uuid(),confirmed:true,expected,updatedAt:now(),action}));
+    return saved?null:$('message').textContent||'No se pudo registrar el sobre.';
+  };
   renderPackView(packHost,{
     state:base?.state??null,writable:lock.owned&&!loadFailed,dirty,
     confirm:action=>base?confirmAction(action,base.state):'Primero registra una partida.',
-    recordHand:cardIds=>{
-      if(!expected)return 'Primero registra una partida.';
-      if(dirty||demoMode)return 'Vuelve a la partida registrada antes de guardar la mano.';
-      const saved=commit(()=>shopSession.confirm({confirmationId:uuid(),confirmed:true,expected,updatedAt:now(),action:{type:'observe_pack_hand',cardIds}}));
-      return saved?null:$('message').textContent||'No se pudo registrar la mano.';
-    },
+    recordHand:cardIds=>recordPackObservation({type:'observe_pack_hand',cardIds}),
+    recordContents:contents=>recordPackObservation({type:'observe_pack',contents}),
     controlsChanged:updateOwnership,
     onRecommendation:blindScreen.setPackAdvice,
   });
-  if(location.hash==='#pack'&&packHost.hidden)location.hash=base?.state.phase==='shop'?'blind':'table';
-  let tarotHost=document.getElementById('tarot-panel');if(!tarotHost){tarotHost=node('section');tarotHost.id='tarot-panel';packHost.after(tarotHost);}
+  if(location.hash==='#pack'&&packHost.hidden)location.hash=savedRunRoute(base?.state);
+  let tarotHost=document.getElementById('tarot-panel');if(!tarotHost){tarotHost=node('section');tarotHost.id='tarot-panel';$('table-view')?.prepend(tarotHost);}
   renderTarotView(tarotHost,{state:base?.state??null,writable:lock.owned&&!loadFailed,dirty,confirm:action=>base?confirmAction(action,base.state):'Primero registra una partida.',editConsumables:()=>$('inventory-consumables').click(),controlsChanged:updateOwnership});
   renderObservationRequests($('observation-requests'),base?.state??null,{writable:lock.owned&&!loadFailed,dirty,error:text=>message(text,true),submit:answers=>{
     if(!base||!expected)return false;
@@ -725,7 +733,7 @@ function renderActions(){const host=$('actions');host.replaceChildren();if(!reco
 }
 function renderHistory(){const host=$('history-list');host.replaceChildren();if(!record || !record.history.length){host.append(node('p','Todavía no has confirmado acciones ni correcciones.','empty'));return;}
   const current=record;for(const e of [...current.history].reverse()){const d=node('details');d.append(node('summary',`${e.kind==='action'?'Acción':e.kind==='undo'?'Deshacer registro':e.kind==='progress'?'Avance de partida':'Corrección manual'} · revisión ${e.before.revision} → ${e.after.revision}`),node('p',e.reason),node('p',`Dinero: ${value(e.before.observed.money)??'?'} → ${value(e.after.observed.money)??'?'}.`),details('Cambios completos y evidencia',e));host.append(d);}
-  const last=current.history.at(-1)!;if(last.kind!=='undo'){const b=button('Deshacer la última entrada',()=>{if(!canWrite())return;const body=node('div');body.append(node('p','Corrige el registro local; no deshace ninguna acción dentro de Balatro. Se conservará todo el historial.'));const reason=field('undo-reason','Motivo del error');body.append(reason.wrap);const id=uuid();openDialog('Deshacer registro equivocado',body,'Deshacer entrada',()=>{if(!reason.input.value.trim()){message('Indica el motivo de la corrección.',true);return false;}return commit(()=>store.undoLatest({confirmationId:id,confirmed:true,expected:analysisBinding(current.state),updatedAt:now(),targetEntryId:last.id,reason:reason.input.value}));});});b.dataset.write='true';host.append(b);}host.append(node('p','Para corregir una entrada anterior, transcribe los datos actuales en «Tu partida» e indica el motivo.','muted'));
+  const last=current.history.at(-1)!;if(last.kind!=='undo'){const b=button('Deshacer la última entrada',()=>{if(!canWrite())return;const body=node('div');body.append(node('p','Corrige el registro local; no deshace ninguna acción dentro de Balatro. Se conservará todo el historial.'));const reason=field('undo-reason','Motivo del error');body.append(reason.wrap);const id=uuid();openDialog('Deshacer registro equivocado',body,'Deshacer entrada',()=>{if(!reason.input.value.trim()){message('Indica el motivo de la corrección.',true);return false;}return commit(()=>store.undoLatest({confirmationId:id,confirmed:true,expected:analysisBinding(current.state),updatedAt:now(),targetEntryId:last.id,reason:reason.input.value}));});});b.dataset.write='true';host.append(b);}host.append(node('p','Para corregir un error reciente usa Deshacer, o ajusta tus comodines, consumibles y mazo directamente desde la partida.','muted'));
 }
 function updateMigrationButton(){
   const button=$<HTMLButtonElement>('run-migrate');if(!button)return;
@@ -775,7 +783,10 @@ $<HTMLInputElement>('import-file').onchange=async()=>{
 };
 $('legacy').dataset.write='true';$('legacy').onclick=()=>commit(()=>store.migrateLegacy());
 window.addEventListener('storage',e=>{if(e.key===CONFIRMED_STORAGE_KEY || e.key===null){if(dirty){runDiagnosis.update(null);refreshRunDiagnosis();preserveBasicDraft('La partida cambió en otra pestaña. El borrador se conserva sin aplicar; recarga para revisar la copia actual.');return;}reload();message('Se recibió un cambio de otra pestaña. Se invalidaron los consejos y formularios anteriores.');}});
-window.addEventListener('pagehide',()=>lock.release());window.addEventListener('pageshow',()=>{if(!lock.owned)lock.acquire();});
+window.addEventListener('pagehide',()=>lock.suspend());
+window.addEventListener('pageshow',()=>lock.acquire());
+window.addEventListener('focus',()=>lock.acquire());
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')lock.acquire();});
 const boundsHost=node('div');boundsHost.id='bounds';$('advice').after(boundsHost);
 const boundsButton=button('Comprobar límite de puntuación',()=>{
   if(dirty){message('Guarda los datos transcritos antes de comprobar el límite.',true);return;}
@@ -818,7 +829,7 @@ const handButton=button('Calcular manos del mazo y candidatos',()=>{
  if(selected.length)void fetch('./web/assets/jokers/catalog.json').then(r=>r.json()).then((catalog:{jokers:JokerReference[]})=>{if(request!==handRequest)return;for(const candidate of selected){const j=catalog.jokers.find(j=>j.id===candidate.catalogId||j.engineId===candidate.catalogId);if(j){const offer={...(candidate.couponed===undefined?{}:{couponed:candidate.couponed}),...(candidate.counters?{counters:structuredClone(candidate.counters)}:{}),price:candidate.price===null?unknown():known(candidate.price),edition:known(candidate.edition),stickers:known(candidate.stickers)};const section=node('section');section.append(node('h3',j.names.es),renderHandPreview(j,candidate.replacementId??'',state,scenarios,offer));handResults.append(section);}}}).catch(()=>{if(request===handRequest)handResults.append(node('p','No se pudo cargar el catálogo para comparar las ofertas.','error'));});
 });handButton.id='calculate-hands';$('live-plans').append(handButton);
 const runStartBridge=createRunStartBridge({
-  context:()=>({record,raw:seenRaw,writable:lock.owned,dirty,loadFailed}),
+  context:()=>({record,raw:seenRaw,writable:lock.owned,writePending:lock.waiting,writeSupported:lock.supported,dirty,loadFailed}),
   save:(state,expectedRaw,replacing)=>commit(()=>replacing?store.restoreJson(JSON.stringify(state),{confirmed:true,expectedRaw}):store.initialize(state)),
   confirmStart:({replacing,profileRequired},confirm)=>{
     const body=node('div');let profile:HTMLInputElement|undefined;
@@ -845,6 +856,28 @@ function observeShopQuote(price:number|null,binding:Pick<GameState,'runId'|'revi
  if(sameQuote&&(!complete||previous?.ignoredOtherOffers.length===0))return null;
  const shop=complete?known({...previous??{shopId:uuid(),cardOffers:[],voucherOffers:[],packOffers:[]},ignoredOtherOffers:[]}):undefined;
  return commit(()=>store.correct({confirmationId:uuid(),confirmed:true,expected:analysisBinding(state),updatedAt:now(),patch:{...(!sameQuote?{jokerContext:known(contextWithObservedRerollQuote(state,price))}:{}),...(shop?{shop}:{})},reason:'Precio visible y ofertas registradas de esta tienda.'}))?null:$('message').textContent||'No se pudo guardar el precio.';
+}
+function adjustOwnedJokerResources(state:GameState,before:JokerInstance|null,after:JokerInstance|null):NonNullable<BasicObservationRequest['resources']>|undefined {
+ const patch:NonNullable<BasicObservationRequest['resources']>={};
+ const slotDelta=(after&&value(after.edition)==='negative'?1:0)-(before&&value(before.edition)==='negative'?1:0);
+ const curSlots=value(state.observed.resources.jokerSlots);
+ if(slotDelta!==0&&curSlots!==undefined)patch.jokerSlots=known(Math.max(0,curSlots+slotDelta));
+ const prevDelta=before?jokerResourceDelta([before.catalogId]):{hands:0,discards:0,handSize:0};
+ const nextDelta=after?jokerResourceDelta([after.catalogId]):{hands:0,discards:0,handSize:0};
+ const prevHist=before?historyResourceDelta([before]).handSize:0;
+ const nextHist=after?historyResourceDelta([after]).handSize:0;
+ for(const [fieldKey,delta] of [['handsPerRound',nextDelta.hands-prevDelta.hands],['discardsPerRound',nextDelta.discards-prevDelta.discards],['handSize',(nextDelta.handSize+nextHist)-(prevDelta.handSize+prevHist)]] as const){
+  const cur=value(state.observed.resources[fieldKey]);
+  if(delta!==0&&cur!==undefined)patch[fieldKey]=known(Math.max(0,cur+delta));
+ }
+ return Object.keys(patch).length?patch:undefined;
+}
+function observedDiffPatch(before:GameState['observed'],after:GameState['observed']):Partial<GameState['observed']> {
+ const patch:Partial<GameState['observed']>={};
+ for(const key of ['money','resources','deck','handBases','jokers','shop','outOfScope','jokerContext'] as const){
+  if(JSON.stringify(before[key])!==JSON.stringify(after[key]))(patch as Record<string,unknown>)[key]=structuredClone(after[key]);
+ }
+ return patch;
 }
 const blindScreen=mountBlindScreen({
  compareBlind:()=>$('run-compare-blind')?.click(),
@@ -893,7 +926,7 @@ const blindScreen=mountBlindScreen({
   const state=record.state,current=value(state.observed.nextBlind),next=current?nextBlindAfter(state,current):null;
   if(next){const required=blindRequirement(next.ante,next.kind,value(next.bossId)??'',value(state.observed.deckId)??'',value(state.observed.stakeId)??'');if(required.ok){if(next.target.status==='unknown')next.target={status:'known',source:'confirmedPreset',value:required.target};if(next.reward.status==='unknown')next.reward={status:'known',source:'confirmedPreset',value:required.reward};}}
   if(!commit(()=>store.progress({confirmationId:uuid(),confirmed:true,expected:analysisBinding(state),updatedAt:now(),command:{type:'record_cashout',...submission,...(next?{nextBlind:next}:{})},inventory:{unchanged:true}})))return $('message').textContent||'No se pudo guardar el cobro.';
-  if(record?.state.phase==='finished')location.hash='table';return null;
+  if(record?.state.phase==='finished')location.hash='archive';return null;
  },
  changeDeckCard:(operation,binding)=>{
   if(!record||record.state.revision!==binding.revision||record.state.runId!==binding.runId)return 'La partida cambió. Revisa el mazo actual.';
@@ -939,6 +972,130 @@ const blindScreen=mountBlindScreen({
   }
   return commit(()=>store.correct({confirmationId:uuid(),confirmed:true,expected:analysisBinding(state),updatedAt:now(),patch,reason:prepared.value.description}))?null:$('message').textContent||'No se pudieron guardar los vales.';
  },
+ updateOwnedJoker:(instanceId:string,jokerPatch:OwnedJokerPatch,binding)=>{
+  if(!record||record.state.revision!==binding.revision||record.state.runId!==binding.runId)return 'La partida cambió. Vuelve a abrir el comodín.';
+  if(dirty||!lock.owned||loadFailed)return 'Termina la edición o recupera el control de escritura antes de editar el comodín.';
+  const state=record.state,owned=value(state.observed.jokers);
+  if(!owned)return 'No se conoce el inventario de comodines.';
+  const index=owned.findIndex(item=>item.instanceId===instanceId);
+  if(index<0)return 'Este comodín ya no está en tu inventario.';
+  const current=owned[index]!;
+  const nextCounters={...structuredClone(current.counters)};
+  for(const [key,val] of Object.entries(jokerPatch.counters))nextCounters[key]=val===null?unknown():known(val);
+  const updated:JokerInstance={
+   ...structuredClone(current),
+   edition:known(jokerPatch.edition),
+   stickers:known([...jokerPatch.stickers]),
+   sellValue:jokerPatch.sellValue===null?unknown():known(jokerPatch.sellValue),
+   counters:nextCounters,
+  };
+  const nextList=structuredClone(owned);nextList[index]=updated;
+  const resPatch=adjustOwnedJokerResources(state,current,updated);
+  const prepared=prepareBasicObservation(state,{jokers:known(nextList),...(resPatch?{resources:resPatch}:{})});
+  if(!prepared.ok){problem(prepared.errors);return prepared.errors[0]?.message??'No se pudo actualizar el comodín.';}
+  if(!prepared.value.changed)return null;
+  return commit(()=>store.correct({confirmationId:uuid(),confirmed:true,expected:analysisBinding(state),updatedAt:now(),patch:prepared.value.patch,reason:prepared.value.description}))?null:$('message').textContent||'No se pudo guardar el comodín.';
+ },
+ moveOwnedJoker:(instanceId,delta,binding)=>{
+  if(!record||record.state.revision!==binding.revision||record.state.runId!==binding.runId)return 'La partida cambió. Vuelve a abrir el comodín.';
+  if(dirty||!lock.owned||loadFailed)return 'Termina la edición o recupera el control de escritura antes de reordenar.';
+  const state=record.state,owned=value(state.observed.jokers);
+  if(!owned)return 'No se conoce el inventario de comodines.';
+  const index=owned.findIndex(item=>item.instanceId===instanceId),target=index+delta;
+  if(index<0||target<0||target>=owned.length)return null;
+  const nextList=structuredClone(owned);
+  [nextList[index],nextList[target]]=[nextList[target]!,nextList[index]!];
+  return commit(()=>store.correct({confirmationId:uuid(),confirmed:true,expected:analysisBinding(state),updatedAt:now(),patch:{jokers:known(nextList)},reason:'Orden de comodines actualizado.'}))?null:$('message').textContent||'No se pudo reordenar el comodín.';
+ },
+ sellOwnedJoker:(instanceId,binding)=>{
+  if(!record||record.state.revision!==binding.revision||record.state.runId!==binding.runId)return 'La partida cambió. Vuelve a abrir el comodín.';
+  if(dirty||!lock.owned||loadFailed)return 'Termina la edición o recupera el control de escritura antes de vender el comodín.';
+  const state=record.state,owned=value(state.observed.jokers);
+  const joker=owned?.find(item=>item.instanceId===instanceId);
+  if(!owned||!joker)return 'Este comodín ya no está en tu inventario.';
+  if(value(joker.stickers)?.includes('eternal'))return 'Un comodín Eterno no se puede vender.';
+  if(state.phase==='shop'||state.phase==='open_pack'){
+   const ok=commit(()=>shopSession.confirm({confirmationId:uuid(),confirmed:true,expected:analysisBinding(state),updatedAt:now(),action:state.phase==='shop'?{type:'sell',instanceId}:{type:'sell_pack_joker',instanceId}}));
+   return ok?null:$('message').textContent||'No se pudo vender el comodín.';
+  }
+  const sellVal=value(joker.sellValue);
+  if(sellVal===undefined)return 'Guarda primero el valor de venta del comodín.';
+  const nextList=structuredClone(owned).filter(item=>item.instanceId!==instanceId);
+  const resPatch=adjustOwnedJokerResources(state,joker,null);
+  const moneyBefore=value(state.observed.money);
+  const prepared=prepareBasicObservation(state,{jokers:known(nextList),...(moneyBefore!==undefined?{money:known(moneyBefore+sellVal)}:{}),...(resPatch?{resources:resPatch}:{})});
+  if(!prepared.ok){problem(prepared.errors);return prepared.errors[0]?.message??'No se pudo vender el comodín.';}
+  return commit(()=>store.correct({confirmationId:uuid(),confirmed:true,expected:analysisBinding(state),updatedAt:now(),patch:prepared.value.patch,reason:`Comodín vendido (${names[joker.catalogId]??joker.catalogId}, +$${sellVal}).`}))?null:$('message').textContent||'No se pudo vender el comodín.';
+ },
+ removeOwnedJoker:(instanceId,binding)=>{
+  if(!record||record.state.revision!==binding.revision||record.state.runId!==binding.runId)return 'La partida cambió. Vuelve a abrir el comodín.';
+  if(dirty||!lock.owned||loadFailed)return 'Termina la edición o recupera el control de escritura antes de retirar el comodín.';
+  const state=record.state,owned=value(state.observed.jokers);
+  const joker=owned?.find(item=>item.instanceId===instanceId);
+  if(!owned||!joker)return 'Este comodín ya no está en tu inventario.';
+  const nextList=structuredClone(owned).filter(item=>item.instanceId!==instanceId);
+  const resPatch=adjustOwnedJokerResources(state,joker,null);
+  const prepared=prepareBasicObservation(state,{jokers:known(nextList),...(resPatch?{resources:resPatch}:{})});
+  if(!prepared.ok){problem(prepared.errors);return prepared.errors[0]?.message??'No se pudo retirar el comodín.';}
+  return commit(()=>store.correct({confirmationId:uuid(),confirmed:true,expected:analysisBinding(state),updatedAt:now(),patch:prepared.value.patch,reason:`Comodín retirado del inventario (${names[joker.catalogId]??joker.catalogId}).`}))?null:$('message').textContent||'No se pudo retirar el comodín.';
+ },
+ addOwnedJoker:(jokerInput,binding)=>{
+  if(!record||record.state.revision!==binding.revision||record.state.runId!==binding.runId)return 'La partida cambió. Revisa tu inventario.';
+  if(dirty||!lock.owned||loadFailed)return 'Termina la edición o recupera el control de escritura antes de añadir el comodín.';
+  const state=record.state,owned=value(state.observed.jokers)??[];
+  const slots=value(state.observed.resources.jokerSlots);
+  if(jokerInput.edition!=='negative'&&slots!==undefined&&owned.length>=slots)return 'No quedan espacios de comodín. Vende o quita uno primero, o márcalo Negativo.';
+  const created:JokerInstance={
+   instanceId:uuid(),
+   catalogId:jokerInput.catalogId,
+   edition:known(jokerInput.edition),
+   stickers:known([...jokerInput.stickers]),
+   sellValue:known(jokerInput.sellValue),
+   counters:jokerInput.catalogId==='green_joker'?{greenMult:unknown()}:{},
+  };
+  const resPatch=adjustOwnedJokerResources(state,null,created);
+  const prepared=prepareBasicObservation(state,{jokers:known([...structuredClone(owned),created]),...(resPatch?{resources:resPatch}:{})});
+  if(!prepared.ok){problem(prepared.errors);return prepared.errors[0]?.message??'No se pudo añadir el comodín.';}
+  return commit(()=>store.correct({confirmationId:uuid(),confirmed:true,expected:analysisBinding(state),updatedAt:now(),patch:prepared.value.patch,reason:`Comodín añadido al inventario (${names[created.catalogId]??created.catalogId}).`}))?null:$('message').textContent||'No se pudo añadir el comodín.';
+ },
+ changeConsumables:(operations:ConsumableOperation[],binding)=>{
+  if(!record||record.state.revision!==binding.revision||record.state.runId!==binding.runId)return 'La partida cambió. Vuelve a abrir los consumibles.';
+  if(dirty||!lock.owned||loadFailed)return 'Termina la edición o recupera el control de escritura antes de modificar consumibles.';
+  const changes=inventoryChanges(record,{expectedRevision:record.state.revision,confirmUnchangedOthers:true,discardSavedScenarios:false,target:'consumables',operations});
+  if(!changes.ok){problem(changes.errors);return changes.errors[0]?.message??'No se pudieron actualizar los consumibles.';}
+  return commit(()=>store.correct({confirmationId:uuid(),confirmed:true,expected:analysisBinding(record!.state),updatedAt:now(),patch:changes.value.patch,discardSavedScenarios:changes.value.discardSavedScenarios,reason:changes.value.description}))?null:$('message').textContent||'No se pudieron guardar los consumibles.';
+ },
+ sellOwnedConsumable:(instanceId,binding)=>{
+  if(!record||record.state.revision!==binding.revision||record.state.runId!==binding.runId)return 'La partida cambió. Vuelve a abrir los consumibles.';
+  if(dirty||!lock.owned||loadFailed)return 'Termina la edición o recupera el control de escritura antes de vender el consumible.';
+  const state=record.state,ctx=value(state.observed.jokerContext),items=value(ctx?.consumables);
+  const item=items?.find(entry=>entry.instanceId===instanceId);
+  if(!ctx||!items||!item)return 'Este consumible ya no está registrado.';
+  if(state.phase==='shop'&&state.observed.money.status==='known'){
+   const applied=applyGameEvent(state,{type:'sell_consumable',instanceId},{expectedRevision:state.revision,updatedAt:now()});
+   if(applied.ok){
+    const patch=observedDiffPatch(state.observed,applied.value.state.observed);
+    if(Object.keys(patch).length)return commit(()=>store.correct({confirmationId:uuid(),confirmed:true,expected:analysisBinding(state),updatedAt:now(),patch,reason:`Consumible vendido (${consumableLabel(item.catalogId)}, +$${item.sellValue}).`}))?null:$('message').textContent||'No se pudo vender el consumible.';
+   }
+  }
+  const nextCtx=structuredClone(ctx);nextCtx.consumables=known(items.filter(entry=>entry.instanceId!==instanceId));
+  const moneyBefore=value(state.observed.money);
+  const patch:Partial<GameState['observed']>={jokerContext:known(nextCtx),...(moneyBefore!==undefined?{money:known(moneyBefore+item.sellValue)}:{})};
+  return commit(()=>store.correct({confirmationId:uuid(),confirmed:true,expected:analysisBinding(state),updatedAt:now(),patch,reason:`Consumible vendido (${consumableLabel(item.catalogId)}, +$${item.sellValue}).`}))?null:$('message').textContent||'No se pudo vender el consumible.';
+ },
+ useOwnedConsumable:(instanceId,binding)=>{
+  if(!record||record.state.revision!==binding.revision||record.state.runId!==binding.runId)return 'La partida cambió. Vuelve a abrir los consumibles.';
+  if(dirty||!lock.owned||loadFailed)return 'Termina la edición o recupera el control de escritura antes de usar el consumible.';
+  const state=record.state,items=value(value(state.observed.jokerContext)?.consumables);
+  const item=items?.find(entry=>entry.instanceId===instanceId);
+  if(!item)return 'Este consumible ya no está registrado.';
+  const applied=applyGameEvent(state,{type:'use_consumable',instanceId},{expectedRevision:state.revision,updatedAt:now()});
+  if(!applied.ok){problem(applied.errors);return applied.errors[0]?.message??'No se pudo usar el consumible.';}
+  const patch=observedDiffPatch(state.observed,applied.value.state.observed);
+  if(!Object.keys(patch).length)return null;
+  return commit(()=>store.correct({confirmationId:uuid(),confirmed:true,expected:analysisBinding(state),updatedAt:now(),patch,reason:`Consumible usado (${consumableLabel(item.catalogId)}).`}))?null:$('message').textContent||'No se pudo usar el consumible.';
+ },
+ confirmTarot:action=>record?confirmAction(action,record.state):'Primero registra una partida.',
  undoLatest:()=>{
   const last=record?.history.at(-1);
   if(!record||!last||last.kind==='undo')return 'No hay un último registro disponible para deshacer.';
@@ -1015,6 +1172,6 @@ const blindScreen=mountBlindScreen({
 });
 refreshBlindScreen=blindScreen.refresh;
 refreshRunDiagnosis=blindScreen.refreshDiagnosis;
-mountWorkspace(runStartBridge);mountCollection();renderScenarios();reload();lock.acquire();
+refreshRunSetup=mountWorkspace(runStartBridge);mountCollection();renderScenarios();reload();lock.acquire();
 
 

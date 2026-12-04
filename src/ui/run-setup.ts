@@ -3,7 +3,9 @@ import {STAKE_IDS,STAKE_PROFILES} from '../catalog/stakes.js';
 import type {Fact,GameState} from '../state/model.js';
 import {deckArt,stakeArt} from './deck-art.js';
 import {layoutPoint} from './orientation.js';
-import type {RunStartBridge} from './run-start-bridge.js';
+import {runStartBlocker} from './run-start-bridge.js';
+import type {RunStartBridge,RunStartSnapshot} from './run-start-bridge.js';
+import {savedRunRoute} from './run-route.js';
 
 const deckOrder=['red','blue','yellow','green','black','magic','nebula','ghost','abandoned','checkered','zodiac','painted','anaglyph','plasma','erratic'] as const;
 const decks=deckOrder.map(id=>[id,DECK_PROFILES[id]] as const);
@@ -117,18 +119,30 @@ export function mountRunSetup(menu:HTMLElement,bridge:RunStartBridge){
  for(const [kind,container] of [['deck',neighborDecks],['stake',neighborStakes]] as const){
   for(const direction of [-1,1]){const b=el('button',direction<0?'‹':'›','setup-arrow');b.type='button';b.id=`setup-${kind}-${direction<0?'prev':'next'}`;b.dataset.direction=String(direction);b.setAttribute('aria-label',`${kind==='deck'?'Baraja':'Dificultad'} ${direction<0?'anterior':'siguiente'}`);b.setAttribute('aria-controls',kind==='deck'?'setup-deck-name':'setup-stake-name');b.onclick=()=>choose(kind,(kind==='deck'?deck:stake)+direction);container.append(b);}
  }
- function render(){
-  pasteRevision++;const snapshot=bridge.snapshot();error.textContent='';
+ const snapshotKey=({record,...status}:RunStartSnapshot)=>JSON.stringify(tab==='new'?status:[record?.state,status.loadFailed]);
+ let renderedSnapshot='';
+ function refreshNewPlay(snapshot:RunStartSnapshot){
+  const limitation=!deckDefinition(decks[deck]![0])?'Esta baraja todavía no permite iniciar una partida.':runStartBlocker(snapshot);
+  play.disabled=!!limitation;error.textContent=limitation??'';play.setAttribute('aria-describedby','setup-error');
+ }
+ function refresh(){
+  if(!open||tab==='challenges')return;
+  const snapshot=bridge.snapshot(),key=snapshotKey(snapshot);
+  if(renderedSnapshot===key)return;
+  if(tab==='new'){renderedSnapshot=key;refreshNewPlay(snapshot);}
+  else render(snapshot);
+ }
+ function render(snapshot=bridge.snapshot()){
+  pasteRevision++;renderedSnapshot=snapshotKey(snapshot);error.textContent='';
   for(const [id,b] of buttons){const active=id===tab;b.setAttribute('aria-selected',String(active));b.tabIndex=active?0:-1;}content.setAttribute('aria-labelledby','setup-tab-'+tab);
   fresh.hidden=tab!=='new';summary.hidden=tab==='new';seedToggle.hidden=tab!=='new';
   seedRow.hidden=!seeded.checked;seed.disabled=!seeded.checked;
-  play.textContent='JUGAR';play.disabled=false;
+  play.textContent='JUGAR';play.disabled=false;play.removeAttribute('aria-describedby');
   if(tab==='new'){
    const [id,p]=decks[deck]!;portrait.replaceChildren(deckArt(id,p.name));deckName.textContent=p.name;deckEffect.replaceChildren(deckDescription(p.effect));
    const [stakeId,name]=stakes[stake]!;chip.replaceChildren(stakeArt(stakeId,name));stakeName.textContent='Apuesta '+name.toLowerCase();stakeEffect.textContent=STAKE_PROFILES[stakeId].effect;
    dotInputs.deck.forEach((input,index)=>input.checked=index===deck);dotInputs.stake.forEach((input,index)=>input.checked=index===stake);
-   const limitation=!deckDefinition(id)?'Esta baraja todavía no permite iniciar una partida.':snapshot.loadFailed?'Recupera la copia de la partida desde Continuar.':snapshot.dirty?'Hay cambios pendientes en la partida actual.':!snapshot.writable?'Esta pestaña está en modo de lectura.':'';
-   play.disabled=!!limitation;error.textContent=limitation;play.setAttribute('aria-describedby','setup-error');
+   refreshNewPlay(snapshot);
   }else{
    summary.replaceChildren();
    if(tab==='challenges'){summary.append(el('h2','Retos'),el('p','Aún no disponibles en el asesor.'));play.disabled=true;}
@@ -137,7 +151,7 @@ export function mountRunSetup(menu:HTMLElement,bridge:RunStartBridge){
   }
  }
  play.onclick=()=>{
-  error.textContent='';if(tab==='continue'){const state=bridge.snapshot().record?.state;if(state)location.hash=(['blind_select','in_round','cashout'].includes(state.phase)||state.schemaVersion==='0.2'&&state.phase==='shop')?'blind':state.phase==='open_pack'?'pack':'table';else render();return;}if(tab!=='new'||play.disabled)return;
+  error.textContent='';if(tab==='continue'){const state=bridge.snapshot().record?.state;if(state)location.hash=savedRunRoute(state);else render();return;}if(tab!=='new'||play.disabled)return;
   if(seeded.checked&&!seed.value.trim()){error.textContent='Introduce la semilla o desmarca «Con semilla».';seed.focus();return;}
   if(starting)return;
   starting=true;
@@ -161,5 +175,5 @@ export function mountRunSetup(menu:HTMLElement,bridge:RunStartBridge){
   panel.style.setProperty('--setup-scale',String(scale));
  };
  const observer=new ResizeObserver(resize);observer.observe(menu);
- return {setOpen(value:boolean){if(open===value)return;open=value;starting=false;pasteRevision++;host.hidden=!value;for(const child of Array.from(menu.children))if(child!==host&&child instanceof HTMLElement&&!child.matches('canvas,.menu-vignette,.menu-scanlines'))child.inert=value;menu.dataset.setupOpen=String(value);if(value){tab='new';if(!initialized){const current=bridge.snapshot().record?.state.observed,deckId=known(current?.deckId),stakeId=known(current?.stakeId);const deckIndex=decks.findIndex(([id])=>id===deckId),stakeIndex=stakes.findIndex(([id])=>id===stakeId);if(deckIndex>=0)deck=deckIndex;if(stakeIndex>=0)stake=stakeIndex;initialized=true;}render();resize();buttons.get(tab)!.focus({preventScroll:true});}},focus(){buttons.get(tab)!.focus({preventScroll:true});}};
+ return {refresh,setOpen(value:boolean){if(open===value)return;open=value;starting=false;pasteRevision++;host.hidden=!value;for(const child of Array.from(menu.children))if(child!==host&&child instanceof HTMLElement&&!child.matches('canvas,.menu-vignette,.menu-scanlines'))child.inert=value;menu.dataset.setupOpen=String(value);if(value){tab='new';if(!initialized){const current=bridge.snapshot().record?.state.observed,deckId=known(current?.deckId),stakeId=known(current?.stakeId);const deckIndex=decks.findIndex(([id])=>id===deckId),stakeIndex=stakes.findIndex(([id])=>id===stakeId);if(deckIndex>=0)deck=deckIndex;if(stakeIndex>=0)stake=stakeIndex;initialized=true;}render();resize();buttons.get(tab)!.focus({preventScroll:true});}},focus(){buttons.get(tab)!.focus({preventScroll:true});}};
 }

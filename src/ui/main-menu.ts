@@ -39,7 +39,7 @@ export function mountMainMenu(bridge:RunStartBridge){
  dialog.addEventListener('click',event=>{if(event.target===dialog){const r=dialog.getBoundingClientRect();if(event.clientX<r.left||event.clientX>r.right||event.clientY<r.top||event.clientY>r.bottom)dialog.close();}});
  dialog.addEventListener('close',()=>options.focus({preventScroll:true}));
  apply();
- return {setSetupOpen(value:boolean){if(value&&dialog.open)dialog.close();setup.setOpen(value);},focusSetup:()=>setup.focus(),setActive(active:boolean){
+ return {setSetupOpen(value:boolean){if(value&&dialog.open)dialog.close();setup.setOpen(value);},focusSetup:()=>setup.focus(),refreshSetup:setup.refresh,setActive(active:boolean){
   if(!active&&dialog.open)dialog.close();
   background.setActive(active);
  }};

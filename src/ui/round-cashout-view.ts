@@ -13,6 +13,9 @@ const unobserved=():Fact<number>=>({status:'unknown',reason:'No se transcribió 
 
 export interface RoundCashoutSubmission {
  amount:number;
+ money?:number;
+ handsPlayed?:number;
+ discardsRemaining?:number;
  jokerUpdates:Array<{instanceId:string;counters:Record<string,Fact<number>>;sellValue?:Fact<number>;removed?:boolean}>;
 }
 interface CashoutOptions {
@@ -31,8 +34,22 @@ export function mountRoundCashout(host:HTMLElement,options:CashoutOptions){
  const summary=el('div','','round-cashout-blind');summary.id='round-cashout-blind';
  const investmentNote=el('p','Incluye la recompensa de Inversión en el total de Cash Out.','round-cashout-investment');investmentNote.id='round-cashout-investment';investmentNote.hidden=true;
  const body=el('div','','round-cashout-changes');body.id='round-cashout-jokers';
+ const extraDetails=el('details','','round-cashout-extra');extraDetails.id='round-cashout-extra';
+ extraDetails.append(el('summary','Ajustar saldo y manos'));
+ const extraGrid=el('div','','round-cashout-extra-grid');
+ const makeExtra=(id:string,labelText:string,min?:number)=>{
+  const wrap=el('label','');wrap.htmlFor=id;wrap.append(el('span',labelText));
+  const input=el('input');input.id=id;input.type='number';input.inputMode='numeric';input.step='1';input.placeholder='—';
+  if(min!==undefined)input.min=String(min);
+  input.addEventListener('input',()=>input.removeAttribute('aria-invalid'));
+  wrap.append(input);extraGrid.append(wrap);return input;
+ };
+ const extraMoney=makeExtra('round-cashout-money','Saldo tras cobrar ($)');
+ const extraHands=makeExtra('round-cashout-hands-played','Manos jugadas',0);
+ const extraDiscards=makeExtra('round-cashout-discards-remaining','Descartes sobrantes',0);
+ extraDetails.append(extraGrid);
  const footer=el('div','','round-cashout-footer'),error=el('p','','round-cashout-error'),sync=el('button','Actualizar datos','round-cashout-lost'),lost=el('button','Perdí la ronda','round-cashout-lost');error.id='round-cashout-error';error.setAttribute('role','alert');sync.id='round-cashout-reload';sync.type='button';sync.hidden=true;sync.title='Descartar este borrador y cargar los datos actuales.';lost.id='round-cashout-lost';lost.type='button';lost.onclick=options.lost;footer.append(error,sync,lost);
- form.append(header,summary,investmentNote,body,footer);section.append(form);host.append(section);
+ form.append(header,summary,investmentNote,body,extraDetails,footer);section.append(form);host.append(section);
  let binding:Pick<GameState,'runId'|'revision'>|null=null,rendered='',canSubmit=false,latestState:GameState|null=null,latestWritable=false;
  sync.onclick=()=>{if(!latestState)return;rendered='';binding=null;refresh(latestState,latestWritable);amount.focus({preventScroll:true});};
  let readers:Array<()=>RoundCashoutSubmission['jokerUpdates'][number]>=[];
@@ -41,14 +58,24 @@ export function mountRoundCashout(host:HTMLElement,options:CashoutOptions){
   if(!input.value.trim()){input.setAttribute('aria-invalid','true');input.focus();throw Error('Introduce '+label+'.');}
   const n=Number(input.value);if(!Number.isSafeInteger(n)||n<min||n>max){input.setAttribute('aria-invalid','true');input.focus();throw Error(label+': introduce un número entero dentro del rango admitido.');}return n;
  };
+ const parseOptional=(input:HTMLInputElement,label:string,min=Number.MIN_SAFE_INTEGER,max=Number.MAX_SAFE_INTEGER)=>input.value.trim()||input.validity.badInput?parse(input,label,min,max):undefined;
  form.onsubmit=event=>{
   event.preventDefault();if(!binding||!canSubmit||submit.disabled)return;
   error.textContent='';try{
    const cashoutAmount=parse(amount,'cuánto ganaste en el cobro',0);
-   const submission:RoundCashoutSubmission={amount:cashoutAmount,jokerUpdates:readers.map(read=>read())};
+   const observedMoney=parseOptional(extraMoney,'el saldo tras cobrar');
+   const handsPlayed=parseOptional(extraHands,'las manos jugadas',0,100);
+   const discardsRemaining=parseOptional(extraDiscards,'los descartes sobrantes',0,100);
+   const submission:RoundCashoutSubmission={
+    amount:cashoutAmount,
+    ...(observedMoney===undefined?{}:{money:observedMoney}),
+    ...(handsPlayed===undefined?{}:{handsPlayed}),
+    ...(discardsRemaining===undefined?{}:{discardsRemaining}),
+    jokerUpdates:readers.map(read=>read()),
+   };
    const problem=options.submit(submission,{...binding});
    if(problem){error.textContent=problem;return;}
-   binding=null;rendered='';amount.value='';readers=[];body.replaceChildren();
+   binding=null;rendered='';amount.value='';extraMoney.value='';extraHands.value='';extraDiscards.value='';extraDetails.open=false;readers=[];body.replaceChildren();
   }catch(problem){error.textContent=problem instanceof Error?problem.message:'Revisa los valores del cobro.';}
  };
  const counterInput=(labelText:string,fact:Fact<number>|undefined,min:number,max?:number)=>{
@@ -69,12 +96,13 @@ export function mountRoundCashout(host:HTMLElement,options:CashoutOptions){
  };
  function refresh(state:GameState,writable:boolean){
   latestState=state;latestWritable=writable;canSubmit=writable&&(state.phase==='in_round'||state.phase==='cashout');submit.disabled=!canSubmit;lost.disabled=!canSubmit||state.phase!=='in_round';amount.disabled=!canSubmit;
-  const hasDraft=[amount,...body.querySelectorAll<HTMLInputElement>('input')].some(input=>input.type==='checkbox'?input.checked:!!input.value.trim()||input.validity.badInput);
+  for(const extra of [extraMoney,extraHands,extraDiscards])extra.disabled=!canSubmit;
+  const hasDraft=[amount,extraMoney,extraHands,extraDiscards,...body.querySelectorAll<HTMLInputElement>('input')].some(input=>input.type==='checkbox'?input.checked:!!input.value.trim()||input.validity.badInput);
   if(binding?.runId===state.runId&&binding.revision!==state.revision&&hasDraft&&(state.phase==='in_round'||state.phase==='cashout')){
    error.textContent='La partida cambió. Conservamos tu borrador; actualiza los datos antes de cobrar.';sync.hidden=false;submit.disabled=true;body.querySelectorAll<HTMLInputElement>('input').forEach(input=>input.disabled=!canSubmit||(input.type!=='checkbox'&&input.closest<HTMLElement>('.round-cashout-joker')?.dataset.removed==='true'));return;
   }
   const token=JSON.stringify(state);if(token===rendered){body.querySelectorAll<HTMLInputElement>('input').forEach(input=>input.disabled=!canSubmit||(input.type!=='checkbox'&&input.closest<HTMLElement>('.round-cashout-joker')?.dataset.removed==='true'));return;}
-  rendered=token;binding={runId:state.runId,revision:state.revision};error.textContent='';sync.hidden=true;amount.value='';readers=[];summary.replaceChildren();body.replaceChildren();
+  rendered=token;binding={runId:state.runId,revision:state.revision};error.textContent='';sync.hidden=true;amount.value='';extraMoney.value='';extraHands.value='';extraDiscards.value='';extraDetails.open=false;readers=[];summary.replaceChildren();body.replaceChildren();
   const current=value(state.observed.nextBlind),boss=current?.kind==='boss'?bossDefinition(value(current.bossId)??''):undefined,name=current?.kind==='small'?'Ciega pequeña':current?.kind==='big'?'Ciega grande':boss?.name??'Ciega jefe';
   const queued=value(value(state.observed.jokerContext)?.tags);
   investmentNote.hidden=current?.kind!=='boss'||!queued?.includes(TAG_EFFECTS.investment.id);

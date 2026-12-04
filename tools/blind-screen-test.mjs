@@ -48,6 +48,11 @@ try{
  assert.equal(await p.locator('[data-kind=small] .blind-score-target').innerText(),'300');assert.equal(await p.locator('[data-kind=big] .blind-score-target').innerText(),'450');assert.equal(await p.locator('[data-kind=boss] .blind-score-target').innerText(),'—');
  assert.equal(await p.locator('[data-tag-slot][data-empty=true]').count(),2);assert.equal(await p.locator('[data-tag-slot=small]').evaluate(e=>getComputedStyle(e).borderTopStyle),'dashed');assert.equal(await p.locator('#blind-select-big').isDisabled(),true);assert.equal(await p.locator('#blind-skip-big').isDisabled(),true);
  const initial=await record(p);await p.locator('[data-tag-slot=small]').click();await p.locator('#blind-picker').waitFor();await p.keyboard.press('Escape');await p.locator('#blind-picker').waitFor({state:'hidden'});assert.deepEqual(await record(p),initial,'Browsing a picker never changes recorded facts');
+ for(const selector of ['#blind-jokers','.blind-consumable-tray']){
+  const tray=p.locator(selector);assert.equal(await tray.locator('a').count(),0);assert.equal(await tray.locator('.blind-owned-card,.blind-owned-consumable').count(),0);assert.equal(await tray.locator('button.blind-tray-add').count(),1);
+  await tray.click();assert.equal(await p.evaluate(()=>location.hash),'#blind');assert.equal(await p.locator('dialog[open]').count(),0);
+ }
+ assert.deepEqual(await record(p),initial,'Clicking either empty inventory tray does not save anything');
  // Clicking #blind-deck opens the Mazo actual modal right on #blind instead of navigating to #table:
  await p.locator('#blind-deck').hover();
  assert.equal(await p.locator('#blind-deck').evaluate(el=>getComputedStyle(el).backgroundColor),'rgba(0, 0, 0, 0)','Hovering #blind-deck paints no background box');
@@ -407,6 +412,86 @@ try{
  assert.equal(await sp.locator('#blind-jokers .blind-tray-count').innerText(),'2/6');
  assert.equal((await record(sp)).state.observed.nextBlind.value.kind,'big');
  await specialSkip.context.close();
+
+ const inventoryRun=createNewRun({runId:'occupied-inventory-links',updatedAt:'2026-11-07T18:00:00Z',deckId:'magic',profileConfirmed:true});
+ assert.equal(inventoryRun.ok,true);
+ inventoryRun.value.observed.jokers=observed([{instanceId:'owned-joker',catalogId:'joker',edition:observed('base'),stickers:observed([]),sellValue:observed(1),counters:{}}]);
+ const inventoryRaw=JSON.stringify({schemaVersion:'confirmed-2',initialState:inventoryRun.value,state:inventoryRun.value,history:[]});
+ const inventoryPage=await session({width:1280,height:720},inventoryRaw),ip=inventoryPage.page;
+ await ip.locator('#menu-play').click();await ip.locator('#setup-tab-continue').click();await ip.locator('#setup-play').click();
+ await ip.waitForFunction(()=>document.body.dataset.view==='blind');await ip.locator('#blind-jokers button.blind-owned-card').first().waitFor({state:'visible'});
+ const clickTrayPadding=async selector=>{
+  const tray=ip.locator(selector),position=await tray.evaluate(element=>{
+   const {left,top,width,height}=element.getBoundingClientRect();
+   for (const offset of [.04,.96]){
+    const x=left+width*offset,y=top+height*.5;
+    if(document.elementFromPoint(x,y)===element)return {x,y};
+   }
+   return null;
+  });
+  assert.ok(position,'An empty area inside the tray remains reachable');await ip.mouse.click(position.x,position.y);
+ };
+ await clickTrayPadding('#blind-jokers');assert.equal(await ip.evaluate(()=>location.hash),'#blind');
+ assert.equal(await ip.locator('a[href="#table"]').count(),0,'Active blind screen has zero links to retired Mesa');
+ await ip.locator('#blind-jokers button.blind-owned-card').first().click();
+ await ip.locator('#owned-joker-dialog').waitFor({state:'visible'});
+ assert.equal(await ip.evaluate(()=>location.hash),'#blind');
+ assert.equal(await raw(ip),inventoryRaw,'Opening owned Joker modal is read-only');
+ await ip.locator('#owned-joker-edition').selectOption('foil');
+ await ip.locator('#owned-joker-sell-value').fill('4');
+ await ip.locator('#owned-joker-save').click();
+ assert.equal((await record(ip)).state.observed.jokers.value[0].edition.value,'foil');
+ assert.equal((await record(ip)).state.observed.jokers.value[0].sellValue.value,4);
+ await ip.locator('#owned-joker-close').click();await ip.locator('#owned-joker-dialog').waitFor({state:'hidden'});
+ await ip.locator('#blind-jokers-add').click();await ip.locator('#owned-joker-add-dialog').waitFor({state:'visible'});
+ await ip.locator('#owned-joker-search').fill('Estandarte');
+ await ip.locator('[data-add-joker-id="banner"]').click();
+ await ip.locator('#owned-joker-add-submit').click();await ip.locator('#owned-joker-add-dialog').waitFor({state:'hidden'});
+ assert.equal((await record(ip)).state.observed.jokers.value.length,2);
+ await ip.locator('#blind-jokers button.blind-owned-card').nth(1).click();
+ await ip.locator('#owned-joker-dialog').waitFor({state:'visible'});
+ await ip.locator('#owned-joker-move-left').click();
+ assert.equal((await record(ip)).state.observed.jokers.value[0].catalogId,'banner','Owned Joker can be reordered directly from tray');
+ await ip.locator('#owned-joker-remove').click();await ip.locator('#owned-joker-dialog').waitFor({state:'hidden'});
+ assert.equal((await record(ip)).state.observed.jokers.value.length,1);
+ assert.equal(await ip.locator('.blind-consumable-tray button.blind-owned-consumable').count(),2,'Owned consumables appear on blind screen in all phases');
+ await ip.locator('.blind-consumable-tray button.blind-owned-consumable').first().click();
+ await ip.locator('#owned-consumables-dialog').waitFor({state:'visible'});
+ const beforeConsumableEdit=await raw(ip);
+ assert.equal(await ip.evaluate(()=>location.hash),'#blind');
+ assert.equal(await raw(ip),beforeConsumableEdit,'Opening owned consumables modal is read-only');
+ await ip.locator('#owned-consumables-close').click();await ip.locator('#owned-consumables-dialog').waitFor({state:'hidden'});
+ await tag(ip,'small','tag_charm');await ip.locator('#blind-skip-small').click();
+ await ip.waitForFunction(()=>location.hash==='#pack');
+ assert.equal(await ip.locator('a[href="#table"]').count(),0,'Open pack scene has zero links to retired Mesa');
+ assert.equal(await ip.locator('.blind-consumable-tray button.blind-owned-consumable').count(),2);
+ const openPack=await raw(ip);
+ await clickTrayPadding('.blind-consumable-tray');assert.equal(await ip.evaluate(()=>location.hash),'#pack');
+ assert.equal(await ip.locator('dialog[open]').count(),0);
+ await ip.locator('.blind-consumable-tray button.blind-owned-consumable').first().click();
+ await ip.locator('#owned-consumables-dialog').waitFor({state:'visible'});
+ assert.equal(await ip.evaluate(()=>location.hash),'#pack');
+ assert.equal(await raw(ip),openPack,'Occupied consumable modal in pack view opens without writing or leaving pack');
+ await ip.locator('#owned-consumables-close').click();await ip.locator('#owned-consumables-dialog').waitFor({state:'hidden'});
+ await inventoryPage.context.close();pass('empty-inventory-trays-are-inert-and-occupied-tiles-open-modals');
+
+ // Unknown-phase imported run resumes cleanly from Registro (#archive) via #run-locate and enters #blind.
+ const unknownPhaseRun=createNewRun({runId:'unknown-phase-recovery',updatedAt:'2026-11-07T18:00:00Z',deckId:'red',profileConfirmed:true});
+ assert.equal(unknownPhaseRun.ok,true);
+ const unknownPhaseState={...unknownPhaseRun.value,phase:'unknown',phaseData:{reason:'Partida importada sin fase conocida.'}};
+ const unknownPhaseRaw=JSON.stringify({schemaVersion:'confirmed-2',initialState:unknownPhaseState,state:unknownPhaseState,history:[]});
+ const recovery=await session({width:1280,height:720},unknownPhaseRaw),rec=recovery.page;
+ await rec.locator('#menu-play').click();await rec.locator('#setup-tab-continue').click();await rec.locator('#setup-play').click();
+ await rec.waitForFunction(()=>document.body.dataset.view==='archive');
+ assert.equal(await rec.locator('#run-locate').isVisible(),true,'Unknown-phase run opens Registro recovery controls');
+ await rec.locator('#run-locate').click();await rec.locator('#confirmation').waitFor({state:'visible'});
+ await rec.locator('#progress-money').fill('15');
+ await rec.locator('#progress-inventory-unchanged').check();
+ await rec.locator('#dialog-accept').click();await rec.locator('#confirmation').waitFor({state:'hidden'});
+ await rec.waitForFunction(()=>document.body.dataset.view==='blind');
+ assert.equal((await record(rec)).state.phase,'blind_select');
+ assert.equal((await record(rec)).state.observed.money.value,15);
+ await recovery.context.close();pass('unknown-phase-run-recovers-in-archive-and-enters-blind-screen');
 
  // Full Joker slots skip tag_top_up immediately without opening #blind-picker:
  const fullTopUpRun=createNewRun({runId:'top-up-full-slots',updatedAt:'2026-11-07T18:00:00Z',deckId:'red',profileConfirmed:true});

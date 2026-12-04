@@ -71,13 +71,12 @@ try{
   // Use the same internal hash route as the feature test fixtures instead of
   // clicking an invisible legacy nav link; still assert the destination renders.
   const go=async(page,screen)=>{
+    const expected=screen==='table'?'archive':screen==='pack'?'blind':screen;
     await page.evaluate(target=>{location.hash=target;},screen);
-    await page.waitForFunction(target=>document.body.dataset.view===target,screen);
+    await page.waitForFunction(target=>document.body.dataset.view===target,expected);
   };
   const stored=page=>page.evaluate(k=>localStorage.getItem(k),key);
   const ready=page=>page.waitForFunction(()=>document.querySelector('#ownership')?.textContent.includes('Esta pestaña tiene'));
-  const openCatalogue=async page=>{const dock=page.locator('#catalogue-dock');if(await dock.evaluate(e=>e instanceof HTMLDetailsElement&&!e.open))await dock.locator(':scope > summary').click();};
-  const add=async(page,id,button)=>{await openCatalogue(page);await page.locator('#bay-search').fill(id);await page.locator(`[data-bay-joker="${id}"]`).click();await page.locator(button).click();await page.locator('#bay-dialog').waitFor({state:'hidden'});};
   await p.goto(base);await ready(p);
   await p.waitForFunction(()=>document.body.dataset.view==='menu');
   assert.equal(await p.locator('#menu-view').isVisible(),true);
@@ -88,42 +87,40 @@ try{
   assert.equal(await p.locator('.run-setup-tabs [role=tab]').count(),3);
   assert.equal(await stored(p),null,'Opening the run selector never creates a run.');
   await p.locator('#setup-back').click();
-  await p.locator('#menu-collection').click();await go(p,'table');
-  await p.waitForFunction(()=>document.body.dataset.view==='table');
-  assert.equal(await stored(p),null,'Entering the table is navigation, not a saved run.');
-  pass('entry-menu','Project root opens the menu; Play opens the three-tab selector; Back and internal navigation preserve the empty run',{initial:'menu',afterPlay:'setup',writes:0});
-  await p.waitForFunction(()=>document.querySelectorAll('.bay-mini').length===150);
+  await p.locator('#menu-collection').click();await p.waitForFunction(()=>document.body.dataset.view==='collection');
+  await p.locator('[data-collection-category="joker"]').click();
+  await p.waitForFunction(()=>document.querySelectorAll('#collection-grid [data-joker]').length===15);
+  await p.locator('#collection-back').click();await p.locator('#collection-back').click();
+  await go(p,'table');
+  assert.equal(await p.evaluate(()=>location.hash),'#archive','Retired #table redirects to #archive');
+  assert.equal(await stored(p),null,'Navigating to retired #table or #archive does not create a run.');
+  pass('entry-menu','Project root opens menu; Play opens selector; Collection loads jokers; retired #table redirects to #archive without writes',{initial:'menu',afterPlay:'setup',retiredTable:'archive',writes:0});
   await p.evaluate(()=>document.fonts.ready);
   assert.equal(await p.evaluate(()=>document.fonts.check('16px "Balatro Pixel"')),true);
-  assert.equal(await stored(p),null);
-  await p.locator('#money').fill('20');await p.locator('#ante').fill('1');
-  for(const id of ['j_joker','j_banner','j_greedy_joker','j_lusty_joker','j_even_steven'])await add(p,id,'#bay-add');
-  assert.equal(await stored(p),null,'Transcribing the initial inventory remains a draft until it is explicitly recorded.');
-  await p.locator('#run-settings > summary').click();await p.locator('.coverage-note>summary').click();await p.locator('#coverage').check();
-  await go(p,'archive');await p.getByRole('button',{name:'Crear y guardar mi partida'}).click();await go(p,'table');
-  const initialized=JSON.parse(await stored(p));assert.equal(initialized.state.observed.money.value,20);assert.equal(initialized.state.observed.jokers.value.length,5);assert.equal(initialized.history.length,0);
-  for(const id of ['j_half','j_sly','j_crafty'])await add(p,id,'#bay-candidate');
-  await p.waitForFunction(()=>document.querySelectorAll('.inventory-panel .fit-score').length===5&&document.querySelectorAll('.candidate-info>.fit-score').length===3&&[...document.querySelectorAll('.candidate-info>.fit-score')].every(n=>/^\d+\.\d$/.test(n.textContent)));
-  assert.equal(await p.locator('.scenario').count(),0);
-  assert.equal(await p.locator('#coverage').isChecked(),true);
-  const labels=await p.locator('.inventory-panel .fit-score,.candidate-info>.fit-score').allTextContents();
-  assert.equal(labels.length,8);for(const label of labels)assert.match(label.trim(),/^\d+\.\d$/);
-  const observedShelfRaw=await stored(p),observedShelf=JSON.parse(observedShelfRaw);
-  assert.equal(observedShelf.state.observed.money.value,20);assert.equal(observedShelf.state.observed.jokers.value.length,5);
-  assert.equal(observedShelf.state.observed.shop.value.cardOffers.length,3);assert.equal(observedShelf.history.filter(entry=>entry.kind==='action').length,0);
+  await go(p,'menu');
+  await p.locator('#menu-play').click();await p.locator('#setup-deck-dots input[value="red"]').check();await p.locator('#setup-play').click();
+  await p.waitForFunction(()=>document.body.dataset.view==='blind');
+  assert.equal(await p.locator('a[href="#table"]').count(),0,'Active run screen has no links to retired Mesa');
+  await p.locator('#blind-jokers-add').click();await p.locator('#owned-joker-add-dialog').waitFor({state:'visible'});
+  await p.locator('#owned-joker-search').fill('Comodín');
+  await p.locator('[data-add-joker-id="joker"]').click();
+  await p.locator('#owned-joker-add-submit').click();await p.locator('#owned-joker-add-dialog').waitFor({state:'hidden'});
+  await p.locator('#blind-select-small').click();await p.locator('#round-cashout').waitFor({state:'visible'});
+  await p.locator('#round-cashout-amount').fill('4');await p.locator('#round-cashout-submit').click();
+  await p.locator('#game-shop').waitFor({state:'visible'});
+  await p.locator('[data-game-shop-kind="joker"][data-game-shop-empty="true"]').first().click();
+  await p.locator('#shop-joker-picker').waitFor({state:'visible'});
+  await p.locator('#shop-joker-search').fill('half_joker');
+  await p.locator('[data-shop-joker="half_joker"]').click();
+  await p.locator('#shop-joker-picker').waitFor({state:'hidden'});
+  await p.locator('[data-game-shop-kind="voucher"][data-game-shop-empty="true"]').first().click();
+  await p.locator('#shop-catalog-picker').waitFor({state:'visible'});
+  await p.locator('#shop-catalog-back').click();await p.locator('#shop-catalog-picker').waitFor({state:'hidden'});
+  const observedShop=JSON.parse(await stored(p));
+  assert.equal(observedShop.state.observed.jokers.value.length,1);
+  assert.equal(observedShop.state.observed.shop.value.cardOffers.length,1);
   for(const path of ['web/assets/fonts/m6x11plus.ttf','web/assets/jokers/catalog.json','web/assets/jokers/atlas.png','web/assets/vouchers/atlas.png'])assert.ok(loaded.has(base+path),'Asset should be loaded from project subpath: '+path);
-  pass('basic-fit','150 entries/assets load; five transcribed owned and three observed offers rated without plans/acquisition; explicit creation records configured run before offers',{gallery:150,indices:labels,plans:0,owned:5,offers:3,confirmedPurchases:0});
-  await p.waitForFunction(()=>document.querySelectorAll('#composition-overview .composition-bar').length===6);
-  assert.equal(await p.locator('#table-view #composition-overview').count(),1);
-  const compositionSections=await p.locator('#composition-overview .composition-bar').evaluateAll(bars=>bars.map(bar=>bar.dataset.section));
-  assert.deepEqual([...compositionSections].sort(),['deck','economy','growth','resources','scoring','synergy']);
-  assert.match((await p.locator('#composition-score>strong').innerText()).trim(),/^(?:\d+\.\d|\d+\.\d–\d+\.\d|≥\d+\.\d)$/);
-  await p.locator('#composition-score').click();await p.locator('#composition-details').waitFor({state:'visible'});
-  assert.match(await p.locator('#composition-details').innerText(),/Encaje global/);
-  await p.locator('#composition-details').getByRole('button',{name:'Cerrar',exact:true}).click();
-  assert.equal(await stored(p),observedShelfRaw);
-  pass('composition-overview','Global composition and all six sections; inspecting explanations preserves exact observed record',{sections:compositionSections,globalLabel:await p.locator('#composition-score>strong').innerText(),consultationWrites:0});
-  await openCatalogue(p);await p.locator('#bay-search').fill('');
+  pass('game-flow-and-assets','Run start, owned Joker modal, cashout, shop offers, and subpath assets all work without Mesa',{owned:1,offers:1,assets:4});
   for(const width of [1440,390]){
     await p.setViewportSize({width,height:width===390?844:1000});
     await p.evaluate(()=>document.getElementById('app-shell').scrollTo(0,0));
@@ -132,45 +129,33 @@ try{
   }
   pass('responsive','Static project deployment has no document overflow at 390px or 1440px',{widths:[390,1440],physicalAndroidTest:false});
 
-  // A second isolated context tests the independently documented 80→572 hand oracle.
+  // A second isolated context tests public examples, import persistence, reload, and #evaluation hand calculation.
   const exactCtx=await browser.newContext({viewport:{width:1440,height:1000}});
   try{
-    const e=await exactCtx.newPage();instrument(e);await openWorkspace(e,new URL('#table',base).href);await ready(e);
-    await e.waitForFunction(()=>document.querySelectorAll('.bay-mini').length===150);
+    const e=await exactCtx.newPage();instrument(e);await openWorkspace(e,new URL('#archive',base).href);await ready(e);
     const exampleResponse=await fetch(base+'examples/shop-purchase.json');assert.equal(exampleResponse.status,200);
     const exampleText=await exampleResponse.text();
     const template=await fetch(base+'examples/round-plan.json');assert.equal(template.status,200);assert.equal((await template.json()).schemaVersion,'scenario-1');
-    await e.locator('#run-settings > summary').click();await e.locator('.coverage-note>summary').click();await e.locator('#coverage').check();
-    await e.locator('#money').fill('7');await e.locator('#blind-kind').selectOption('big');
-    await go(e,'archive');await e.getByRole('button',{name:'Crear y guardar mi partida'}).click();await go(e,'table');
-    await add(e,'j_half','#bay-candidate');
-    const initialObservedRaw=await stored(e);assert.ok(initialObservedRaw);
+    await e.locator('#import-file').setInputFiles({name:'public-example.json',mimeType:'application/json',buffer:Buffer.from(exampleText)});
+    await e.locator('#confirmation').waitFor({state:'visible'});
+    assert.equal(await stored(e),null,'Importing a file is not confirmation to replace real data.');
+    await e.locator('#dialog-accept').click();await e.locator('#confirmation').waitFor({state:'hidden'});
+    const before=await stored(e);assert.ok(before);
+    const record=JSON.parse(before);assert.equal(record.state.runId,'synthetic-h2-s01');assert.equal(record.state.observed.money.value,7);assert.deepEqual(record.history,[]);
     await go(e,'evaluation');
     await e.getByRole('button',{name:'Añadir plantilla hipotética: dos parejas',exact:true}).click();
     await e.locator('.scenario').waitFor();
     await e.locator('#calculate-hands').click();
     await e.waitForFunction(()=>document.querySelector('#hand-results')?.textContent.includes('80 → 572 puntos'));
-    assert.equal(await stored(e),initialObservedRaw);
-    pass('hand-oracle','Pair baseline80 and Half Joker572 independently documented; calculation preserves recorded observation',{result:'80 → 572 puntos',consultationWrites:0});
-    await e.locator('#demo').click();await e.locator('.demo-banner').waitFor();
-    assert.equal(await stored(e),initialObservedRaw);assert.equal(await e.locator('#advice button[data-write]').count(),0);
-    pass('public-examples','Both public examples work and independent demo cannot register actions',{demo:true,template:true,consultationWrites:0});
-
-    await go(e,'archive');
-    await e.locator('#import-file').setInputFiles({name:'public-example.json',mimeType:'application/json',buffer:Buffer.from(exampleText)});
-    await e.locator('#confirmation').waitFor({state:'visible'});
-    assert.equal(await stored(e),initialObservedRaw,'Importing a file is not confirmation to replace real data.');
-    await e.locator('#dialog-accept').click();
-    const before=await stored(e);assert.ok(before);
-    const record=JSON.parse(before);assert.equal(record.state.runId,'synthetic-h2-s01');assert.equal(record.state.observed.money.value,7);assert.deepEqual(record.history,[]);
-    await reloadWorkspace(e);await ready(e);assert.equal(await stored(e),before);assert.equal(await e.locator('#money').inputValue(),'7');await go(e,'table');
-    assert.equal(await e.locator('.scenario').count(),0,'Transient hand plans are not copied into the saved actual state.');
-    await e.waitForFunction(()=>document.querySelector('.candidate-card[data-candidate="j_half"]'));
-    await e.locator('.candidate-card[data-candidate="j_half"] .candidate-hero').click();await e.keyboard.press('Escape');
-    await e.waitForFunction(()=>/^\d+\.\d$/.test(document.querySelector('.candidate-info>.fit-score')?.textContent??''));
     assert.equal(await stored(e),before);
-    await go(e,'evaluation');await e.locator('#demo').click();await e.locator('.demo-banner').waitFor();assert.equal(await stored(e),before);
-    pass('persistence','Explicit H1 example import creates T09 record; reload recovers money/revision; consulting fit/demo leaves record byte-for-byte unchanged',{runId:record.state.runId,revision:record.state.revision,money:7,history:0,storedOnConfirmationOnly:true});
+    pass('hand-oracle','Pair baseline 80 and Half Joker 572 work from imported example without mutating storage',{result:'80 → 572 puntos',consultationWrites:0});
+    await e.locator('#demo').click();await e.locator('.demo-banner').waitFor();
+    assert.equal(await stored(e),before);assert.equal(await e.locator('#advice button[data-write]').count(),0);
+    pass('public-examples','Both public examples work and independent demo cannot register actions',{demo:true,template:true,consultationWrites:0});
+    await reloadWorkspace(e);await ready(e);assert.equal(await stored(e),before);
+    await go(e,'evaluation');assert.equal(await e.locator('.scenario').count(),0,'Transient hand plans are not copied into the saved actual state.');
+    await e.locator('#demo').click();await e.locator('.demo-banner').waitFor();assert.equal(await stored(e),before);
+    pass('persistence','Explicit H1 example import creates T09 record; reload recovers money/revision; consulting demo leaves record byte-for-byte unchanged',{runId:record.state.runId,revision:record.state.revision,money:7,history:0,storedOnConfirmationOnly:true});
   }finally{await exactCtx.close();}
   const blindCtx=await browser.newContext({viewport:{width:1280,height:720},reducedMotion:'reduce'});
   try{

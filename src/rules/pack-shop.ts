@@ -98,6 +98,20 @@ function validateContents(contents:PackEntry[],pack:Definition){
   }
  }
 }
+function validatePartialArcanaCorrection(context:PackContext,pack:Definition,contents:PackEntry[]){
+ if(pack.family!=='arcana'||context.contents.status!=='known')
+  fail('$action.contents','pack_already_selected','Después de elegir no se sustituye el contenido restante; corrige explícitamente el registro equivocado.');
+ const previous=context.contents.value;
+ let changed=0;
+ for(const [index,entry] of contents.entries()){
+  const old=previous[index];
+  if(!old||old.entryId!==entry.entryId)fail('$action.contents','pack_already_selected','Conserva las cartas y el orden observados al corregir una opción.');
+  const sameCard=old.kind===entry.kind&&'catalogId'in old&&'catalogId'in entry&&old.catalogId===entry.catalogId;
+  if(sameCard)continue;
+  if(context.selectedEntryIds.includes(old.entryId)||++changed>1)
+   fail('$action.contents','pack_already_selected','Solo se puede corregir una carta arcana sin usar por vez.');
+ }
+}
 function packHand(state:GameStateV02,cardIds:readonly string[],path='$action.cardIds'){
  const cards=deckCards(state),available=new Set(cards.map(card=>card.instanceId));
  if(new Set(cardIds).size!==cardIds.length)fail(path,'duplicate_id','Cada carta de la mano del sobre debe tener un ID distinto.');
@@ -197,8 +211,9 @@ export function applyPackAction(input:unknown,action:PackAction,mutation:Mutatio
    if(pack.family==='spectral')use('packs.spectral');
    if(action.type==='observe_pack'){
     use('packs.contents');
-    if(context.selectedEntryIds.length)fail('$action.contents','pack_already_selected','Después de elegir no se sustituye el contenido restante; corrige explícitamente el registro equivocado.');
-    validateContents(action.contents,pack);context.contents=valueFact(structuredClone(action.contents));
+    validateContents(action.contents,pack);
+    if(context.selectedEntryIds.length)validatePartialArcanaCorrection(context,pack,action.contents);
+    context.contents=valueFact(structuredClone(action.contents));
     trace.push({ruleId:'packs.contents',label:'Contenido visible transcrito',values:{offerId:context.offerId,count:action.contents.length}});
    }else if(action.type==='observe_pack_hand'){
     if(!packDrawsHand(pack.family))fail('$action','incompatible_pack_action','La mano observada se registra en sobres Arcanos y Espectrales.');
