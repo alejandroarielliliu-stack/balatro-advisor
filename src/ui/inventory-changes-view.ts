@@ -58,7 +58,7 @@ export function renderInventoryChanges(host:HTMLElement,options:Options){
     }
    };
    mode.input.onchange=draw;draw();
-   const drawQueue=()=>{queue.replaceChildren();pending.forEach((op,index)=>{const li=el('li',`${index+1}. ${op.type==='add'?'Añadir '+('card'in op?op.card.rank+op.card.suit:title(op.item.catalogId)):op.type==='confirm_empty'?'Lista vacía':(op.type==='remove'?'Retirar ':'Modificar ')+op.instanceId} `),remove=el('button','Quitar de la lista','secondary');remove.type='button';remove.onclick=()=>{pending.splice(index,1);drawQueue();};li.append(remove);queue.append(li);});};
+   const drawQueue=()=>{queue.replaceChildren();pending.forEach((op,index)=>{const li=el('li',`${index+1}. ${op.type==='add'?'Añadir '+('card'in op?op.card.rank+op.card.suit:title(op.item.catalogId)):op.type==='confirm_empty'?'Lista vacía':op.type==='confirm_inventory'?'Confirmar bandeja':(op.type==='remove'?'Retirar ':'Modificar ')+op.instanceId} `),remove=el('button','Quitar de la lista','secondary');remove.type='button';remove.onclick=()=>{pending.splice(index,1);drawQueue();};li.append(remove);queue.append(li);});};
    const add=el('button','Añadir cambio a la lista','secondary');add.type='button';add.id='inventory-queue-add';add.onclick=()=>{try{pending.push(read());drawQueue();}catch(e){options.error(e instanceof Error?e.message:'Revisa el cambio.');}};
    body.append(add,queue);
    const unchanged=checkbox('inventory-unchanged','Confirmo que los demás objetos y datos conservados siguen igual'),discard=checkbox('inventory-discard-scenarios','Retirar escenarios guardados que ya no sirven (quedan en el historial)');body.append(unchanged.wrap);if(target==='deck')body.append(discard.wrap);

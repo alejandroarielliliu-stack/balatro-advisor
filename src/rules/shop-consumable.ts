@@ -54,10 +54,9 @@ function consumableFromOffer(state: GameStateV02, offer: CurrentShopOffer, stori
 
 function storeConsumable(state: GameStateV02, item: Consumable): string {
   const path = '$.observed.jokerContext';
-  const context = state.observed.jokerContext && need(state.observed.jokerContext, path);
-  if (!context?.consumables || !context.consumableSlots) {
-    fail(path, 'unknown_data', 'Falta el inventario de consumibles o su capacidad.');
-  }
+  const context = state.observed.jokerContext?.status==='known'?state.observed.jokerContext.value:undefined;
+  if (!context?.consumables) fail(path+'.consumables', 'unknown_data', 'Falta el inventario de consumibles.');
+  if (!context.consumableSlots) fail(path+'.consumableSlots', 'unknown_data', 'Falta la capacidad de la bandeja de consumibles.');
   const owned = need(context.consumables, path + '.consumables');
   const slots = need(context.consumableSlots, path + '.consumableSlots');
   const occupied = owned.filter(card => card.edition !== 'negative').length;
@@ -123,7 +122,7 @@ function projectConsumable(input: unknown, action: ShopConsumableAction, options
     const limitations = ['Proyección de una compra observada, basada en la inspección del ejecutable.'];
     let instanceId: string | undefined;
     if (storing) instanceId = storeConsumable(state, item);
-    else if (item.kind === 'planet') applyPlanetUse(state, item, trace, use);
+    else if (item.kind === 'planet') applyPlanetUse(state, item, trace, use, limitations);
     else applyMoneyTarotUse(state, item, [], trace, use, limitations);
 
     state.revision = safe(state.revision + 1, '$.revision');

@@ -13,6 +13,7 @@ const updatedAt='2026-11-27T14:00:00Z';
 const unknown={status:'unknown',reason:'Todavía no registrado.'} as const;
 const stock:CurrentShop={shopId:'diagnosis-shop',cardOffers:[],voucherOffers:[],packOffers:[],ignoredOtherOffers:[]};
 const offer=(catalogId:string,price:number)=>({offerId:catalogId,catalogId,label:catalogId,kind:'joker' as const,price:known(price),edition:known('base'),stickers:known([])});
+const consumable=(catalogId:string,label:string)=>({...offer(catalogId,3),kind:'unsupported' as const,label});
 const voucher=(catalogId:string)=>({offerId:catalogId,catalogId,price:known(10)});
 
 function setup(cards:Card[],balance=30):GameStateV02 {
@@ -105,4 +106,59 @@ test('an unsupported boss still leaves an actionable and legal $0 Bootstraps rec
  assert.equal(assessRunWithShopPlans(s,undefined,Infinity,{need:'save'}).shop?.kind,'hold');
  s.observed.jokers=known(['joker','jolly','droll','blue_joker','diet_cola'].map((id,i)=>freshJokerInstance(id,`owned-${i}`,'base',s)));
  assert.equal(assessRunWithShopPlans(s).shop?.kind,'hold','Full inventory blocks the price-only recommendation');
+});
+
+test('Advice stays actionable for the ante 1 shop with Earth, Red Card and an unrecorded tray',()=>{
+ const s=setup(standardDeck(),15);
+ assert.equal(s.phase,'shop');
+ s.phaseData={origin:known({ante:1,kind:'big'})};
+ s.observed.lastCleared=known({ante:1,kind:'big'});
+ s.observed.nextBlind=known({ante:1,kind:'boss',bossId:unknown,target:unknown,reward:unknown});
+ s.observed.visibleBoss=unknown;
+ assert.equal(s.observed.jokerContext?.status,'known');
+ s.observed.jokerContext.value.consumables=unknown;
+ s.observed.jokerContext.value.planetsUsed=unknown;
+ s.observed.shop=known({...stock,
+  cardOffers:[consumable('c_earth','Tierra'),offer('red_card',5)],
+  voucherOffers:[voucher('v_crystal_ball')],
+  packOffers:[{offerId:'celestial',catalogId:'celestial-normal',price:known(4)},{offerId:'standard',catalogId:'standard-normal',price:known(4)}],
+ });
+ const before=structuredClone(s);
+ const result=assessRunWithShopPlans(s);
+ assert.equal(result.diagnosis.next,null);
+ assert.equal(result.shop?.kind,'hold');
+ assert.match(result.shop.reason,/Guarda los \$15.*Full.*compra y usa Tierra por \$3.*\$12/);
+ assert.ok(result.shopComparison?.pending.some(note=>/consumibles/i.test(note)));
+ assert.deepEqual(s,before);
+});
+
+test('A legal purchase and use still beats holding when the ranked hands support the Planet',()=>{
+ const cards=standardDeck().filter(card=>card.rank==='K'&&card.suit!=='D'||
+  card.rank==='A'&&(card.suit==='S'||card.suit==='C'));
+ const s=setup(cards,15);
+ assert.equal(s.observed.jokerContext?.status,'known');
+ s.observed.jokerContext.value.consumables=unknown;
+ s.observed.jokerContext.value.planetsUsed=unknown;
+ s.observed.shop=known({...stock,cardOffers:[consumable('c_earth','Tierra')]});
+ const assessed=assessRunWithShopPlans(s);
+ assert.equal(assessed.diagnosis.next?.wins,0);
+ assert.equal(assessed.shop?.kind,'plan');
+ assert.equal(assessed.shop.title,'Compra y usa Tierra');
+ assert.deepEqual(assessed.shop.visiblePurchase,{offerId:'c_earth',kind:'consumable'});
+ assert.equal(assessed.shop.moneyAfter,12);
+ assert.equal(assessed.shopComparison?.preferred?.next.wins,32);
+ assert.equal(assessed.shopComparison.incomplete,true);
+});
+
+test('Known immediate Tarot income gives concrete fallback advice without a blind or a tray',()=>{
+ const s=setup(standardDeck(),15);
+ s.observed.nextBlind=unknown;
+ assert.equal(s.observed.jokerContext?.status,'known');
+ s.observed.jokerContext.value.consumables=unknown;
+ s.observed.shop=known({...stock,cardOffers:[consumable('c_hermit','El Ermitaño')]});
+ const assessed=assessRunWithShopPlans(s);
+ assert.equal(assessed.shop?.kind,'plan');
+ assert.equal(assessed.shop.title,'Compra y usa El Ermitaño');
+ assert.equal(assessed.shop.moneyAfter,24);
+ assert.match(assessed.shop.reason,/ganas \$9 netos/);
 });

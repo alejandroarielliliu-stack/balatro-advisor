@@ -7,6 +7,7 @@ import type {ConfirmedRecord} from '../src/storage/confirmed-store.js';
 import type {Fact, GameState, GameStateV01, GameStateV02} from '../src/state/model.js';
 import type {FullJokerContext} from '../src/rules/full-joker-contract.js';
 import type {ShopConsumableAction} from '../src/state/shop-consumable-contract.js';
+import {freshJokerInstance} from '../src/rules/shop.js';
 import {known, MemoryStorage, success} from './helpers.js';
 
 const time = '2026-10-10T20:00:00Z';
@@ -92,6 +93,32 @@ test('El uso directo confirma el efecto tras pagar y no crea una instancia en in
   assert.equal(observed(context.tarotsUsed), 1);
   assert.deepEqual(observed(context.consumables).map(item => item.instanceId), ['owned']);
   assert.deepEqual(saved.history[0]?.action, hermit);
+});
+
+test('Comprar y usar Tierra conserva la bandeja y el historial desconocidos y aplica el nivel y Constelación',()=>{
+ const state=fixture('c_earth');
+ const context=observed(state.observed.jokerContext);
+ const unresolved={status:'unknown',reason:'El resumen de ronda no determina este dato.'} as const;
+ context.consumables=unresolved;
+ context.planetsUsed=unresolved;
+ state.observed.jokers=known([freshJokerInstance('constellation','owned','base',state)]);
+ const before=structuredClone(state);
+ const using:ShopConsumableAction={type:'buy_use_consumable',offerId:'consumable'};
+ const {memory,store}=init(state);
+ const raw=memory.getItem(CONFIRMED_STORAGE_KEY);
+ const cannotStore=store.confirm(request(state,planet,'guardar'));
+ assert.equal(!cannotStore.ok&&cannotStore.errors[0]?.path,'$.observed.jokerContext.consumables');
+ assert.equal(memory.getItem(CONFIRMED_STORAGE_KEY),raw);
+ const result=success(store.confirm(request(state,using,'usar')));
+ const bases=observed(result.state.observed.handBases);
+ assert.ok('values' in bases);
+ assert.equal(observed(bases.values.full_house).level,2);
+ assert.equal(observed(result.state.observed.money),7);
+ assert.equal(observed(observed(result.state.observed.jokers)[0]!.counters.x100),110);
+ const afterContext=observed(result.state.observed.jokerContext);
+ assert.deepEqual(afterContext.consumables,unresolved);
+ assert.deepEqual(afterContext.planetsUsed,unresolved);
+ assert.deepEqual(state,before);
 });
 
 test('Guardar un Tarot no monetario o Espectral conserva las cartas previas y no ejecuta su efecto', () => {

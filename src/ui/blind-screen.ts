@@ -136,7 +136,6 @@ export function mountBlindScreen(options:BlindScreenOptions){
  const cashout=mountRoundCashout(stage,{submit:options.cashout,lost:options.lost}),cashoutPanel=stage.querySelector<HTMLElement>('#round-cashout')!;cashoutPanel.hidden=true;
  const shop=mountGameShop(stage,options.shop),shopPanel=stage.querySelector<HTMLElement>('#game-shop')!;shopPanel.hidden=true;
  shopPlanBtn.onclick=()=>shop.openPlan(shopPlanBtn);
- shopDetailBtn.onclick=()=>shop.openAdviceDetail(shopDetailBtn);
  const packScene=el('div','','blind-pack-scene');packScene.id='blind-pack-scene';packScene.hidden=true;stage.append(packScene);
  const picker=el('dialog','','blind-picker');picker.id='blind-picker';const heading=el('h2'),close=el('button','Volver','blind-picker-back');heading.id='blind-picker-title';heading.tabIndex=-1;picker.setAttribute('aria-labelledby',heading.id);close.type='button';const grid=el('div','','blind-picker-grid'),pickerError=el('p','','error');pickerError.setAttribute('role','alert');picker.append(heading,grid,pickerError,close);host.append(picker);close.onclick=()=>picker.close();
  picker.addEventListener('click',e=>{if(e.target===picker){const r=picker.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)picker.close();}});
@@ -292,6 +291,7 @@ export function mountBlindScreen(options:BlindScreenOptions){
   else {title.textContent='Espera antes de gastar';reason.textContent=view.status==='unavailable'
    ?view.reason
    :result?.diagnosis.reason??'Revisa las ofertas registradas antes de comprar.';}
+  shopDetailBtn.onclick=()=>shop.openAdviceDetail(shopDetailBtn,recommendation?{title:title.textContent,reason:reason.textContent}:undefined);
   bubble.scrollTop=0;
  }
  function refresh(){

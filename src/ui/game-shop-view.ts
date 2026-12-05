@@ -419,22 +419,25 @@ export function mountGameShop(stage:HTMLElement,options:GameShopOptions){
    changed:()=>{rendered='';if(state)refresh(state,writable,false);},
   },trigger);
  }
- function openAdviceDetail(trigger?:HTMLElement){
+ function openAdviceDetail(trigger?:HTMLElement,current?:{title:string;reason:string}){
   if(!state||state.phase!=='shop'||document.getElementById('game-shop-advice-dialog'))return;
   const plan=currentShopPlan(state);
   const decision=inspectShopDecision(state,snapshot,plan?{shopPlan:plan}:{});
   const summary=decision.ok?buildShopAdviceSummary(decision.value):null;
   const dialog=el('dialog','','game-shop-editor shop-advice-dialog');dialog.id='game-shop-advice-dialog';dialog.setAttribute('closedby','any');
-  const heading=el('div','','game-shop-editor-heading'),title=el('h2',summary?.title??'Detalle de tienda');title.id='game-shop-advice-title';
+  const heading=el('div','','game-shop-editor-heading'),title=el('h2',current?.title??summary?.title??'Detalle de tienda');title.id='game-shop-advice-title';
   dialog.setAttribute('aria-labelledby',title.id);
   const close=el('button','Cerrar','game-shop-editor-close');close.type='button';close.onclick=()=>dialog.close();
   heading.append(title,close);
   const body=el('div','','shop-advice-body');body.id='game-shop-advice-summary';
+  if(current?.reason)body.append(el('p',current.reason));
   if(summary){
-   body.append(el('p',summary.title));
-   if(summary.planReason)body.append(el('p',summary.planReason));
-   if(summary.benefit)body.append(el('p','Ventaja: '+summary.benefit));
-   if(summary.sacrifice)body.append(el('p','Sacrificio: '+summary.sacrifice));
+   if(!current){
+    body.append(el('p',summary.title));
+    if(summary.planReason)body.append(el('p',summary.planReason));
+    if(summary.benefit)body.append(el('p','Ventaja: '+summary.benefit));
+    if(summary.sacrifice)body.append(el('p','Sacrificio: '+summary.sacrifice));
+   }
    if(summary.pending)body.append(el('p',summary.pending,'game-shop-editor-note'));
    if(summary.scope)body.append(el('p',summary.scope,'game-shop-editor-note'));
   }else if(!decision.ok){

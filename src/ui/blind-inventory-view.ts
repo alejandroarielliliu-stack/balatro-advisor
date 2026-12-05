@@ -1,6 +1,4 @@
 import {ALL_JOKER_FACTS} from '../catalog/all-joker-facts.js';
-import {normalizeSearch} from '../catalog/collection.js';
-import type {JokerCollection} from '../catalog/collection.js';
 import {CONSUMABLE_KINDS} from '../catalog/generation-jokers.js';
 import {jokerDefinition} from '../catalog/initial.js';
 import {applyTarotAction,tarotDefinition} from '../rules/tarot.js';
@@ -10,9 +8,11 @@ import type {ConsumableOperation} from '../state/inventory-changes.js';
 import type {Fact,GameState,JokerInstance} from '../state/model.js';
 import {observationCounterSpecs} from '../state/observations.js';
 import type {TarotAction} from '../state/tarot-contract.js';
-import {engineArt,jokerArt} from './collection.js';
+import {collectionOfferGallery,engineArt,jokerArt,loadJokerCatalog} from './collection.js';
 import {COLLECTION_PLANETS,COLLECTION_SPECTRAL,COLLECTION_TAROT,collectionArt} from './collection-data.js';
+import type {CollectionEntry} from './collection-data.js';
 import {consumableLabel} from './consumable-labels.js';
+import {createJokerPickerGallery,jokerPickerCatalogId} from './joker-picker-gallery.js';
 import {tarotCardButton} from './tarot-view.js';
 
 type Binding=Pick<GameState,'runId'|'revision'>;
@@ -73,27 +73,7 @@ const consumableKindLabels:Readonly<Record<'tarot'|'planet'|'spectral',string>>=
  planet:'Planeta',
  spectral:'Espectral',
 };
-const sortedJokers=Object.entries(ALL_JOKER_FACTS)
- .map(([id,fact])=>({id,name:fact.name,artId:fact.artId}))
- .sort((a,b)=>a.name.localeCompare(b.name,'es'));
-const spanishJokerNames=new Map<string,string>();
-let spanishCatalogPromise:Promise<void>|undefined;
-function loadSpanishJokerNames():Promise<void> {
- if(spanishCatalogPromise)return spanishCatalogPromise;
- const byArtId=new Map(Object.entries(ALL_JOKER_FACTS).map(([id,fact])=>[fact.artId,id]));
- spanishCatalogPromise=fetch('./web/assets/jokers/catalog.json')
-  .then(async res=>{
-   if(!res.ok)return;
-   const data=await res.json() as JokerCollection;
-   for(const item of data.jokers??[]){
-    const engineId=byArtId.get(item.id)??item.engineId??item.id;
-    if(item.names?.es)spanishJokerNames.set(engineId,item.names.es);
-   }
-  })
-  .catch(()=>{spanishCatalogPromise=undefined;});
- return spanishCatalogPromise;
-}
-const displayJokerName=(id:string)=>spanishJokerNames.get(id)??ALL_JOKER_FACTS[id]?.name??id;
+const consumableCatalog={tarot:COLLECTION_TAROT,planet:COLLECTION_PLANETS,spectral:COLLECTION_SPECTRAL};
 
 function modalScale(panelW:number,panelH:number):number {
  const frame=document.getElementById('app-viewport');
@@ -342,129 +322,75 @@ export function openOwnedJokerDialog(options:OwnedJokerDialogOptions,trigger?:HT
  panel.querySelector<HTMLElement>('#owned-joker-close')?.focus({preventScroll:true});
 }
 
-/** Modal to manually record an owned Joker (e.g. from Judgement, Riff-Raff, Soul, or sync). */
+/** Record an observed Joker without using the shop's offer transaction. */
 export function openAddOwnedJokerDialog(options:AddOwnedJokerDialogOptions,trigger?:HTMLElement):void {
  if(document.getElementById('owned-joker-add-dialog'))return;
- const initial=options.snapshot().state;
- if(!initial)return;
+ const initial=options.snapshot();
+ if(!initial.state)return;
+ const binding={runId:initial.state.runId,revision:initial.state.revision};
+ const canEdit=initial.writable&&!initial.dirty&&initial.state.phase!=='finished';
 
  const dialog=el('dialog','','balatro-modal-dialog owned-inventory-dialog');
  dialog.id='owned-joker-add-dialog';
  dialog.setAttribute('closedby','any');
  dialog.setAttribute('aria-labelledby','owned-joker-add-title');
-
  const stage=el('div','','balatro-modal-stage');
- const panel=el('div','','balatro-modal-panel owned-joker-add-panel');
- stage.append(panel);
- dialog.append(stage);
+ const panel=el('div','','balatro-modal-panel shop-joker-panel shop-joker-gallery owned-joker-add-panel');
+ const close=el('button','Cerrar','shop-joker-close');
+ close.type='button';close.id='owned-joker-add-close';close.onclick=()=>dialog.close();
+
+ let selectedId:string|undefined;
+ const selectedName=el('p','Elige un comodín','owned-add-selection');
+ selectedName.setAttribute('role','status');
+ const edSelect=el('select');
+ edSelect.id='owned-add-edition';edSelect.disabled=true;
+ for(const [edition,label] of editionChoices)edSelect.append(new Option(label,edition));
+ const sellInput=el('input');
+ sellInput.id='owned-add-sell';sellInput.type='number';sellInput.inputMode='numeric';sellInput.min='0';sellInput.step='1';sellInput.disabled=true;
+ const submit=el('button','Añadir','balatro-modal-btn tone-green');
+ submit.type='submit';submit.id='owned-joker-add-submit';submit.disabled=true;
+ const error=el('p','','balatro-modal-error');
+ error.setAttribute('role','alert');
+
+ const gallery=createJokerPickerGallery({
+  prefix:'owned-joker',title:'Añadir comodín',titleId:'owned-joker-add-title',close,cardData:'addJokerId',
+  choose:joker=>{
+   selectedId=jokerPickerCatalogId(joker);
+   selectedName.textContent=joker.names.es;
+   selectedName.title=joker.names.es;
+   sellInput.value=String(jokerDefinition(selectedId)?.sell??2);
+   gallery.select(selectedId);
+   edSelect.disabled=sellInput.disabled=submit.disabled=!canEdit;
+   error.textContent='';
+  },
+ });
+ const fields=el('form','','owned-add-controls');
+ const edLabel=el('label','Edición');
+ edLabel.append(edSelect);
+ const sellLabel=el('label','Venta ($)');
+ sellLabel.append(sellInput);
+ fields.append(selectedName,edLabel,sellLabel,submit,error);
+ fields.onsubmit=event=>{
+  event.preventDefault();
+  if(!canEdit||!selectedId)return;
+  const sellValue=Number(sellInput.value);
+  if(!sellInput.value.trim()||!Number.isSafeInteger(sellValue)||sellValue<0){
+   error.textContent='Introduce un valor de venta válido ($0 o más).';
+   return;
+  }
+  const problem=options.addJoker({
+   catalogId:selectedId,edition:edSelect.value as OwnedJokerPatch['edition'],sellValue,stickers:[],
+  },binding);
+  if(problem){error.textContent=problem;return;}
+  dialog.close();
+ };
+ panel.append(gallery.heading,gallery.grid,gallery.pagination,fields);
+ stage.append(panel);dialog.append(stage);
 
  const initialHash=location.hash;
- let query='';
- let selectedId=sortedJokers[0]?.id??'joker';
- let edition:'base'|'foil'|'holographic'|'polychrome'|'negative'='base';
- let sellValue=String(jokerDefinition(selectedId)?.sell??2);
- let errorMessage='';
-
- const resize=()=>{stage.style.setProperty('--balatro-modal-scale',String(modalScale(620,516)));};
-
- function render():void {
-  const {state,writable,dirty}=options.snapshot();
-  if(!state){dialog.close();return;}
-  const canEdit=writable&&!dirty&&state.phase!=='finished';
-  const binding={runId:state.runId,revision:state.revision};
-
-  const header=makeHeader('Añadir comodín','owned-joker-add-title');
-  const body=el('div','','owned-add-body');
-
-  const search=el('input','','owned-add-search');
-  search.id='owned-joker-search';
-  search.type='search';
-  search.placeholder='Buscar entre los 150 comodines…';
-  search.setAttribute('aria-label','Buscar comodín para añadir');
-  search.value=query;
-
-  const grid=el('div','','owned-add-grid');
-  const paintGrid=()=>{
-   grid.replaceChildren();
-   const q=normalizeSearch(query).trim();
-   const matches=sortedJokers.filter(item=>{
-    if(!q)return true;
-    const esName=spanishJokerNames.get(item.id)??'';
-    return normalizeSearch(`${esName} ${item.name} ${item.id}`).includes(q);
-   });
-   for(const item of matches.slice(0,48)){
-    const label=displayJokerName(item.id);
-    const card=el('button','','owned-add-choice');
-    card.type='button';card.dataset.addJokerId=item.id;
-    card.setAttribute('aria-pressed',String(item.id===selectedId));
-    const art=el('span','','owned-add-choice-art');
-    art.append(jokerArt(item.artId,label));
-    card.append(art,el('span',label));
-    card.onclick=()=>{
-     selectedId=item.id;
-     sellValue=String(jokerDefinition(item.id)?.sell??2);
-     sellInput.value=sellValue;
-     grid.querySelectorAll<HTMLElement>('[data-add-joker-id]').forEach(n=>n.setAttribute('aria-pressed',String(n===card)));
-    };
-    grid.append(card);
-   }
-   if(!matches.length)grid.append(el('p','Sin coincidencias.','owned-empty-note'));
-  };
-  search.oninput=()=>{query=search.value;paintGrid();};
-  void loadSpanishJokerNames().then(()=>{if(dialog.open)paintGrid();});
-
-  const controls=el('form','','owned-add-controls');
-  const edLabel=el('label','');
-  edLabel.htmlFor='owned-add-edition';
-  edLabel.append(el('span','Edición'));
-  const edSelect=el('select');
-  edSelect.id='owned-add-edition';
-  for(const [val,labelText] of editionChoices)edSelect.append(new Option(labelText,val));
-  edSelect.value=edition;
-  edSelect.onchange=()=>{edition=edSelect.value as typeof edition;};
-  edLabel.append(edSelect);
-
-  const sellLabel=el('label','');
-  sellLabel.htmlFor='owned-add-sell';
-  sellLabel.append(el('span','Venta ($)'));
-  const sellInput=el('input');
-  sellInput.id='owned-add-sell';sellInput.type='number';sellInput.inputMode='numeric';sellInput.min='0';sellInput.step='1';
-  sellInput.value=sellValue;
-  sellInput.oninput=()=>{sellValue=sellInput.value;};
-  sellLabel.append(sellInput);
-
-  const submit=el('button','Añadir','balatro-modal-btn tone-green');
-  submit.type='submit';submit.id='owned-joker-add-submit';submit.disabled=!canEdit;
-
-  controls.append(edLabel,sellLabel,submit);
-  controls.onsubmit=event=>{
-   event.preventDefault();
-   if(!canEdit)return;
-   const n=Number(sellInput.value);
-   if(!sellInput.value.trim()||!Number.isSafeInteger(n)||n<0){
-    errorMessage='Introduce un valor de venta válido ($0 o más).';
-    err.textContent=errorMessage;return;
-   }
-   const problem=options.addJoker({catalogId:selectedId,edition,sellValue:n,stickers:[]},binding);
-   if(problem){errorMessage=problem;err.textContent=errorMessage;return;}
-   dialog.close();
-  };
-
-  const err=el('p',errorMessage,'balatro-modal-error');
-  err.setAttribute('role','alert');
-
-  paintGrid();
-  body.append(search,grid,controls,err);
-
-  const close=el('button','Volver','balatro-modal-back');
-  close.type='button';close.id='owned-joker-add-close';
-  close.onclick=()=>dialog.close();
-
-  panel.replaceChildren(header,body,close);
- }
-
- attachBackdropDismiss(dialog,stage);
+ const resize=()=>{stage.style.setProperty('--balatro-modal-scale',String(modalScale(596,574)));};
  const onRoute=()=>{if(location.hash!==initialHash)dialog.close();};
+ attachBackdropDismiss(dialog,stage);
  window.addEventListener('hashchange',onRoute);
  window.addEventListener('resize',resize);
  dialog.addEventListener('close',()=>{
@@ -473,12 +399,9 @@ export function openAddOwnedJokerDialog(options:AddOwnedJokerDialogOptions,trigg
   dialog.remove();
   if(trigger?.isConnected)trigger.focus({preventScroll:true});
  },{once:true});
-
- render();
  (document.getElementById('app-shell')??document.body).append(dialog);
- resize();
- dialog.showModal();
- panel.querySelector<HTMLElement>('#owned-joker-search')?.focus({preventScroll:true});
+ resize();dialog.showModal();gallery.search.focus({preventScroll:true});
+ void loadJokerCatalog().then(data=>{if(dialog.open)gallery.setJokers(data.jokers);}).catch(()=>{if(dialog.open)gallery.showLoadError();});
 }
 
 /** Interactive Balatro modal to view, add, edit, sell, or use owned Consumables. */
@@ -501,10 +424,129 @@ export function openOwnedConsumablesDialog(options:OwnedConsumablesDialogOptions
  let editingId:string|null=null;
  let targetTarotId:string|null=null;
  let selectedTargetCards=new Set<string>();
- let filterKind:'tarot'|'planet'|'spectral'='tarot';
+ let kind:OwnedConsumable['kind']='tarot';
+ let catalogBinding:Binding|undefined;
+ let chosen:CollectionEntry|undefined;
+ let stagedBinding:Binding|undefined;
+ let staged:OwnedConsumable[]=[];
  let errorMessage='';
 
- const resize=()=>{stage.style.setProperty('--balatro-modal-scale',String(modalScale(628,526)));};
+ const resize=()=>{stage.style.setProperty('--balatro-modal-scale',String(modalScale(628,panel.offsetHeight||526)));};
+
+ function openCatalog(binding:Binding):void {
+  catalogBinding=binding;chosen=undefined;errorMessage='';render();
+  panel.querySelector<HTMLElement>('[data-collection-item]')?.focus({preventScroll:true});
+ }
+ function closeCatalog():void {
+  if(chosen){openCatalog(catalogBinding!);return;}
+  catalogBinding=undefined;errorMessage='';render();
+  panel.querySelector<HTMLElement>('#owned-consumable-open-catalog')?.focus({preventScroll:true});
+ }
+ function consumableRow(item:OwnedConsumable):HTMLElement {
+  const row=el('div','','owned-consumable-row');
+  row.dataset.ownedConsumableRow=item.instanceId;
+  if(options.initialInstanceId===item.instanceId)row.dataset.highlighted='true';
+  const artEntry=consumableArtMap.get(item.catalogId);
+  const artWrap=el('span','','owned-consumable-art');
+  if(artEntry){
+   const sprite=collectionArt(artEntry);
+   if(item.edition==='negative')sprite.dataset.edition='negative';
+   artWrap.append(sprite);
+  }
+  const info=el('div','','owned-consumable-info');
+  info.append(
+   el('strong',consumableLabel(item.catalogId)),
+   el('span',`${consumableKindLabels[item.kind]} · ${item.edition==='negative'?'Negativa':'Base'} · Venta $${item.sellValue}`),
+  );
+  row.append(artWrap,info);
+  return row;
+ }
+
+ function renderCatalog(binding:Binding,canEdit:boolean,confirmed:boolean):void {
+  const header=el('header','','owned-consumables-header');
+  const title=el('h2',chosen?.name??'Elegir consumible');
+  title.id='owned-consumables-title';
+  header.append(title);
+  const footer=el('footer','','owned-consumables-footer');
+  const back=el('button','Volver','balatro-modal-back');
+  back.type='button';back.id='owned-consumable-catalog-back';back.onclick=closeCatalog;
+  footer.append(back);
+  panel.dataset.ownedView=chosen?'detail':'catalog';
+  if(!chosen){
+   const filters=el('div','','owned-consumable-kinds');
+   filters.setAttribute('role','group');filters.setAttribute('aria-label','Tipo de consumible');
+   for(const tab of ['tarot','planet','spectral'] as const){
+    const button=el('button',consumableKindLabels[tab],'owned-kind-pill');
+    button.type='button';
+    button.setAttribute('aria-pressed',String(kind===tab));
+    button.onclick=()=>{
+     kind=tab;render();
+     panel.querySelector<HTMLElement>('.owned-kind-pill[aria-pressed="true"]')?.focus({preventScroll:true});
+    };
+    filters.append(button);
+   }
+   header.append(filters);
+   const catalog=el('div','','collection-panel owned-consumable-catalog');
+   const entries=consumableCatalog[kind].filter(entry=>entry.id!=='c_locked'&&CONSUMABLE_KINDS[entry.id]===kind);
+   const gallery=collectionOfferGallery(catalog,kind,entries,entry=>{
+    chosen=entry;render();
+    panel.querySelector<HTMLElement>('#owned-consumable-edition-select')?.focus({preventScroll:true});
+   },'owned-consumable-catalog');
+   catalog.append(gallery.well,gallery.pagination);
+   panel.replaceChildren(header,catalog,footer);
+  }else{
+   const entry=chosen;
+   const detail=el('div','','owned-consumable-detail');
+   const portrait=el('div','','owned-consumable-portrait');
+   const art=collectionArt(entry);
+   portrait.append(art);
+   const form=el('form','','owned-consumable-add');
+   form.id='owned-consumable-add-form';
+   form.append(el('p',entry.description,'owned-consumable-description'));
+   const fields=el('div','','owned-consumable-add-fields');
+   const edition=el('select');
+   edition.id='owned-consumable-edition-select';
+   edition.append(new Option('Base','base'),new Option('Negativa','negative'));
+   edition.onchange=()=>{art.dataset.edition=edition.value;};
+   const sell=el('input');
+   sell.id='owned-consumable-sell-input';sell.type='number';sell.inputMode='numeric';sell.min='0';sell.step='1';
+   sell.value=kind==='spectral'?'2':'1';
+   const editionLabel=el('label','Edición');
+   const sellLabel=el('label','Venta ($)');
+   editionLabel.append(edition);sellLabel.append(sell);
+   const add=el('button',confirmed?'Registrar consumible':'Añadir a la lista','balatro-modal-btn tone-green');
+   add.type='submit';add.id='owned-consumable-add-submit';add.disabled=!canEdit;
+   const error=el('p',errorMessage,'balatro-modal-error');error.setAttribute('role','alert');
+   fields.append(editionLabel,sellLabel);
+   form.append(fields,error,add);
+   detail.append(portrait,form);
+   form.onsubmit=event=>{
+    event.preventDefault();
+    const sellValue=Number(sell.value);
+    if(!sell.value.trim()||!Number.isSafeInteger(sellValue)||sellValue<0){
+     error.textContent='Introduce un valor de venta válido ($0 o más).';
+     return;
+    }
+    const live=options.snapshot();
+    if(!live.writable||live.dirty||live.state?.runId!==binding.runId||live.state?.revision!==binding.revision){
+     error.textContent='La partida cambió. Vuelve a abrir el selector.';
+     return;
+    }
+    const item:OwnedConsumable={instanceId:'consumable-'+crypto.randomUUID(),catalogId:entry.id,kind,edition:edition.value==='negative'?'negative':'base',sellValue};
+    if(confirmed){
+     const problem=options.changeConsumables([{type:'add',item}],binding);
+     if(problem){error.textContent=problem;return;}
+    }else{
+     stagedBinding??=binding;
+     staged.push(item);
+    }
+    catalogBinding=undefined;chosen=undefined;errorMessage='';render();
+    panel.querySelector<HTMLElement>('#owned-consumables-confirm,#owned-consumable-open-catalog')?.focus({preventScroll:true});
+   };
+   panel.replaceChildren(header,detail,footer);
+  }
+  resize();
+ }
 
  function render():void {
   const {state,writable,dirty}=options.snapshot();
@@ -515,11 +557,22 @@ export function openOwnedConsumablesDialog(options:OwnedConsumablesDialogOptions
   const consumablesFact=ctx?.consumables;
   const items:OwnedConsumable[]|undefined=value(consumablesFact);
   const slots=value(ctx?.consumableSlots);
+  if(catalogBinding){renderCatalog(catalogBinding,canEdit,items!==undefined);return;}
+  if(items!==undefined){staged=[];stagedBinding=undefined;}
 
   if(editingId&&!items?.some(item=>item.instanceId===editingId))editingId=null;
   if(targetTarotId&&!items?.some(item=>item.instanceId===targetTarotId)){targetTarotId=null;selectedTargetCards=new Set();}
 
-  const header=makeHeader(`Consumibles (${items?.length??'—'}/${slots??'—'})`,'owned-consumables-title');
+  panel.dataset.ownedView='tray';
+  const header=el('header','','owned-consumables-header');
+  const title=el('h2','Consumibles');
+  title.id='owned-consumables-title';
+  header.append(title);
+  if(items!==undefined){
+   const count=el('span',slots===undefined?String(items.length):`${items.length}/${slots}`,'owned-consumables-count');
+   count.setAttribute('aria-label',slots===undefined?`${items.length} consumibles`:`${items.length} de ${slots} espacios`);
+   header.append(count);
+  }
   const body=el('div','','owned-consumables-body');
   const err=el('p',errorMessage,'balatro-modal-error');
   err.setAttribute('role','alert');
@@ -572,39 +625,26 @@ export function openOwnedConsumablesDialog(options:OwnedConsumablesDialogOptions
   }else{
    const list=el('div','','owned-consumables-list');
    if(items===undefined){
-    const unknownBox=el('div','','owned-consumables-empty');
-    unknownBox.append(el('p','La bandeja de consumibles aún no está confirmada.'));
-    if(canEdit){
-     const confirmEmpty=el('button','Confirmar bandeja vacía (0)','balatro-modal-btn tone-slate');
-     confirmEmpty.type='button';confirmEmpty.id='owned-consumables-confirm-empty';
-     confirmEmpty.onclick=()=>{
-      const problem=options.changeConsumables([{type:'confirm_empty'}],binding);
-      errorMessage=problem??'';render();
+    const description=staged.length?'Confirma la lista cuando coincida con tu bandeja de Balatro.':'Añade los consumibles que ves o confirma que la bandeja está vacía.';
+    list.append(el('p',description,'owned-empty-note'));
+    for(const item of staged){
+     const row=consumableRow(item);
+     const rowBtns=el('div','','owned-consumable-btns');
+     const remove=el('button','×','balatro-modal-btn tone-red');
+     remove.type='button';remove.disabled=!canEdit;
+     remove.setAttribute('aria-label',`Retirar ${consumableLabel(item.catalogId)} de la lista`);
+     remove.onclick=()=>{
+      staged=staged.filter(stagedItem=>stagedItem.instanceId!==item.instanceId);
+      if(!staged.length)stagedBinding=undefined;
+      errorMessage='';render();
      };
-     unknownBox.append(confirmEmpty);
+     rowBtns.append(remove);row.append(rowBtns);list.append(row);
     }
-    list.append(unknownBox);
    }else if(!items.length){
-    const emptyBox=el('div','','owned-consumables-empty');
-    emptyBox.append(el('p','No tienes consumibles guardados ahora mismo.'));
-    list.append(emptyBox);
+    list.append(el('p','La bandeja está vacía.','owned-empty-note'));
    }else{
     for(const item of items){
-     const row=el('div','','owned-consumable-row');
-     row.dataset.ownedConsumableRow=item.instanceId;
-     if(options.initialInstanceId===item.instanceId)row.dataset.highlighted='true';
-     const artEntry=consumableArtMap.get(item.catalogId);
-     const artWrap=el('span','','owned-consumable-art');
-     if(artEntry){
-      const sprite=collectionArt(artEntry);
-      if(item.edition==='negative')sprite.dataset.edition='negative';
-      artWrap.append(sprite);
-     }
-     const info=el('div','','owned-consumable-info');
-     info.append(
-      el('strong',consumableLabel(item.catalogId)),
-      el('span',`${consumableKindLabels[item.kind]} · ${item.edition==='negative'?'Negativa':'Base'} · Venta $${item.sellValue}`),
-     );
+     const row=consumableRow(item);
      const rowBtns=el('div','','owned-consumable-btns');
      const isMoneyTarot=item.kind==='tarot'&&!!moneyTarotDefinition(item.catalogId);
      const isTargetTarot=item.kind==='tarot'&&!!tarotDefinition(item.catalogId);
@@ -654,15 +694,17 @@ export function openOwnedConsumablesDialog(options:OwnedConsumablesDialogOptions
      };
 
      rowBtns.append(sellBtn,editBtn,rmBtn);
-     row.append(artWrap,info,rowBtns);
+     row.append(rowBtns);
      list.append(row);
 
      if(editingId===item.instanceId&&canEdit){
       const editForm=el('form','','owned-consumable-inline-edit');
       const edSel=el('select');
+      edSel.setAttribute('aria-label','Edición del consumible');
       edSel.append(new Option('Base','base'),new Option('Negativa','negative'));
       edSel.value=item.edition;
       const sellIn=el('input');
+      sellIn.setAttribute('aria-label','Valor de venta ($)');
       sellIn.type='number';sellIn.inputMode='numeric';sellIn.min='0';sellIn.step='1';
       sellIn.value=String(item.sellValue);
       const saveEdit=el('button','Guardar','balatro-modal-btn tone-green');
@@ -681,68 +723,31 @@ export function openOwnedConsumablesDialog(options:OwnedConsumablesDialogOptions
     }
    }
 
-   body.append(list);
-
-   if(canEdit&&items!==undefined){
-    const addForm=el('form','','owned-consumable-add');
-    addForm.id='owned-consumable-add-form';
-    const tabs=el('div','','owned-consumable-kinds');
-    for(const kind of ['tarot','planet','spectral'] as const){
-     const btn=el('button',consumableKindLabels[kind],'owned-kind-pill');
-     btn.type='button';btn.setAttribute('aria-pressed',String(filterKind===kind));
-     btn.onclick=()=>{filterKind=kind;render();};
-     tabs.append(btn);
-    }
-
-    const row=el('div','','owned-consumable-add-fields');
-    const cardSelect=el('select');
-    cardSelect.id='owned-consumable-card-select';
-    cardSelect.setAttribute('aria-label','Elegir consumible');
-    for(const [id,kind] of Object.entries(CONSUMABLE_KINDS)){
-     if(id==='c_locked'||kind!==filterKind)continue;
-     cardSelect.append(new Option(consumableLabel(id),id));
-    }
-    const edSelect=el('select');
-    edSelect.id='owned-consumable-edition-select';
-    edSelect.setAttribute('aria-label','Edición del consumible');
-    edSelect.append(new Option('Base','base'),new Option('Negativa','negative'));
-
-    const sellInput=el('input');
-    sellInput.id='owned-consumable-sell-input';
-    sellInput.type='number';sellInput.inputMode='numeric';sellInput.min='0';sellInput.step='1';
-    sellInput.value=filterKind==='spectral'?'2':'1';
-    sellInput.setAttribute('aria-label','Valor de venta ($)');
-
-    const addBtn=el('button','+ Añadir','balatro-modal-btn tone-green');
-    addBtn.type='submit';addBtn.id='owned-consumable-add-submit';
-
-    row.append(cardSelect,edSelect,sellInput,addBtn);
-    addForm.append(tabs,row);
-    addForm.onsubmit=event=>{
-     event.preventDefault();
-     const id=cardSelect.value;
-     const kind=CONSUMABLE_KINDS[id];
-     const n=Number(sellInput.value);
-     if(!kind||!sellInput.value.trim()||!Number.isSafeInteger(n)||n<0){
-      errorMessage='Elige un consumible y un valor de venta válido ($0 o más).';
-      render();return;
-     }
-     const problem=options.changeConsumables([{
-      type:'add',
-      item:{instanceId:'consumable-'+crypto.randomUUID(),catalogId:id,kind,edition:edSelect.value as 'base'|'negative',sellValue:n},
-     }],binding);
-     errorMessage=problem??'';render();
-    };
-    body.append(addForm);
-   }
-   body.append(err);
+   body.append(list,err);
   }
 
+  const footer=el('footer','','owned-consumables-footer');
   const close=el('button','Volver','balatro-modal-back');
-  close.type='button';close.id='owned-consumables-close';
-  close.onclick=()=>dialog.close();
-
-  panel.replaceChildren(header,body,close);
+  close.type='button';close.id='owned-consumables-close';close.onclick=()=>dialog.close();
+  footer.append(close);
+  if(canEdit&&!targetTarotId){
+   const add=el('button','+ Añadir consumible','balatro-modal-btn tone-green');
+   add.type='button';add.id='owned-consumable-open-catalog';add.onclick=()=>openCatalog(binding);
+   footer.append(add);
+   if(items===undefined){
+    const confirm=el('button',staged.length?'Confirmar bandeja':'Confirmar bandeja vacía','balatro-modal-btn tone-slate');
+    confirm.type='button';confirm.id=staged.length?'owned-consumables-confirm':'owned-consumables-confirm-empty';
+    confirm.onclick=()=>{
+     const operation:ConsumableOperation=staged.length?{type:'confirm_inventory',items:staged}:{type:'confirm_empty'};
+     const problem=options.changeConsumables([operation],stagedBinding??binding);
+     errorMessage=problem??'';render();
+     panel.querySelector<HTMLElement>(problem?'#owned-consumables-confirm,#owned-consumables-confirm-empty':'#owned-consumables-close')?.focus({preventScroll:true});
+    };
+    footer.append(confirm);
+   }
+  }
+  panel.replaceChildren(header,body,footer);
+  resize();
  }
 
  attachBackdropDismiss(dialog,stage);

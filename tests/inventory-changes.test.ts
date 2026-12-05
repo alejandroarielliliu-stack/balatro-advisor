@@ -50,6 +50,28 @@ test('OBS01b consumibles desconocidos: vacío explícito; no restaura historia o
  const empty=success(inventoryChanges(f.record,req(f.record,[{type:'confirm_empty'}],{target:'consumables'})));assert.deepEqual(empty.patch,{jokerContext:known({consumables:known([])})});
  const restored=success(inventoryChanges(f.record,req(f.record,[{type:'add',item:fool}],{target:'consumables',referenceRevision:0})));assert.deepEqual(restored.patch.jokerContext,known({consumables:known([fool])}));
 });
+test('OBS01b confirma una bandeja no vacía en una sola corrección',()=>{
+ const f=fixture(),current=f.record.state.observed.jokerContext;
+ assert.equal(current?.status,'known');if(current?.status!=='known')return;
+ f.record=success(f.store.correct({confirmationId:'unknown-tray',confirmed:true,expected:analysisBinding(f.record.state),updatedAt:date,patch:{
+  jokerContext:known({...current.value,consumables:unknown}),
+ },reason:'La bandeja está por confirmar.'}));
+ const planet={instanceId:'earth-a',catalogId:'c_earth',kind:'planet',edition:'negative',sellValue:3};
+ const operation={type:'confirm_inventory',items:[fool,planet]};
+ const options={target:'consumables'};
+ const before=f.memory.getItem(CONFIRMED_STORAGE_KEY);
+ for(const operations of [[operation,{type:'remove',instanceId:'earth-a'}],[{...operation,items:[fool,fool]}],[{...operation,items:[{...planet,kind:'spectral'}]}]]){
+  assert.equal(inventoryChanges(f.record,req(f.record,operations,options)).ok,false);
+  assert.equal(f.memory.getItem(CONFIRMED_STORAGE_KEY),before);
+ }
+ const result=success(inventoryChanges(f.record,req(f.record,[operation],options)));
+ assert.equal(f.memory.getItem(CONFIRMED_STORAGE_KEY),before);
+ assert.deepEqual(result.patch,{jokerContext:known({...current.value,consumables:known([fool,planet])})});
+ const saved=apply(f,[operation],options);
+ assert.equal(saved.history.length,f.record.history.length+1);
+ assert.deepEqual(saved.state.observed.money,f.record.state.observed.money);
+ assert.equal(saved.history.at(-1)?.action,null);
+});
 test('OBS01b consumibles incompatibles, IDs duplicados, lista vacía mezclada y retirada ausente se rechazan',()=>{
  const f=fixture();for(const ops of [[{type:'add',item:{...fool,kind:'spectral'}}],[{type:'add',item:{...fool,catalogId:'c_locked'}}],[{type:'add',item:fool},{type:'add',item:fool}],[{type:'confirm_empty'},{type:'add',item:fool}],[{type:'remove',instanceId:'missing'}]])assert.equal(inventoryChanges(f.record,req(f.record,ops,{target:'consumables'})).ok,false);
 });

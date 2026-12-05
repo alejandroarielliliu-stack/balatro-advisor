@@ -550,6 +550,111 @@ try{
  assert.equal(await raw(fb),beforeFallback,'The shop recommendation does not save a purchase');
  await fallback.context.close();pass('unsupported-boss-falls-back-to-an-actionable-visible-shop-recommendation');
 
+ // Screenshot regression: $15, Red Card, Earth, Crystal Ball and two packs.
+ // Nothing in the tray was observed and the next boss is still unknown.
+ const reported=JSON.parse(shopFixture(true));
+ const reportedOffer=(offerId,catalogId,label,price,kind)=>({offerId,catalogId,label,kind,price:known(price),edition:known('base'),stickers:known([])});
+ for(const state of [reported.state,reported.initialState]){
+  state.observed.money=known(15);
+  state.observed.shop=known({shopId:'reported-shelf',ignoredOtherOffers:[],
+   cardOffers:[reportedOffer('red-card','red_card','Tarjeta roja',5,'joker'),reportedOffer('earth','c_earth','Tierra',3,'unsupported')],
+   voucherOffers:[{offerId:'crystal-ball',catalogId:'v_crystal_ball',price:known(10)}],
+   packOffers:[{offerId:'celestial',catalogId:'celestial-normal',price:known(4)},{offerId:'standard',catalogId:'standard-normal',price:known(4)}]});
+  assert.equal(state.observed.jokerContext.value.consumables.status,'unknown');
+ }
+ const reportedShop=await session({width:1919,height:1080},JSON.stringify(reported),'reduce',false),rp=reportedShop.page;
+ await continueRun(rp);const beforeReportedAdvice=await raw(rp);
+ await shopAdviceReady(rp);
+ assert.match(await rp.locator('.blind-speech strong').innerText(),/ahorra|conserva/i);
+ assert.match(await rp.locator('.blind-speech p').innerText(),/si juegas Full, compra y usa Tierra por \$3.*\$12/i);
+ assert.equal(await raw(rp),beforeReportedAdvice,'The advice keeps all observations, including the unknown tray');
+ assert.equal(await rp.locator('.blind-speech p').evaluate(reason=>reason.scrollHeight<=reason.clientHeight+1),true,'The full advice fits alongside its buttons');
+ await rp.screenshot({path:dir+'/unknown-tray-advice-desktop.png'});
+ await rp.locator('#game-shop-advice-detail').click();
+ assert.match(await rp.locator('#game-shop-advice-title').innerText(),/Ahorra/);
+ assert.match(await rp.locator('#game-shop-advice-summary').innerText(),/Full, compra y usa Tierra/);
+ await rp.keyboard.press('Escape');
+ await rp.locator('[data-game-shop-offer="earth"]').click();
+ await rp.locator('#game-shop-consumable-use').click();
+ await rp.locator('#performed').check();
+ await rp.locator('#dialog-accept').click();await rp.locator('#confirmation').waitFor({state:'hidden'});
+ const usedEarth=await record(rp);
+ assert.equal(usedEarth.state.observed.money.value,12);
+ assert.equal(usedEarth.state.observed.jokerContext.value.consumables.status,'unknown');
+ assert.equal(usedEarth.state.observed.jokerContext.value.planetsUsed.status,'unknown');
+ assert.deepEqual(usedEarth.history.at(-1).action,{type:'buy_use_consumable',offerId:'earth'});
+ await reportedShop.context.close();pass('unknown-consumables-do-not-hide-actionable-advice-about-earth-or-the-rest-of-the-shop');
+
+ const assertOrderedPanels=async(dialog,selectors)=>{
+  const sections=[];
+  for(const selector of selectors){
+   const section=dialog.locator(selector);
+   await section.waitFor({state:'visible'});
+   const [box]=await section.evaluateAll(logicalBounds);
+   assert.ok(box.width>0&&box.height>0,selector+' has room for its controls');
+   sections.push(box);
+  }
+  for(let i=1;i<sections.length;i++){
+   assert.ok(sections[i-1].bottom<=sections[i].top+1,
+    selectors[i-1]+' overlaps '+selectors[i]+' '+JSON.stringify(sections));
+  }
+ };
+ const assertInside=async(box,container)=>{
+  const [a,b]=await Promise.all([box.boundingBox(),container.boundingBox()]);
+  assert.ok(a&&b&&a.x>=b.x-1&&a.y>=b.y-1&&a.x+a.width<=b.x+b.width+1&&a.y+a.height<=b.y+b.height+1,
+   'Section stays inside its panel '+JSON.stringify({content:a,panel:b}));
+ };
+ for(const {viewport,touch,name} of [
+  {viewport:{width:1919,height:1080},touch:false,name:'desktop'},
+  {viewport:{width:390,height:844},touch:true,name:'mobile'},
+ ]){
+  const layouts=await session(viewport,JSON.stringify(reported),'reduce',touch),lp=layouts.page;
+  await continueRun(lp);
+  const beforeInventory=await raw(lp),joker=lp.locator('#owned-joker-add-dialog');
+  await lp.locator('#blind-jokers-add').click();
+  await assertOrderedPanels(joker,['.shop-joker-heading','.shop-joker-grid','.shop-joker-pagination','.owned-add-controls']);
+  await assertInside(joker.locator('.owned-add-controls'),joker.locator('.owned-joker-add-panel'));
+  assert.equal(await joker.locator('#owned-joker-add-submit').isDisabled(),true,'Adding requires an explicit selection');
+  const cards=joker.locator('[data-add-joker-id]');
+  await cards.first().waitFor({state:'visible'});
+  assert.ok(await cards.count()<=15,'The gallery shows a single page at a time');
+  await assertInside(cards.last(),joker.locator('.shop-joker-grid'));
+  const initialPage=await joker.locator('#owned-joker-page').innerText();
+  await joker.locator('.shop-joker-pagination button').last().click();
+  assert.notEqual(await joker.locator('#owned-joker-page').innerText(),initialPage);
+  await joker.locator('#owned-joker-search').fill('Banner');
+  await joker.locator('[data-add-joker-id="banner"]').click();
+  assert.equal(await joker.locator('#owned-joker-add-submit').isEnabled(),true);
+  await joker.locator('#owned-joker-search').fill('');
+  await lp.screenshot({path:dir+'/owned-jokers-'+name+'.png'});
+  await lp.keyboard.press('Escape');await joker.waitFor({state:'hidden'});
+  assert.equal(await raw(lp),beforeInventory,'Browsing owned Jokers leaves the record unchanged');
+
+  const consumables=lp.locator('#owned-consumables-dialog');
+  await lp.locator('#blind-consumables-manage').click();
+  await assertOrderedPanels(consumables,['.owned-consumables-header','.owned-consumables-body','.owned-consumables-footer']);
+  await lp.screenshot({path:dir+'/owned-consumables-tray-'+name+'.png'});
+  await consumables.locator('#owned-consumable-open-catalog').click();
+  await consumables.locator('[data-collection-item="c_fool"]').waitFor({state:'visible'});
+  for(const section of ['.owned-consumables-header','.collection-well','.collection-pagination','.owned-consumables-footer']){
+   await assertInside(consumables.locator(section),consumables.locator('.owned-consumables-panel'));
+  }
+  await assertInside(consumables.locator('[data-collection-item]').last(),consumables.locator('.collection-well'));
+  await lp.screenshot({path:dir+'/owned-consumables-catalog-'+name+'.png'});
+  await consumables.locator('[data-collection-item="c_fool"]').click();
+  await consumables.locator('#owned-consumable-add-submit').click();
+  assert.equal(await raw(lp),beforeInventory,'Selecting cards stages them until the entire tray is confirmed');
+  await consumables.locator('#owned-consumables-confirm').click();
+  const registered=await record(lp);
+  assert.equal(registered.state.revision,reported.state.revision+1);
+  assert.deepEqual(registered.state.observed.jokerContext.value.consumables.value.map(item=>item.catalogId),['c_fool']);
+  assert.deepEqual(registered.state.observed.money,reported.state.observed.money);
+  assert.deepEqual(registered.state.observed.shop,reported.state.observed.shop);
+  assert.equal(registered.history.length,1);
+  await layouts.context.close();
+ }
+ pass('owned-inventory-galleries-fit-desktop-and-rotated-mobile-and-confirm-a-populated-tray-once');
+
  // The normal cashout/continue path begins with an unobserved shop, including the
  // legacy annotation for offers still pending. An unknown boss leaves room for an explicit plan.
  const guide=await session(desktop,shopFixture(true),'reduce',false),g=guide.page;await continueRun(g);

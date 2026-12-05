@@ -107,14 +107,31 @@ export function generationCardsDestroyed(state:GameState,cards:readonly Card[],s
   if(j.catalogId==='glass'){const n=cards.filter(c=>c.enhancement==='glass'&&shatteredIds.includes(c.instanceId)).length;if(n)update(s,j,'x100',counter(j,'x100')+75*n);}
  }
 }
+
+export function recordPlanetUse(state:GameState,used:Consumable,traces:Trace[],use:(id:string)=>void,preserveUnknownHistory=false):boolean{
+ const ctx=preserveUnknownHistory
+  ?state.observed.jokerContext?.status==='known'?state.observed.jokerContext.value:undefined
+  :context(state);
+ const history=ctx?.planetsUsed;
+ const recorded=history?.status==='known';
+ if(recorded&&ctx)ctx.planetsUsed=valueFact([...new Set([...history.value,used.catalogId])]);
+ else if(!preserveUnknownHistory){
+  if(!history)fail('$.observed.jokerContext.planetsUsed','unknown_data','Falta historial anterior de planetas.');
+  need(history,'$planetsUsed');
+ }
+ const scope={state,trace:traces,use};
+ for(const joker of physical(state))if(joker.catalogId==='constellation')update(scope,joker,'x100',counter(joker,'x100')+10);
+ return recorded;
+}
 function destroyCards(s:Scope,cards:readonly Card[]){const ids=new Set(cards.map(c=>c.instanceId));const original=deck(s.state);const removed=original.filter(c=>ids.has(c.instanceId));if(removed.length!==ids.size)fail('$cards','unknown_card','Destrucción contiene cartas fuera del mazo.');s.state.observed.deck=valueFact({cards:original.filter(c=>!ids.has(c.instanceId))});for(const c of removed)trace(s,'Carta destruida',{cardId:c.instanceId});generationCardsDestroyed(s.state,removed,[],s.trace,s.use);}
 
 export function generationEvent(input:FullEventInput,effective?:readonly JokerInstance[]):void{
  if(input.stage==='use_consumable'){
-  const used=input.consumable;if(!used)fail('$event.consumable','unknown_data','Falta consumible usado.');const ctx=context(input.state);
+  const used=input.consumable;if(!used)fail('$event.consumable','unknown_data','Falta consumible usado.');
+  if(used.kind==='planet'){recordPlanetUse(input.state,used,input.trace,input.use);return;}
+  const ctx=context(input.state);
   if(used.kind==='tarot'){if(!ctx.tarotsUsed)fail('$.observed.jokerContext.tarotsUsed','unknown_data','Falta historial anterior de Tarot.');ctx.tarotsUsed=valueFact(need(ctx.tarotsUsed,'$tarotsUsed')+1);trace(input,'Tarot usado',{catalogId:used.catalogId,tarotsUsed:need(ctx.tarotsUsed,'$tarotsUsed')});}
-  const jokers=used.kind==='planet'||used.catalogId==='c_hanged_man'?physical(input.state):[];
-  if(used.kind==='planet'){if(!ctx.planetsUsed)fail('$.observed.jokerContext.planetsUsed','unknown_data','Falta historial anterior de planetas.');ctx.planetsUsed=valueFact([...new Set([...need(ctx.planetsUsed,'$planetsUsed'),used.catalogId])]);for(const j of jokers)if(j.catalogId==='constellation')update(input,j,'x100',counter(j,'x100')+10);}
+  const jokers=used.catalogId==='c_hanged_man'?physical(input.state):[];
   if(used.catalogId==='c_hanged_man'&&jokers.some(j=>j.catalogId==='glass')){if(input.cards.length<1||input.cards.length>2)fail('$event.cards','unknown_data','The Hanged Man necesita una o dos cartas objetivo para evaluar Glass Joker.');const glasses=input.cards.filter(c=>c.enhancement==='glass').length;for(const j of jokers)if(j.catalogId==='glass'&&glasses)update(input,j,'x100',counter(j,'x100')+75*glasses);}
   return;
  }

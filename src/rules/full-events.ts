@@ -109,7 +109,7 @@ export function applyGameEvent(input:unknown,event:GameEvent,mutation:Mutation,o
     const targets=event.targetCardIds?selectedCards(state,ids(event.targetCardIds,'$event.targetCardIds')):[];
     const beforeDeck=event.correction?.cards?deckCards(state).map(c=>structuredClone(c)):undefined,beforeJokers=structuredClone(need(state.observed.jokers,'$.observed.jokers'));
     items.splice(index,1);const e=scope('use_consumable',targets);e.consumable=used;
-    if(ownHand)applyPlanetUse(state,used,trace,use,event.choices);
+    if(ownHand)applyPlanetUse(state,used,trace,use);
     else {
      generationEvent(e);
      applyCorrection(state,event.correction!,trace);

@@ -1,11 +1,11 @@
-import {filterCollection,normalizeSearch,rarityNames} from '../catalog/collection.js';
-import type {JokerCollection,JokerReference} from '../catalog/collection.js';
-import {ALL_JOKER_FACTS} from '../catalog/all-joker-facts.js';
+import {rarityNames} from '../catalog/collection.js';
+import type {JokerReference} from '../catalog/collection.js';
 import {counterSpecs,initialCounters} from '../catalog/joker-counters.js';
 import type {CounterSpec} from '../catalog/joker-counters.js';
 import type {Fact} from '../state/model.js';
 import {jokerArt,loadJokerCatalog as catalog,resizeCollectionStage} from './collection.js';
 import {COLLECTION_EDITIONS,collectionArt} from './collection-data.js';
+import {createJokerPickerGallery,jokerPickerCatalogId} from './joker-picker-gallery.js';
 import {jokerStickerArt} from './joker-sticker-art.js';
 
 export interface ShopJokerDraft {
@@ -22,7 +22,6 @@ export interface ShopJokerPickerOptions {
 }
 const editions:Record<string,string>={base:'Base',foil:'Laminada',holographic:'Holográfica',polychrome:'Policroma',negative:'Negativa',unknown:'Desconocida'};
 const stickerNames:Record<string,string>={eternal:'Eterno',perishable:'Perecedero',rental:'Alquiler',unknown:'Desconocidas'};
-const engineIds=new Map(Object.entries(ALL_JOKER_FACTS).map(([id,joker])=>[joker.artId,id]));
 const element=<K extends keyof HTMLElementTagNameMap>(tag:K,text='',className='')=>{
  const node=document.createElement(tag);node.textContent=text;node.className=className;return node;
 };
@@ -52,7 +51,7 @@ export function previewShopJoker(offer:ShopJokerDraft,trigger:HTMLElement):()=>v
  let active=true,preview:HTMLElement|undefined;
  void catalog().then(data=>{
   if(!active||!trigger.isConnected||document.getElementById('shop-joker-inline'))return;
-  const joker=data.jokers.find(item=>(engineIds.get(item.id)??item.engineId??item.id)===offer.catalogId);if(!joker)return;
+  const joker=data.jokers.find(item=>jokerPickerCatalogId(item)===offer.catalogId);if(!joker)return;
   preview=jokerInfo(joker,offer);preview.classList.add('shop-joker-preview');preview.id='shop-joker-preview';preview.setAttribute('role','tooltip');
   trigger.setAttribute('aria-describedby',preview.id);trigger.parentElement?.append(preview);
  }).catch(()=>{/* A failed preview never blocks selecting or recording an offer. */});
@@ -74,7 +73,7 @@ export function openShopJokerPicker(options:ShopJokerPickerOptions,trigger?:HTML
  panel.tabIndex=-1;stage.append(panel);dialog.append(stage);
  const original=options.offer?structuredClone(options.offer):undefined;
  let draft:ShopJokerDraft=original?structuredClone(original):{offerId:crypto.randomUUID(),catalogId:'',price:null,edition:'base',stickers:[]};
- let data:JokerCollection|null=null,page=0,query='',rarity='',chosen:JokerReference|undefined,modifier:'edition'|'stickers'|'counters'|null=null;
+ let chosen:JokerReference|undefined,modifier:'edition'|'stickers'|'counters'|null=null;
  let error:HTMLElement|undefined;
  let modifierPicker:HTMLDialogElement|undefined;
  const initialHash=location.hash;
@@ -115,53 +114,21 @@ export function openShopJokerPicker(options:ShopJokerPickerOptions,trigger?:HTML
   dialog.close();
  };
  const select=(joker:JokerReference)=>{
-  const id=engineIds.get(joker.id)??joker.engineId??joker.id;
+  const id=jokerPickerCatalogId(joker);
   if(draft.catalogId!==id){delete draft.counters;draft.price=null;draft.edition='base';draft.stickers=[];}
   draft.catalogId=id;chosen=joker;modifier=null;calculatePrice();
   finish(()=>options.save(structuredClone(draft)));
  };
- function renderGallery(){
+ function renderGallery(jokers:readonly JokerReference[]){
   dialog.dataset.mode='gallery';resize();
   modifier=null;panel.className='shop-joker-panel shop-joker-gallery';panel.removeAttribute('id');
-  const heading=element('div','','shop-joker-heading'),title=element('h2','Comodines');
   const closeButton=button('Cerrar','shop-joker-close',close);closeButton.id='game-shop-close';
-  const search=element('input');search.id='shop-joker-search';search.type='search';search.value=query;search.placeholder='Nombre o efecto';search.setAttribute('aria-label','Buscar comodín por nombre o efecto');
-  const filters=element('div','','shop-joker-filters');filters.setAttribute('role','group');filters.setAttribute('aria-label','Rareza de los comodines');
-  const rarityButtons=new Map<string,HTMLButtonElement>();
-  for(const [value,name] of [['','Todos'] as const,...Object.entries(rarityNames)]){
-   const filter=button(value?name.charAt(0):name,'shop-joker-rarity-filter',()=>{
-    if(rarity===value)return;
-    rarity=value;page=0;draw();
-   });
-   filter.dataset.rarity=value;filter.setAttribute('aria-label',name);filter.title=name;
-   rarityButtons.set(value,filter);filters.append(filter);
-  }
-  heading.append(title,search,filters,closeButton);
-  const grid=element('div','','shop-joker-grid');grid.setAttribute('aria-label','Comodines de la colección');
-  const pagination=element('div','','shop-joker-pagination'),previous=button('‹','shop-joker-arrow',()=>{page--;draw();}),next=button('›','shop-joker-arrow',()=>{page++;draw();}),pageLabel=element('span','','shop-joker-page');
-  previous.id='shop-joker-prev';next.id='shop-joker-next';pageLabel.id='shop-joker-page';pageLabel.setAttribute('role','status');
-  previous.setAttribute('aria-label','Página anterior');next.setAttribute('aria-label','Página siguiente');pagination.append(previous,pageLabel,next);
+  const gallery=createJokerPickerGallery({prefix:'shop-joker',title:'Comodines',close:closeButton,cardData:'shopJoker',choose:select});
+  gallery.setJokers(jokers);
   const back=button('Volver','shop-joker-back',close);
   const footer=element('div','','shop-joker-footer');footer.append(back);
   error=element('p','','shop-joker-error');error.id='game-shop-editor-error';error.setAttribute('role','alert');
-  panel.replaceChildren(heading,grid,pagination,footer,error);
-  function draw(){
-   for(const [value,filter] of rarityButtons)filter.setAttribute('aria-pressed',String(rarity===value));
-   const term=normalizeSearch(query).trim();
-   const matching=filterCollection(data?.jokers??[],'',rarity).filter(joker=>{
-    if(!term)return true;
-    const fields=[joker.id,engineIds.get(joker.id),joker.names.es,joker.names.en,joker.localization.es.description,joker.localization.en.description];
-    return normalizeSearch(fields.join(' ')).includes(term);
-   });
-   const pages=Math.max(1,Math.ceil(matching.length/15));page=(page+pages)%pages;grid.replaceChildren();pageLabel.textContent=`Página ${page+1}/${pages}`;
-   previous.disabled=next.disabled=pages===1;
-   for(const joker of matching.slice(page*15,(page+1)*15)){
-    const card=button('','shop-joker-card',()=>select(joker));card.dataset.shopJoker=engineIds.get(joker.id)??joker.engineId??joker.id;card.dataset.rarity=String(joker.rarity);
-    card.setAttribute('aria-label',joker.names.es+' · '+joker.names.en);card.append(jokerArt(joker.id,joker.names.es));grid.append(card);
-   }
-   if(!matching.length)grid.append(element('p','Sin coincidencias.','shop-joker-empty'));
-  }
-  search.oninput=()=>{query=search.value;page=0;draw();};draw();
+  panel.replaceChildren(gallery.heading,gallery.grid,gallery.pagination,footer,error);
   panel.querySelector<HTMLElement>('[data-shop-joker]')?.focus({preventScroll:true});
  }
  function renderDetail(){
@@ -297,9 +264,9 @@ export function openShopJokerPicker(options:ShopJokerPickerOptions,trigger?:HTML
  resize();window.addEventListener('resize',resize);window.addEventListener('hashchange',onRoute);
  panel.append(element('p','Cargando comodines…','shop-joker-loading'),button('Cerrar','shop-joker-back',close));
  const load=()=>{panel.replaceChildren(element('p','Cargando comodines…','shop-joker-loading'),button('Cerrar','shop-joker-back',close));void catalog().then(collection=>{
-  if(!dialog.open)return;data=collection;
-  const selected=original?data.jokers.find(joker=>(engineIds.get(joker.id)??joker.engineId??joker.id)===original.catalogId):undefined;
-  if(selected){chosen=selected;renderDetail();}else renderGallery();
+  if(!dialog.open)return;
+  const selected=original?collection.jokers.find(joker=>jokerPickerCatalogId(joker)===original.catalogId):undefined;
+  if(selected){chosen=selected;renderDetail();}else renderGallery(collection.jokers);
  }).catch(()=>{
   if(!dialog.open)return;panel.replaceChildren(element('p','No se pudo cargar la colección.','shop-joker-error'),button('Reintentar','shop-joker-back',load),button('Cerrar','shop-joker-back',close));
  });};

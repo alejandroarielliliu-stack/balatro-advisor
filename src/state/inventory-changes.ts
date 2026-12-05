@@ -11,7 +11,8 @@ import {CONSUMABLE_KINDS} from '../catalog/generation-jokers.js';
 import {currentDeckCards} from './deck-material.js';
 const fields=object({},{rank:enumeration(...RANKS),suit:enumeration('S','H','D','C'),edition:text(),enhancement:text(),seal:text(),extraChips:integer(),debuff:boolean});
 const cardOperation=union(object({type:enumeration('add'),card:cardSchema}),union(object({type:enumeration('remove'),instanceId:text()}),object({type:enumeration('update'),instanceId:text(),changes:fields})));
-const consumableOperation=union(object({type:enumeration('add'),item:consumableSchema}),union(object({type:enumeration('remove'),instanceId:text()}),union(object({type:enumeration('update'),instanceId:text(),changes:object({},{edition:enumeration('base','negative'),sellValue:integer(0)})}),object({type:enumeration('confirm_empty')}))));
+const confirmConsumables=union(object({type:enumeration('confirm_empty')}),object({type:enumeration('confirm_inventory'),items:array(consumableSchema,100)}));
+const consumableOperation=union(object({type:enumeration('add'),item:consumableSchema}),union(object({type:enumeration('remove'),instanceId:text()}),union(object({type:enumeration('update'),instanceId:text(),changes:object({},{edition:enumeration('base','negative'),sellValue:integer(0)})}),confirmConsumables)));
 export type CardOperation=Infer<typeof cardOperation>;
 export type ConsumableOperation=Infer<typeof consumableOperation>;
 const common={expectedRevision:integer(0),confirmUnchangedOthers:boolean,discardSavedScenarios:boolean};
@@ -59,13 +60,15 @@ export function inventoryChanges(input:unknown,requestInput:unknown):Result<Inve
   const jokers=invalidateDeckGrowth(current.observed.jokers,{added:request.operations.some(o=>o.type==='add'),removed:request.operations.some(o=>o.type==='remove'),changed:request.operations.some(o=>o.type==='update')});
   if(JSON.stringify(jokers)!==JSON.stringify(current.observed.jokers))patch.jokers=jokers;
  }else{
-  const empty=request.operations.some(o=>o.type==='confirm_empty');
-  if(empty&&request.operations.length!==1)return fail('invalid_sequence','Confirmar una lista vacía debe hacerse sin otras operaciones.');
-  const ctx=source.observed.jokerContext,items=empty?[]:ctx?.status==='known'&&ctx.value.consumables?.status==='known'?structuredClone(ctx.value.consumables.value):undefined;
-  if(!items)return fail('unknown_consumables','No se conoce el inventario de referencia. Confirma una lista vacía solo si realmente no tienes consumibles.');
+  const confirmed=request.operations.find(op=>op.type==='confirm_empty'||op.type==='confirm_inventory');
+  if(confirmed&&request.operations.length!==1)return fail('invalid_sequence','Confirma la bandeja completa en una sola operación.');
+  const tray=source.observed.jokerContext;
+  const observed=tray?.status==='known'&&tray.value.consumables?.status==='known'?tray.value.consumables.value:undefined;
+  const items=structuredClone(confirmed?.type==='confirm_empty'?[]:confirmed?.type==='confirm_inventory'?confirmed.items:observed);
+  if(!items)return fail('unknown_consumables','Confirma qué consumibles hay en la bandeja antes de registrar cambios individuales.');
   if(new Set(items.map(c=>c.instanceId)).size!==items.length)return fail('duplicate_id','El inventario de referencia contiene IDs repetidos; no se puede distinguir qué copia cambió.');
   for(const op of request.operations){
-   if(op.type==='confirm_empty')continue;
+   if(op.type==='confirm_empty'||op.type==='confirm_inventory')continue;
    if(op.type==='add'){if(items.some(c=>c.instanceId===op.item.instanceId))return fail('duplicate_id','El consumible añadido necesita un ID nuevo.');items.push(structuredClone(op.item));}
    else{const index=items.findIndex(c=>c.instanceId===op.instanceId);if(index<0)return fail('missing_consumable','El consumible ya no existe en esta lista.');
     if(op.type==='remove')items.splice(index,1);else{if(!Object.keys(op.changes).length)return fail('empty_changes','Indica qué cambió en el consumible.');Object.assign(items[index]!,structuredClone(op.changes));}}

@@ -18,17 +18,18 @@ dialog.shop-joker-picker {
 .shop-joker-gallery input[type="search"] {height:30px;flex:1;min-width:0;min-height:0;margin:0;padding:3px 7px;border:2px solid #8da1a0;border-radius:6px;background:#1c3338;color:#fff7e5;font:16px/1 'Balatro Pixel',monospace}
 .shop-joker-filters {display:flex;flex:none;gap:4px}
 .shop-joker-filters .shop-joker-rarity-filter {height:30px;min-width:26px;padding:2px 6px;border-radius:5px;background:var(--shop-rarity-color,#aebfc4);color:#132b30;font:18px/1 'Balatro Pixel',monospace;box-shadow:0 3px #203239}
-.shop-joker-rarity-filter:hover:not(:disabled) {background:var(--shop-rarity-color,#aebfc4);filter:brightness(1.12)}
+.shop-joker-panel button.shop-joker-rarity-filter:hover:not(:disabled) {background:var(--shop-rarity-color,#aebfc4);filter:brightness(1.12)}
 .shop-joker-rarity-filter[aria-pressed="true"] {box-shadow:inset 0 0 0 2px #fff8e7,0 3px #203239}
 .shop-joker-grid {height:362px;margin-top:12px;padding:8px;background:#1a2d32;border:3px solid #15282c;border-radius:10px;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));grid-template-rows:repeat(3,minmax(0,1fr));gap:7px 6px;align-items:center;justify-items:center;box-shadow:inset 0 3px #10252a}
 .shop-joker-card {position:relative;display:block;width:85px;height:112px;padding:0;background:none;box-shadow:none;transform:rotate(-2deg)}
 .shop-joker-card:nth-child(3n+2) {transform:rotate(2deg)}
 .shop-joker-card:nth-child(4n) {transform:rotate(3deg)}
-.shop-joker-card:hover:not(:disabled) {background:none;transform:translateY(-4px);filter:brightness(1.1)}
+.shop-joker-panel button.shop-joker-card:hover:not(:disabled) {background:none;transform:translateY(-4px);filter:brightness(1.1)}
 .shop-joker-card>.joker-art {display:block;width:142px;height:190px;transform:scale(.59);transform-origin:top left;filter:drop-shadow(2px 3px #071e2680)}
 .shop-joker-pagination {height:42px;margin-top:10px;display:flex;align-items:center;justify-content:center;gap:7px}
 .shop-joker-arrow,.shop-joker-page {height:35px;display:grid;place-items:center;background:#ff4d44;box-shadow:0 4px #b63733;border-radius:7px;color:white;font:23px/1 'Balatro Pixel',monospace}
 .shop-joker-arrow {width:52px;font-size:30px}
+.shop-joker-gallery button:is(.shop-joker-arrow,.shop-joker-close):hover:not(:disabled) {background:#ff685b}
 .shop-joker-arrow:disabled {opacity:.45;cursor:default}
 .shop-joker-page {width:210px}
 .shop-joker-footer {display:flex;align-items:center;gap:8px;margin-top:9px}

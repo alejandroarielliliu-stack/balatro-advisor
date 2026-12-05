@@ -1959,109 +1959,110 @@ dialog.balatro-modal-dialog::backdrop {
   font-size: 18px;
 }
 
-/* Add Owned Joker modal */
-.owned-joker-add-panel {
-  width: 620px;
-  height: 516px;
-  padding: 14px 18px 16px;
-}
-.owned-add-body {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 9px;
-}
-.owned-add-search {
-  width: 100%;
-  min-height: 0;
-  height: 36px;
-  padding: 4px 10px;
-  border: 2px solid #6a8489;
-  border-radius: 8px;
-  background: #16262a;
-  color: #fff8e7;
-  font: 18px/1 'Balatro Pixel', monospace;
-}
-.owned-add-grid {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
-  overscroll-behavior: contain;
+/* Owned inventory uses in-flow headers and footers so the cards remain inside the panel. */
+.owned-joker-panel {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 7px;
-  padding: 8px;
-  border: 2px solid #162428;
-  border-radius: 10px;
-  background: #1a282c;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  gap: 10px;
 }
-.balatro-modal-panel button.owned-add-choice {
-  min-height: 0;
-  padding: 6px 5px;
-  border: 2px solid #3c535a;
-  border-radius: 8px;
-  background: #25383e;
-  box-shadow: none;
-  color: #e6f0f2;
-  font: 14px/1.05 'Balatro Pixel', monospace;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
-  text-align: center;
-  cursor: pointer;
+.owned-joker-panel .balatro-sub-header {
+  position: static;
+  transform: none;
 }
-.balatro-modal-panel button.owned-add-choice:hover:not(:disabled) {
-  background: #314950;
-  border-color: #88a7b0;
+.owned-joker-panel button.balatro-modal-back,
+.owned-consumables-footer button.balatro-modal-back {
+  position: static;
+  width: auto;
 }
-.balatro-modal-panel button.owned-add-choice[aria-pressed="true"] {
-  background: #254840;
-  border-color: #4df294;
-  color: #ffffff;
+.shop-joker-gallery.owned-joker-add-panel {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto auto;
+  gap: 8px;
+  width: 596px;
+  height: 574px;
+  padding: 13px 14px 17px;
 }
-.owned-add-choice-art {
-  display: block;
-  width: 44px;
-  height: 59px;
-  flex-shrink: 0;
+.owned-joker-add-panel .shop-joker-grid {
+  height: auto;
+  margin: 0;
+  overflow: clip;
 }
-.owned-add-choice-art .joker-art {
-  display: block;
-  width: 142px;
-  height: 190px;
-  transform: scale(.31);
-  transform-origin: top left;
+.owned-joker-add-panel .shop-joker-heading h2 {
+  flex: none;
+  white-space: nowrap;
+}
+.owned-joker-add-panel .shop-joker-pagination {
+  margin: 0;
+}
+.owned-joker-add-panel button.shop-joker-card {
+  width: 78px;
+  height: 104px;
+}
+.owned-joker-add-panel .shop-joker-card > .joker-art {
+  transform: scale(.55);
+}
+.owned-joker-add-panel button.shop-joker-card[aria-pressed="true"] {
+  outline: 3px solid #60eaa1;
+  outline-offset: 3px;
+  border-radius: 5px;
 }
 .owned-add-controls {
   display: grid;
-  grid-template-columns: 1fr 110px auto;
-  gap: 8px;
+  grid-template-columns: minmax(0, 1fr) 125px 88px auto;
+  gap: 6px 10px;
   align-items: end;
 }
+.owned-add-controls .balatro-modal-error {
+  grid-column: 1 / -1;
+}
+.owned-add-selection {
+  align-self: center;
+  min-width: 0;
+  margin: 0;
+  padding: 0 6px;
+  overflow: hidden;
+  color: #fff7df;
+  font-size: 21px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .balatro-modal-panel .owned-add-controls button.balatro-modal-btn {
-  min-height: 0;
-  height: 36px;
-  padding: 0 16px;
+  height: 34px;
   font-size: 19px;
 }
 
-/* Owned Consumables modal */
 .owned-consumables-panel {
   width: 628px;
-  height: 526px;
-  padding: 14px 18px 16px;
+  padding: 16px 18px 20px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+.owned-consumables-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.owned-consumables-header h2 {
+  margin: 0;
+  font: 30px/1 'Balatro Pixel', monospace;
+}
+.owned-consumables-count {
+  padding: 4px 9px;
+  border-radius: 6px;
+  background: #20333b;
+  color: #cff6df;
+  font-size: 23px;
 }
 .owned-consumables-body {
-  flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 9px;
 }
 .owned-consumables-list {
-  flex: 1;
+  max-height: 340px;
   min-height: 0;
   overflow: auto;
   overscroll-behavior: contain;
@@ -2073,21 +2074,71 @@ dialog.balatro-modal-dialog::backdrop {
   border-radius: 10px;
   background: #1a282c;
 }
-.owned-consumables-empty {
-  flex: 1;
+.owned-consumables-footer {
   display: flex;
-  flex-direction: column;
   align-items: center;
-  justify-content: center;
-  gap: 10px;
-  padding: 16px;
-  text-align: center;
+  gap: 8px;
 }
-.owned-consumables-empty p,
+.owned-consumables-footer button.balatro-modal-back {
+  flex: 1;
+  height: 36px;
+  font-size: 21px;
+}
+.owned-consumables-footer button.balatro-modal-btn {
+  height: 36px;
+}
 .owned-empty-note {
   margin: 0;
-  font: 18px/1.15 'Balatro Pixel', monospace;
-  color: #cde0e4;
+  padding: 8px;
+  font: 19px/1.15 'Balatro Pixel', monospace;
+  color: #dfecef;
+}
+.owned-consumables-panel .collection-panel.owned-consumable-catalog {
+  position: static;
+  translate: none;
+  width: auto;
+  height: auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 7px;
+  border: 0;
+  box-shadow: none;
+  background: transparent;
+}
+.owned-consumables-panel .owned-consumable-catalog::after {
+  display: none;
+}
+.owned-consumables-panel .owned-consumable-catalog .collection-well {
+  position: static;
+  height: 264px;
+}
+.owned-consumables-panel .owned-consumable-catalog .collection-pagination {
+  position: static;
+}
+.collection-panel.owned-consumable-catalog :is(.collection-item, .collection-item-art) {
+  width: 84px;
+  height: 113px;
+  --collection-art-width: 84px;
+}
+.owned-consumable-detail {
+  display: grid;
+  grid-template-columns: 130px minmax(0, 1fr);
+  align-items: start;
+  gap: 14px;
+}
+.owned-consumable-portrait {
+  display: grid;
+  place-items: center;
+  min-height: 150px;
+  border: 2px solid #162428;
+  border-radius: 9px;
+  background: #1a282c;
+  --collection-art-width: 91px;
+}
+.owned-consumable-description {
+  margin: 0;
+  font-size: 19px;
+  line-height: 1.17;
 }
 .owned-consumable-row {
   display: grid;
@@ -2184,11 +2235,18 @@ dialog.balatro-modal-dialog::backdrop {
 }
 .owned-consumable-add-fields {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 108px 74px auto;
-  gap: 6px;
+  grid-template-columns: minmax(0, 1fr) 105px;
+  gap: 9px;
   align-items: center;
 }
-.balatro-modal-panel .owned-consumable-add-fields button.balatro-modal-btn {
+.owned-consumable-add-fields label {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  font: 17px/1 'Balatro Pixel', monospace;
+}
+.balatro-modal-panel .owned-consumable-add button.balatro-modal-btn {
+  align-self: start;
   min-height: 0;
   height: 34px;
   padding: 0 11px;
@@ -2208,6 +2266,7 @@ dialog.balatro-modal-dialog::backdrop {
 .owned-tarot-card-grid {
   flex: 1;
   min-height: 0;
+  max-height: 310px;
   overflow: auto;
   overscroll-behavior: contain;
   display: flex;

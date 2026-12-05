@@ -1,10 +1,12 @@
 import {BOOSTER_CATALOG} from '../catalog/booster-catalog.js';
 import {deckDefinition} from '../catalog/decks.js';
 import {interestCap} from '../catalog/economy-vouchers.js';
+import {HAND_NAMES} from '../catalog/initial.js';
 import {nextBlindAfter} from '../run/progress.js';
 import {valueFact} from '../rules/core.js';
 import {creditLimit} from '../rules/economic-jokers.js';
 import {applyPackAction} from '../rules/pack-shop.js';
+import {PLANET_HANDS} from '../rules/planet.js';
 import {applyShopAction,shopPurchaseInstanceId} from '../rules/shop.js';
 import {selectionScenarioState} from '../rules/tags.js';
 import {applyVoucherPurchase} from '../rules/voucher-shop.js';
@@ -23,7 +25,7 @@ import {VOUCHER_CATALOG} from '../catalog/voucher-catalog.js';
 import {evaluateShopContext,recordedShopSnapshot} from './shop-context.js';
 import type {ShopOption,ShopPlan} from './shop-context.js';
 
-export const RUN_DIAGNOSIS_POLICY='run-diagnosis-1.2';
+export const RUN_DIAGNOSIS_POLICY='run-diagnosis-1.3';
 export type RunPriority='survival'|'consistency'|'economy'|'scaling'|'optimization';
 type Samples=32|64|128;
 type Estimate=Extract<BlindSurvivalEstimate,{status:'estimated'}>;
@@ -385,7 +387,7 @@ function preferFewerSalesAndMoreCash(a:RatedPlan,b:RatedPlan):number {
 }
 
 function missingShopInput(state:GameStateV02):ShopFollowUp|null {
- const {money,jokers,jokerContext}=state.observed;
+ const {money,jokers}=state.observed;
  if(money.status==='unknown')return {kind:'compare',title:'Actualiza el saldo',reason:'Registra el dinero que tienes para comparar qué puedes comprar.'};
  if(jokers.status==='unknown')return {kind:'compare',title:'Registra tus comodines',reason:'Confirma cuáles tienes o que sus espacios están vacíos.'};
  const shelf=value(state.observed.shop);
@@ -403,8 +405,6 @@ function missingShopInput(state:GameStateV02):ShopFollowUp|null {
    :'Falta calcular el precio de '+name+'. '+price.reason;
   return {kind:'compare',title:'Revisa el precio',reason};
  }
- if(value(jokerContext)?.consumables?.status==='unknown'&&shelf.cardOffers.some(offer=>offer.kind!=='joker'&&!offer.card))
-  return {kind:'compare',title:'Revisa tu bandeja',reason:'Confirma tus consumibles actuales para evaluar si cabe guardar esta carta.'};
  return null;
 }
 
@@ -423,7 +423,7 @@ function recommendedPlan(state:GameStateV02,base:RatedPlan,ranked:RatedPlan[],in
   return hold('Pasa a la siguiente ronda. Tu equipo ganó con manos de sobra en '+winsWithSpareHand+' de '+samples+' pruebas y las ofertas evaluadas no muestran una mejora clara.');
  }
  if(leader===base)return incomplete
-  ?compare('Guarda el dinero por ahora','Conservar es la mejor opción evaluada. Completa las ofertas visibles antes de salir.')
+  ?compare('Guarda el dinero por ahora','Conservar el saldo fue la mejor opción entre las simuladas.')
   :hold('Conserva el dinero. Ningún plan comparable mejora el margen y el saldo.');
  const close=keepingIsClose||!!other&&comparablePlans(leader,other);
  // With a fragile baseline, break close calls among viable upgrades. Avoid
@@ -472,12 +472,34 @@ function bestSearch(reveals:ShopReveal[],objective:ShopPlan|undefined):ShopRecom
  return {kind:'reroll',reason:renewal.reason+' '+renewal.nextObservation};
 }
 
+function availableDirectUses(state:GameStateV02,plans:ShopSequencePlan[],objective:ShopPlan|undefined){
+ const shelf=value(state.observed.shop);
+ return plans.flatMap(plan=>{
+  const [action]=plan.actions,balance=plan.balances.at(-1);
+  if(plan.actions.length!==1||action?.type!=='buy_use_consumable'||typeof balance!=='number')return [];
+  if(objective?.purchaseReserve!==undefined&&balance<objective.purchaseReserve)return [];
+  const offer=shelf?.cardOffers.find(item=>item.offerId===action.offerId),price=value(offer?.price);
+  if(!offer||price===undefined)return [];
+  return [{id:offer.offerId,title:offer.label,hand:PLANET_HANDS[offer.catalogId],price,balance}];
+ });
+}
+
 /** Keep the purchase advice usable when the next blind can't be simulated. */
 function recommendVisibleShop(state:GameStateV02,plans:ShopSequencePlan[],reveals:ShopReveal[],objective?:ShopPlan):ShopRecommendation {
  const missing=missingShopInput(state),shelf=value(state.observed.shop);
  if(objective?.need==='save')return {kind:'hold',reason:'Pasa a la siguiente ronda y conserva el saldo para otra tienda.'};
  if(state.observed.money.status==='unknown'||state.observed.jokers.status==='unknown'||!shelf)
   return missing??{kind:'compare',title:'Completa las ofertas',reason:'Registra los artículos visibles para comparar la tienda.'};
+
+ const money=state.observed.money.value,direct=availableDirectUses(state,plans,objective);
+ // Immediate net income is measurable even when the boss or its effect is unknown.
+ const income=direct.filter(offer=>offer.balance>money).sort((a,b)=>b.balance-a.balance);
+ const bestIncome=income[0];
+ if(objective?.need!=='score'&&bestIncome&&income[1]?.balance!==bestIncome.balance){
+  return {kind:'plan',title:'Compra y usa '+bestIncome.title,moneyAfter:bestIncome.balance,partial:true,
+   reason:`Pagas $${bestIncome.price} y ganas $${bestIncome.balance-money} netos al usarla directamente.`,
+   visiblePurchase:{offerId:bestIncome.id,kind:'consumable'}};
+ }
 
  const purchases=new Map(plans.flatMap(plan=>{
   const action=plan.actions[0],balance=plan.balances.at(-1);
@@ -509,6 +531,10 @@ function recommendVisibleShop(state:GameStateV02,plans:ShopSequencePlan[],reveal
  if(missing)return missing;
  const freeReroll=reveals.find(reveal=>reveal.kind==='reroll'&&reveal.price===0&&reveal.conditional);
  if(freeReroll)return {kind:'reroll',reason:'Renueva por $0 y registra las cartas nuevas para volver a comparar.'};
+ const planets=direct.filter(offer=>offer.hand!==undefined),planet=planets[0];
+ if(objective?.need!=='economy'&&planets.length===1&&planet?.hand){
+  return {kind:'hold',reason:`Guarda los $${money}. Si juegas ${HAND_NAMES[planet.hand]}, compra y usa ${planet.title} por $${planet.price}. Te quedan $${planet.balance}.`};
+ }
  return {kind:'hold',reason:'Pasa a la siguiente ronda con tu saldo. Las compras visibles todavía no justifican gastar por su efecto y coste.'};
 }
 
@@ -529,10 +555,15 @@ export function assessRunWithShopPlans(state:GameState,estimate:EstimateRound=es
   const step=branch.actions.map(action=>labelStep(state,action)).join(' → ');
   pending.add(step+': vuelve a comparar tras registrar '+(branch.reason==='pack_contents'?'el contenido del sobre':'las nuevas ofertas')+'.');
  }
- const hasConsumableOffer=recorded?.cardOffers.some(offer=>offer.kind!=='joker'&&!offer.card)??false;
- const blocksShopPlan=(error:{path:string})=>error.path!=='$.observed.jokerContext.consumables'||hasConsumableOffer;
+ // Missing tray data belongs to the branch that would store/use owned items.
+ // The independent hold, direct-use and other visible purchases still compare.
+ const isUnknownStorage=(path:string)=>path==='$.observed.jokerContext.consumables'||path==='$.observed.jokerContext.consumableSlots';
+ const storagePending=report.blocked.some(branch=>branch.actions.at(-1)?.type==='buy_consumable'&&branch.errors.some(error=>
+  isUnknownStorage(error.path)&&error.code==='unknown_data'));
  let incomplete=report.truncated||!recorded||!!recorded.ignoredOtherOffers.length
-  ||report.blocked.some(branch=>branch.status==='unknown'&&branch.errors.some(blocksShopPlan));
+  ||report.blocked.some(branch=>branch.status==='unknown'&&branch.errors.some(error=>
+   !isUnknownStorage(error.path)||error.code!=='unknown_data'||
+   (branch.actions.length>0&&branch.actions.at(-1)?.type!=='buy_consumable')));
  let evaluated:RatedPlan[]=[];
  const baselinePlan=candidates[0]??{actions:[],state,balances:[]};
  for(const candidate of candidates.length?candidates:[baselinePlan]){
@@ -589,7 +620,8 @@ export function assessRunWithShopPlans(state:GameState,estimate:EstimateRound=es
  if(report.truncated)pending.add('Hay secuencias legales fuera del límite de búsqueda.');
  const ranked=[...evaluated].sort((a,b)=>rankPlan(b,a)||a.candidate.actions.length-b.candidate.actions.length);
  const later=threat&&base.threat?{ante:threat.ante,kind:threat.kind,estimate:base.threat.metrics}:null;
- const result=recommendedPlan(state,base,ranked,incomplete);
+ const comparisonIncomplete=incomplete||storagePending;
+ const result=recommendedPlan(state,base,ranked,comparisonIncomplete);
  const missing=incomplete?missingShopInput(state):null;
  if(result.shop.kind==='compare'&&missing)result.shop=missing;
  if(result.shop.kind==='plan'&&incomplete)result.shop.reason+=' '+(missing?.reason??'Quedan ofertas o efectos pendientes de registrar.');
@@ -602,7 +634,7 @@ export function assessRunWithShopPlans(state:GameState,estimate:EstimateRound=es
   limitations.push('Mala impresión se evaluó con tiradas simuladas de +0 a +'+MISPRINT_MAX_MULT+' Mult por mano.');
  if(reveals.some(item=>item.conditional))limitations.push('Renovar o abrir un sobre cambia las opciones. Los resultados de esa revelación quedan pendientes.');
  return {diagnosis:{...priority(state,base.metrics,later),next:base.metrics,later,limitations},
-  shop:result.shop,shopComparison:{plans:ranked.map(item=>toShopPlan(state,item)),reveals,pending:limitations,incomplete,
+  shop:result.shop,shopComparison:{plans:ranked.map(item=>toShopPlan(state,item)),reveals,pending:limitations,incomplete:comparisonIncomplete,
    threatLabel:threat&&base.threat?'Ante '+threat.ante+' · '+(threat.kind==='boss'?'Jefe':threat.kind==='big'?'Ciega grande':'Ciega pequeña'):null,
    preferred:result.preferred}};
 }
