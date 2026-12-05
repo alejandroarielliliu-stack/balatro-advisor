@@ -97,6 +97,7 @@ test('El uso directo confirma el efecto tras pagar y no crea una instancia en in
 test('Guardar un Tarot no monetario o Espectral conserva las cartas previas y no ejecuta su efecto', () => {
   for (const [catalogId, kind, price] of [['c_emperor', 'tarot', 3], ['c_familiar', 'spectral', 4]] as const) {
     const state = fixture(catalogId);
+    if(kind==='spectral')state.observed.deckId=known('ghost');
     observed(state.observed.shop).cardOffers[0]!.price = known(price);
     const {store} = init(state);
     const failed = store.confirm(request(state, hermit, 'try-direct-use'));

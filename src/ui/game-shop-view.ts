@@ -17,9 +17,13 @@ import {quoteShopPrice} from '../rules/shop-pricing.js';
 import {applyPackAction} from '../rules/pack-shop.js';
 import {applyVoucherPurchase} from '../rules/voucher-shop.js';
 import {jokerStickerArt} from './joker-sticker-art.js';
-import {openShopCatalogPicker} from './shop-catalog-picker.js';
+import {openDirectShopPicker,openShopCatalogPicker} from './shop-catalog-picker.js';
 import {CONSUMABLE_KINDS} from '../catalog/generation-jokers.js';
 import {consumableLabel} from './consumable-labels.js';
+import {collectionArt,COLLECTION_PLANETS,COLLECTION_SPECTRAL,COLLECTION_TAROT} from './collection-data.js';
+import {createBalatroDeckCard} from './blind-deck-view.js';
+import {openShopPlayingCardPicker} from './shop-playing-card-picker.js';
+import {applyShopPlayingCard} from '../rules/shop-playing-card.js';
 
 const el=<K extends keyof HTMLElementTagNameMap>(tag:K,text='',className='')=>{const e=document.createElement(tag);e.textContent=text;e.className=className;return e;};
 const value=<T>(fact:Fact<T>|undefined)=>fact?.status==='known'?fact.value:undefined;
@@ -31,12 +35,15 @@ type VoucherOffer=ShopSnapshot['vouchers'][number];
 type PackOffer=ShopSnapshot['packs'][number];
 type ConsumableOffer=NonNullable<ShopSnapshot['others']>[number];
 const consumableKinds={planet:'Planeta',tarot:'Tarot',spectral:'Espectral'};
+const consumableArt=new Map([...COLLECTION_PLANETS,...COLLECTION_TAROT,...COLLECTION_SPECTRAL].map(item=>[item.id,item]));
+const suitSymbols={S:'♠',H:'♥',C:'♣',D:'♦'};
 interface GameShopOptions {
  observe(snapshot:ShopSnapshot,binding:Binding):string|null;
  observeQuote(price:number|null,binding:Binding,complete?:boolean):string|null;
  confirm(kind:Exclude<Kind,'pack'>,offerId:string,binding:Binding):string|null;
  openPack(offerId:string,binding:Binding):string|null;
  confirmConsumable(offerId:string,useNow:boolean,binding:Binding):string|null;
+ confirmPlayingCard(offerId:string,binding:Binding):string|null;
  next(binding:Binding):string|null;
  reroll(binding:Binding):void;
 }
@@ -47,7 +54,7 @@ export function mountGameShop(stage:HTMLElement,options:GameShopOptions){
  const controls=el('div','','game-shop-controls'),next=el('button','Siguiente\nronda','game-shop-next'),reroll=el('button','','game-shop-reroll');
  next.id='game-shop-next';next.type='button';reroll.id='game-shop-reroll';reroll.type='button';
  const rerollLabel=el('span','Renovar'),rerollPrice=el('b','$—');reroll.append(rerollLabel,rerollPrice);controls.append(next,reroll);
- const cards=el('div','','game-shop-card-well'),cardShelf=el('div','','game-shop-shelf');cards.append(cardShelf);cards.setAttribute('aria-label','Comodines de la tienda');
+ const cards=el('div','','game-shop-card-well'),cardShelf=el('div','','game-shop-shelf');cards.append(cardShelf);cards.setAttribute('aria-label','Cartas de venta directa');
  const voucher=el('div','','game-shop-voucher-well'),voucherCaption=el('span','VALE','game-shop-voucher-caption'),voucherShelf=el('div','','game-shop-shelf');voucher.append(voucherCaption,voucherShelf);voucher.setAttribute('aria-label','Vales de la tienda');
  const packs=el('div','','game-shop-pack-well'),packShelf=el('div','','game-shop-shelf');packs.append(packShelf);packs.setAttribute('aria-label','Sobres de la tienda');
  const error=el('p','','game-shop-error');error.id='game-shop-error';error.setAttribute('role','alert');
@@ -56,7 +63,7 @@ export function mountGameShop(stage:HTMLElement,options:GameShopOptions){
  let syncCatalogControls=()=>{};
  let advice:ReturnType<typeof buildShopAdviceSummary>|null=null;
 
- function editConsumable(existing:ConsumableOffer|undefined,trigger:HTMLElement){
+ function editConsumable(existing:ConsumableOffer,trigger:HTMLElement){
   if(!state||document.getElementById('game-shop-consumable'))return;
   const initial=state,binding={runId:initial.runId,revision:initial.revision};
   const offerId=existing?.offerId??crypto.randomUUID();
@@ -68,7 +75,7 @@ export function mountGameShop(stage:HTMLElement,options:GameShopOptions){
   const cardLabel=el('label','Carta'),card=el('select');card.id='game-shop-consumable-card';
   card.append(new Option('Elige una carta',''));
   for(const [id,kind] of Object.entries(CONSUMABLE_KINDS)){
-   if(id!=='c_locked')card.append(new Option(consumableKinds[kind]+' · '+consumableLabel(id),id));
+   if(id!=='c_locked'&&kind===existing.kind&&(kind!=='spectral'||(id!=='c_soul'&&id!=='c_black_hole')))card.append(new Option(consumableKinds[kind]+' · '+consumableLabel(id),id));
   }
   card.value=existing?.catalogId??'';cardLabel.append(card);
   const priceLabel=el('label','Precio visible ($)'),price=el('input');price.id='game-shop-consumable-price';price.type='number';price.min='0';price.step='1';price.inputMode='numeric';
@@ -104,10 +111,76 @@ export function mountGameShop(stage:HTMLElement,options:GameShopOptions){
   dialog.addEventListener('close',()=>{dialog.remove();if(trigger.isConnected)trigger.focus({preventScroll:true});},{once:true});
   dialog.showModal();
  }
+ function observeDirect(offer:ConsumableOffer,binding:Binding){
+  const updated=structuredClone(snapshot),list=updated.others??[];
+  const index=list.findIndex(item=>item.offerId===offer.offerId);
+  list.splice(index<0?list.length:index,index<0?0:1,offer);
+  updated.others=list;
+  return options.observe(updated,binding);
+ }
+ function restoreDirectFocus(trigger:HTMLElement,offerId:string){
+  (section.querySelector<HTMLElement>(`[data-game-shop-offer="${CSS.escape(offerId)}"]`)
+   ??(trigger.isConnected?trigger:cardShelf.querySelector<HTMLElement>('[data-game-shop-empty="true"]'))
+   ??next).focus({preventScroll:true});
+ }
+ function editPlayingCard(initial:GameState,trigger:HTMLElement,offerId:string,existing?:ConsumableOffer){
+  const binding={runId:initial.runId,revision:initial.revision};
+  openShopPlayingCardPicker({
+   ...(existing?.card?{existing:existing.card}:{}),
+   canModify:value(initial.observed.outOfScope)?.vouchers.includes('v_illusion')??false,
+   canWrite:()=>writable&&state?.runId===binding.runId&&state.revision===binding.revision,
+   choose:card=>{
+    const price=existing?value(quoteShopPrice(initial,{kind:'playing_card',catalogId:'playing_card',edition:card.edition,couponed:existing.couponed??false}).price)??null:null;
+    return observeDirect({offerId,kind:'playing_card',catalogId:'playing_card',name:card.rank+suitSymbols[card.suit],price,card,
+     ...(existing?.couponed===undefined?{}:{couponed:existing.couponed})},binding);
+   },
+   restoreFocus:()=>restoreDirectFocus(trigger,offerId),
+  });
+ }
+ function chooseDirect(trigger:HTMLElement){
+  if(!state||!writable)return;
+  closeExtraOffer();
+  const initial=state,binding={runId:initial.runId,revision:initial.revision},offerId=crypto.randomUUID();
+  openDirectShopPicker({
+   canWrite:()=>writable&&state?.runId===binding.runId&&state.revision===binding.revision,
+   playingCards:value(initial.observed.outOfScope)?.vouchers.includes('v_magic_trick')??false,
+   spectral:value(initial.observed.deckId)==='ghost',
+   openJokers:()=>inspectJoker(undefined,trigger),
+   openPlayingCards:()=>editPlayingCard(initial,trigger,offerId),
+   choose:(kind,catalogId)=>observeDirect({offerId,kind,catalogId,name:consumableLabel(catalogId),price:null,edition:'base'},binding),
+   restoreFocus:()=>restoreDirectFocus(trigger,offerId),
+  });
+ }
+ function inspectPlayingCard(offer:ConsumableOffer,trigger:HTMLElement){
+  if(!state||!offer.card||document.getElementById('game-shop-playing-actions'))return;
+  const initial=state,binding={runId:initial.runId,revision:initial.revision};
+  const preview=applyShopPlayingCard(initial,{type:'buy_playing_card',offerId:offer.offerId},{expectedRevision:initial.revision,updatedAt:initial.updatedAt});
+  const dialog=el('dialog','','game-shop-editor');dialog.id='game-shop-playing-actions';dialog.setAttribute('closedby','any');
+  dialog.setAttribute('aria-label','Naipe de la tienda');
+  const title=el('h2',offer.name),error=el('p',preview.ok?'':preview.errors[0]?.message??'','game-shop-editor-error');
+  error.setAttribute('role','alert');
+  const actions=el('div','','game-shop-editor-actions');
+  const action=(id:string,label:string,disabled:boolean,invoke:()=>void)=>{
+   const control=el('button',label);control.id=id;control.type='button';control.disabled=disabled;control.onclick=invoke;actions.append(control);
+  };
+  let editing=false;
+  const perform=(change:()=>string|null)=>{const problem=change();if(problem)error.textContent=problem;else dialog.close();};
+  action('game-shop-playing-buy',offer.price===null?'Comprar':`Comprar · $${offer.price}`,!writable||!preview.ok,()=>perform(()=>options.confirmPlayingCard(offer.offerId,binding)));
+  action('game-shop-playing-edit','Editar',!writable,()=>{editing=true;dialog.close();editPlayingCard(initial,trigger,offer.offerId,offer);});
+  action('game-shop-playing-remove','Quitar oferta',!writable,()=>perform(()=>{
+   const changed=structuredClone(snapshot);
+   changed.others=changed.others?.filter(item=>item.offerId!==offer.offerId)??[];
+   return options.observe(changed,binding);
+  }));
+  action('game-shop-playing-close','Volver',false,()=>dialog.close());
+  dialog.append(title,error,actions);document.body.append(dialog);
+  dialog.addEventListener('close',()=>{dialog.remove();if(!editing)restoreDirectFocus(trigger,offer.offerId);},{once:true});
+  dialog.showModal();
+ }
  function paintAdvice(recommendation:ShopRecommendation|null,pending=false,allowManualFallback=false){
   section.setAttribute('aria-busy',String(pending));
   const provisionalOffer=recommendation?.kind==='pack'?{offerId:recommendation.offerId,kind:'pack'}
-   :recommendation?.kind==='plan'&&recommendation.partial?recommendation.visiblePurchase:undefined;
+   :recommendation?.kind==='plan'?recommendation.visiblePurchase:undefined;
   for(const button of section.querySelectorAll<HTMLButtonElement>('[data-game-shop-offer]')){
    const selected=recommendation?.kind==='buy'&&recommendation.offerId===button.dataset.gameShopOffer
     &&recommendation.offerKind===button.dataset.gameShopKind;
@@ -168,9 +241,7 @@ export function mountGameShop(stage:HTMLElement,options:GameShopOptions){
     ...(existing?{
      remove:()=>{const changed=structuredClone(shelf);changed.jokers=changed.jokers.filter(item=>item.offerId!==existing.offerId);return options.observe(changed,binding);},
      buy:()=>options.confirm('joker',existing.offerId,binding)
-    }:{
-     onConsumable:()=>editConsumable(undefined,anchor??cardShelf)
-    })
+    }:{})
   },anchor);
  }
  function openExtraCatalog(kind:ExtraKind,offer?:VoucherOffer|PackOffer,trigger?:HTMLElement){
@@ -267,7 +338,7 @@ export function mountGameShop(stage:HTMLElement,options:GameShopOptions){
  });
  const tile=(kind:Kind,offer?:JokerOffer|VoucherOffer|PackOffer)=>{
   const button=el('button','','game-shop-offer');button.type='button';button.dataset.gameShopKind=kind;button.dataset.gameShopEmpty=String(!offer);
-  if(!offer){const label=kind==='joker'?'Comodín':kind==='voucher'?'Vale':'Sobre';button.classList.add('game-shop-empty');button.append(el('span','＋'),el('small',label));button.setAttribute('aria-label','Registrar '+label.toLowerCase()+' de la tienda');button.disabled=!writable;}
+  if(!offer){const label=kind==='joker'?'Carta':kind==='voucher'?'Vale':'Sobre';button.classList.add('game-shop-empty');button.append(el('span','＋'),el('small',label));button.setAttribute('aria-label','Registrar '+label.toLowerCase()+' de la tienda');button.disabled=!writable;}
   else {
    button.dataset.gameShopOffer=offer.offerId;let name='',art:HTMLElement;
    if(kind==='joker'){const joker=offer as JokerOffer,definition=ALL_JOKER_FACTS[joker.catalogId];name=definition?.name??joker.catalogId;art=definition?jokerArt(engineArt[joker.catalogId]!,name):el('span','?','game-shop-unknown-art');}
@@ -281,7 +352,7 @@ export function mountGameShop(stage:HTMLElement,options:GameShopOptions){
    button.dataset.offerName=name;
   }
   if(kind==='joker'){
-   button.onclick=()=>inspectJoker(snapshot.jokers.find(item=>item.offerId===offer?.offerId),button);
+   button.onclick=()=>{if(!offer)chooseDirect(button);else inspectJoker(snapshot.jokers.find(item=>item.offerId===offer.offerId),button);};
    if(!offer)return button;
    const wrapper=el('div','','game-shop-joker');wrapper.dataset.jokerOffer=offer.offerId;wrapper.append(button);
    let stopPreview:(()=>void)|undefined;
@@ -318,12 +389,19 @@ export function mountGameShop(stage:HTMLElement,options:GameShopOptions){
    }else cardShelf.append(tile('joker',offer));
   }
   for(const offer of snapshot.others??[]){
-   const button=el('button','','game-shop-offer game-shop-consumable-offer');button.type='button';
-   button.dataset.gameShopOffer=offer.offerId;button.dataset.gameShopKind='consumable';button.dataset.gameShopEmpty='false';
+   const button=el('button','','game-shop-offer');button.type='button';
+   button.dataset.gameShopOffer=offer.offerId;button.dataset.gameShopKind=offer.card?'playing_card':'consumable';button.dataset.gameShopEmpty='false';
    const price=offer.price===null?'$?':'$'+offer.price;
    button.dataset.offerName=offer.name;
-   button.append(el('strong',price,'game-shop-price-tag'),el('span',offer.name));
-   button.setAttribute('aria-label',offer.name+' · '+price);button.onclick=()=>editConsumable(offer,button);
+   const portrait=el('span','','game-shop-offer-art'),entry=offer.catalogId?consumableArt.get(offer.catalogId):undefined;
+   if(offer.card){
+    const face=createBalatroDeckCard(offer.card);
+    portrait.classList.add('balatro-deck-card','game-shop-playing-art');portrait.dataset.edition=offer.card.edition;
+    portrait.append(...Array.from(face.children));
+   }else if(entry){portrait.classList.add('game-shop-direct-art');portrait.append(collectionArt(entry));button.dataset.offerDescription=entry.description;}
+   else portrait.append(el('span',offer.name,'game-shop-unknown-art'));
+   button.append(el('strong',price,'game-shop-price-tag'),portrait);
+   button.setAttribute('aria-label',offer.name+' · '+price);button.onclick=()=>offer.card?inspectPlayingCard(offer,button):editConsumable(offer,button);
    cardShelf.append(button);
   }
   const cardSlots=voucherShopSlots(value(current.observed.outOfScope)?.vouchers??[]);

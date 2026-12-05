@@ -1,4 +1,4 @@
-import {openWorkspace,reloadWorkspace} from './workspace-navigation.mjs';
+import {openWorkspace,reloadWorkspace,openRecordTools} from './workspace-navigation.mjs';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
 import {spawn} from 'node:child_process';
@@ -30,7 +30,7 @@ try{
  browser=await chromium.launch({headless:true,channel:'chrome'});
  const raw=p=>p.evaluate(k=>localStorage.getItem(k),key),record=async p=>JSON.parse(await raw(p));
  const writes=p=>p.evaluate(()=>structuredClone(window.__migrationWrites));
- const go=async(p,screen)=>{if(await p.locator(`[data-screen="${screen}"]`).getAttribute('aria-current')!=='page')await p.locator(`[data-screen="${screen}"]`).click();};
+ const go=async(p,screen)=>{if(screen==='table')return openRecordTools(p);if(await p.locator(`[data-screen="${screen}"]`).getAttribute('aria-current')!=='page')await p.locator(`[data-screen="${screen}"]`).click();};
  const ready=p=>p.waitForFunction(()=>document.querySelector('#ownership')?.textContent.includes('Esta pestaña tiene'));
  const messages=async p=>(await p.locator('#message,#dialog-error,#backup-error').allTextContents()).join(' ');
  const session=async(viewport={width:1440,height:1000})=>{

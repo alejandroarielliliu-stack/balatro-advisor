@@ -1,6 +1,6 @@
 import {packActionSchema} from '../state/pack-contract.js';
 import {tarotActionSchema} from '../state/tarot-contract.js';
-import {shopConsumableActionSchema} from '../state/shop-consumable-contract.js';
+import {shopConsumableActionSchema,shopPlayingCardActionSchema} from '../state/shop-consumable-contract.js';
 import {effectChoiceSchema} from '../state/effect-choices.js';
 import {validateLegacyState,validateCurrentState} from '../state/validation.js';
 import type {GameState,GameStateLegacy,GameStateV02,Result} from '../state/model.js';
@@ -15,7 +15,7 @@ const stateSchema=<T extends GameState>(validate:(v:unknown)=>Result<T>):Schema<
 export const actionSchema=union(union(object({type:enumeration('hold')},{choices:array(effectChoiceSchema,2000)}),object({type:enumeration('sell'),instanceId:text()},{choices:array(effectChoiceSchema,2000)})),
   union(object({type:enumeration('buy'),offerId:text(),instanceId:text()},{choices:array(effectChoiceSchema,2000)}),object({type:enumeration('replace'),sellInstanceId:text(),offerId:text(),instanceId:text()},{choices:array(effectChoiceSchema,2000)})));
 export const voucherActionSchema=object({type:enumeration('buy_voucher'),offerId:text()});
-export const currentActionSchema=union(actionSchema,union(voucherActionSchema,union(packActionSchema,union(tarotActionSchema,shopConsumableActionSchema))));
+export const currentActionSchema=union(actionSchema,union(voucherActionSchema,union(packActionSchema,union(tarotActionSchema,union(shopConsumableActionSchema,shopPlayingCardActionSchema)))));
 // Old bindings remain valid only for old documents. A migrated document needs
 // its schema in the binding even when its numeric revision did not change.
 export const bindingSchema=object({runId:text(),revision:integer(0),rulesetId:text()},{schemaVersion:enumeration('0.2')});
@@ -28,11 +28,11 @@ const traceSchema:Schema<Trace[]>={check(v,p,e){
   for(const t of v)if(!t||typeof t!=='object'||typeof t.ruleId!=='string'||typeof t.label!=='string'||!t.values||typeof t.values!=='object'||Array.isArray(t.values)||Object.keys(t).some(k=>!['ruleId','label','values'].includes(k))||Object.values(t.values).some(x=>typeof x!=='string'&&typeof x!=='number')){e.push({path:p,code:'trace',message:'Paso de traza inválido.'});return false;}
   return true;
 }};
-const entrySchema=<T extends GameState>(state:Schema<T>)=>object({id:text(),kind:enumeration('action','correction','undo'),before:state,after:state,
+const entrySchema=<T extends GameState>(state:Schema<T>)=>object({id:text(),kind:enumeration('action','correction','undo','redo'),before:state,after:state,
   action:nullable(actionSchema),reason:text(2000),targetEntryId:nullable(text()),evidence:nullable(evidenceSchema),trace:traceSchema});
 const legacyState=stateSchema<GameStateLegacy>(validateLegacyState),currentState=stateSchema<GameStateV02>(validateCurrentState);
 const progressPayloadSchema=object({command:runProgressCommandSchema,inventory:inventoryConfirmationSchema,limitations:array(text(2000),100)});
-const currentEntrySchema=object({id:text(),kind:enumeration('action','correction','undo','progress'),before:currentState,after:currentState,
+const currentEntrySchema=object({id:text(),kind:enumeration('action','correction','undo','redo','progress'),before:currentState,after:currentState,
   action:nullable(currentActionSchema),reason:text(2000),targetEntryId:nullable(text()),evidence:nullable(evidenceSchema),trace:traceSchema},{progress:progressPayloadSchema});
 const legacyJournal=object({schemaVersion:enumeration('confirmed-1'),initialState:legacyState,state:legacyState,history:array(entrySchema(legacyState),1000)});
 const currentJournal=object({schemaVersion:enumeration('confirmed-2'),initialState:currentState,state:currentState,history:array(currentEntrySchema,1000)});
@@ -42,10 +42,37 @@ export type ConfirmedEntry=ConfirmedRecord['history'][number];
 export type EntryInput=Omit<Infer<typeof currentEntrySchema>,'before'|'after'>&{before:GameState;after:GameState};
 export const canonical=(v:unknown):unknown=>Array.isArray(v)?v.map(canonical):v&&typeof v==='object'?Object.fromEntries(Object.entries(v).sort(([a],[b])=>a.localeCompare(b)).map(([k,x])=>[k,canonical(x)])):v;
 export const equal=(a:unknown,b:unknown)=>JSON.stringify(canonical(a))===JSON.stringify(canonical(b));
+type HistoryCursor={undo:ConfirmedEntry[];redo:ConfirmedEntry[]};
+/** Normal entries advance the branch. Undo and redo return the entry they moved. */
+function advanceHistory(cursor:HistoryCursor,entry:ConfirmedEntry):ConfirmedEntry|null|undefined {
+  if(entry.kind!=='undo'&&entry.kind!=='redo'){
+    cursor.undo.push(entry);
+    cursor.redo.length=0;
+    return null;
+  }
+  const target=cursor[entry.kind].at(-1);
+  if(!target||target.id!==entry.targetEntryId)return undefined;
+  cursor[entry.kind].pop();
+  cursor[entry.kind==='undo'?'redo':'undo'].push(target);
+  return target;
+}
+function historyCursor(history:readonly ConfirmedEntry[]):HistoryCursor {
+  const cursor:HistoryCursor={undo:[],redo:[]};
+  for(const entry of history)advanceHistory(cursor,entry);
+  return cursor;
+}
+/** Read the next steps from the append-only history. */
+export function historyTargets(history:readonly ConfirmedEntry[]):{undo:ConfirmedEntry|undefined;redo:ConfirmedEntry|undefined} {
+  const cursor=historyCursor(history);
+  return {undo:cursor.undo.at(-1),redo:cursor.redo.at(-1)};
+}
+/** Entries whose effects still belong to the current branch. */
+export const activeHistory=(history:readonly ConfirmedEntry[]):readonly ConfirmedEntry[]=>historyCursor(history).undo;
 export function validateConfirmedRecord(input:unknown):Result<ConfirmedRecord>{
   const errors=checkJsonValue(input);if(!errors.length)journalSchema.check(input,'$',errors);
   if(errors.length)return {ok:false,errors};
   const d=structuredClone(input) as ConfirmedRecord;let previous:GameState=d.initialState;const ids=new Set<string>();
+  const cursor:HistoryCursor={undo:[],redo:[]};
   const invalid=(message:string):Result<never>=>({ok:false,errors:[{path:'$history',code:'invalid_history',message}]});
   for(const entry of d.history){
     const increment=entry.kind==='action'&&entry.action?.type==='replace'?2:1;
@@ -54,6 +81,12 @@ export function validateConfirmedRecord(input:unknown):Result<ConfirmedRecord>{
     const progress='progress' in entry?entry.progress:undefined;
     if(entry.kind==='progress'?!progress||entry.targetEntryId!==null:progress!==undefined)return invalid('Solo el avance de partida puede contener un comando de progreso y debe identificarlo.');
     if(entry.targetEntryId!==null&&!ids.has(entry.targetEntryId))return invalid('La corrección apunta a una entrada inexistente.');
+    const moved=advanceHistory(cursor,entry);
+    if(moved===undefined)return invalid('La entrada de deshacer o rehacer no corresponde al siguiente cambio.');
+    if(moved){
+      const snapshot=entry.kind==='undo'?moved.before:moved.after;
+      if(!equal(entry.after,{...snapshot,revision:entry.after.revision,updatedAt:entry.after.updatedAt}))return invalid('La entrada de deshacer o rehacer no restaura el estado original.');
+    }
     ids.add(entry.id);previous=entry.after;
   }
   if(!equal(previous,d.state))return invalid('El estado y la última entrada no coinciden.');

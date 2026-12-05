@@ -55,7 +55,7 @@ export function repriceShopOffers(state:GameState):void {
  if(state.schemaVersion==='0.2'&&state.observed.shop.status==='known'){
   const shop=state.observed.shop.value;
   for(const offer of shop.cardOffers){
-   const kind=offer.kind==='joker'?'joker':CONSUMABLE_KINDS[offer.catalogId];
+   const kind=offer.kind==='joker'?'joker':offer.card?'playing_card':CONSUMABLE_KINDS[offer.catalogId];
    if(!kind)continue;
    offer.price=quoteShopPrice(state,{kind,catalogId:offer.catalogId,edition:value(offer.edition)??'unknown',stickers:value(offer.stickers)??['unknown'],couponed:offer.couponed??false}).price;
   }

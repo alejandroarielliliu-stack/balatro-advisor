@@ -130,7 +130,7 @@ export function deckCards(state: GameState): Card[] {
   const cards = data.cards;
   if (cards.length < 1 || cards.length > 200 || new Set(cards.map(c => c.instanceId)).size !== cards.length
     || cards.some(c => !['base','foil','holographic','polychrome'].includes(c.edition) || !['none','bonus','mult','wild','glass','steel','stone','gold','lucky'].includes(c.enhancement) || !['none','red','blue','gold','purple'].includes(c.seal) || !Number.isSafeInteger(c.extraChips) || c.extraChips<0)) {
-    fail('$.observed.deck', 'unsupported_deck', 'Se admiten de 1 a 200 cartas base o de acero con IDs únicos, sin otras mejoras, sellos, ediciones ni fichas añadidas.');
+    fail('$.observed.deck', 'unsupported_deck', 'Se admiten de 1 a 200 cartas con IDs únicos, mejoras, sellos y ediciones del catálogo, y fichas añadidas enteras no negativas.');
   }
   return cards;
 }

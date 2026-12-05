@@ -1,4 +1,4 @@
-import {openWorkspace,reloadWorkspace} from './workspace-navigation.mjs';
+import {openWorkspace,reloadWorkspace,openRecordTools} from './workspace-navigation.mjs';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
 import {spawn} from 'node:child_process';
@@ -52,7 +52,7 @@ try{
  }
  browser=await chromium.launch({channel:'chrome',headless:true});
  const raw=page=>page.evaluate(storageKey=>localStorage.getItem(storageKey),key),record=async page=>JSON.parse(await raw(page)),writes=page=>page.evaluate(()=>window.__tarotWrites);
- const go=(page,screen)=>page.locator(`[data-screen="${screen}"]`).click(),panel=page=>page.locator('#tarot-panel');
+ const go=(page,screen)=>screen==='table'?openRecordTools(page):page.locator(`[data-screen="${screen}"]`).click(),panel=page=>page.locator('#tarot-panel');
  const ready=page=>page.waitForFunction(()=>document.querySelector('#ownership')?.textContent.includes('Esta pestaña tiene'));
  const journeyAction=async(page,selector)=>{const control=page.locator(selector);if(await control.evaluate(element=>!!element.closest('#run-journey-tools'))&&!await page.locator('#run-journey-tools').evaluate(element=>element.open))await page.locator('#run-journey-tools > summary').click();await control.click();};
  const watch=page=>{lastPage=page;page.on('pageerror',error=>report.pageErrors.push(error.message));};

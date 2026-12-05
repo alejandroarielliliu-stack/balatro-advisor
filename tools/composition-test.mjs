@@ -1,4 +1,4 @@
-import {openWorkspace,reloadWorkspace} from './workspace-navigation.mjs';
+import {openWorkspace,reloadWorkspace,openRecordTools} from './workspace-navigation.mjs';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
 import {spawn} from 'node:child_process';
@@ -24,7 +24,7 @@ try{
  const context=await browser.newContext({viewport:{width:1440,height:1000}}),p=await context.newPage(),errors=[];
  p.on('pageerror',e=>errors.push(e.message));
  const stored=page=>page.evaluate(()=>localStorage.getItem('balatro-advisor.confirmed.v1'));
- const go=async(page,screen)=>page.locator(`[data-screen="${screen}"]`).click();
+ const go=async(page,screen)=>screen==='table'?openRecordTools(page):page.locator(`[data-screen="${screen}"]`).click();
  const load=async page=>{
   await openWorkspace(page,origin+'/#table');
   await page.waitForFunction(()=>document.querySelector('#ownership').textContent.includes('Esta pestaña tiene'));

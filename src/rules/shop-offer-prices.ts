@@ -37,5 +37,14 @@ export function normalizeShopSnapshot(state:GameState,input:ShopSnapshot):{snaps
   offer.couponed=old?.couponed??coupon;
   const quote=quoteShopPrice(state,{kind:'pack',catalogId:offer.family+'-'+offer.size,couponed:offer.couponed});offer.price=quote.price.status==='known'?quote.price.value:null;
  }
+ for(const offer of snapshot.others??[]){
+  if(!offer.catalogId)continue;
+  const old=saved?.cardOffers.find(item=>item.offerId===offer.offerId&&item.catalogId===offer.catalogId);
+  if(offer.couponed===undefined&&state.schemaVersion==='0.2')offer.couponed=old?.couponed??coupon;
+  if(!old&&offer.price===null&&(offer.card||offer.edition!==undefined)){
+   const quote=quoteShopPrice(state,{kind:offer.kind,catalogId:offer.catalogId,edition:offer.card?.edition??offer.edition??'unknown',couponed:offer.couponed??false});
+   offer.price=quote.price.status==='known'?quote.price.value:null;
+  }
+ }
  return {snapshot,pricingTags,consumedPricingTags};
 }

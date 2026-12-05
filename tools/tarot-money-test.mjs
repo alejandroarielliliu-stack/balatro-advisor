@@ -1,4 +1,4 @@
-import {openWorkspace,reloadWorkspace} from './workspace-navigation.mjs';
+import {openWorkspace,reloadWorkspace,openRecordTools} from './workspace-navigation.mjs';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
 import {spawn} from 'node:child_process';
@@ -30,7 +30,7 @@ try{
  if(remote)for(const file of files){const response=await fetch(new URL(file+'?money='+Date.now(),origin));assert.equal(response.status,200,file);const bytes=Buffer.from(await response.arrayBuffer()),local=await readFile('out/'+file),hash=b=>createHash('sha256').update(b).digest('hex');assert.equal(hash(bytes),hash(local),file);report.hashes.push({file,sha256:hash(bytes)});}
  browser=await chromium.launch({channel:'chrome',headless:true});
  const raw=p=>p.evaluate(k=>localStorage.getItem(k),key),record=async p=>JSON.parse(await raw(p));
- const go=(p,s)=>p.locator(`[data-screen="${s}"]`).click(),ready=p=>p.waitForFunction(()=>document.querySelector('#ownership')?.textContent.includes('Esta pestaña tiene'));
+ const go=(p,s)=>s==='table'?openRecordTools(p):p.locator(`[data-screen="${s}"]`).click(),ready=p=>p.waitForFunction(()=>document.querySelector('#ownership')?.textContent.includes('Esta pestaña tiene'));
  const session=async(input=fixture(),viewport={width:1440,height:1000})=>{const context=await browser.newContext({viewport});const p=await context.newPage();last=p;p.on('pageerror',e=>report.pageErrors.push(e.message));await openWorkspace(p,new URL('#table',origin.href).href);await ready(p);await go(p,'archive');await p.locator('#import-file').setInputFiles({name:'synthetic-money.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(input))});await p.locator('#dialog-accept').click();await p.locator('#confirmation').waitFor({state:'hidden'});await go(p,'table');return {p,context};};
  const finish=async p=>{await p.locator('#performed').check();await p.locator('#dialog-accept').click();await p.locator('#confirmation').waitFor({state:'hidden'});};
  const reload=async p=>{await reloadWorkspace(p);await ready(p);await go(p,'table');};

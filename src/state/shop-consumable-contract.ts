@@ -6,3 +6,5 @@ export const shopConsumableActionSchema = union(
   object({type: enumeration('buy_use_consumable'), offerId: text()}),
 );
 export type ShopConsumableAction = Infer<typeof shopConsumableActionSchema>;
+export const shopPlayingCardActionSchema=object({type:enumeration('buy_playing_card'),offerId:text()});
+export type ShopPlayingCardAction=Infer<typeof shopPlayingCardActionSchema>;

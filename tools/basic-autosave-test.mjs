@@ -1,4 +1,4 @@
-import {openWorkspace,reloadWorkspace} from './workspace-navigation.mjs';
+import {openWorkspace,reloadWorkspace,openRecordTools} from './workspace-navigation.mjs';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
 import {spawn} from 'node:child_process';
@@ -42,7 +42,7 @@ try{
  if(remote)for(const file of ['index.html',...modules,'web/mesa.css']){const url=new URL(file,origin);url.searchParams.set('autosave',String(Date.now()));const response=await fetch(url);assert.equal(response.status,200,file);const bytes=Buffer.from(await response.arrayBuffer()),local=await readFile('out/'+file),hash=b=>createHash('sha256').update(b).digest('hex');assert.equal(hash(bytes),hash(local),'Public artifact differs from out/'+file);report.hashes.push({file,sha256:hash(bytes)});}
  browser=await chromium.launch({channel:'chrome',headless:true});
  const raw=page=>page.evaluate(k=>localStorage.getItem(k),key),record=async page=>JSON.parse(await raw(page)),writes=page=>page.evaluate(()=>window.__basicWrites);
- const go=(page,screen)=>page.locator(`[data-screen="${screen}"]`).click();
+ const go=(page,screen)=>screen==='table'?openRecordTools(page):page.locator(`[data-screen="${screen}"]`).click();
  const watch=page=>{lastPage=page;page.on('pageerror',error=>report.pageErrors.push(error.message));};
  const ready=page=>page.waitForFunction(()=>document.querySelector('#ownership')?.textContent.includes('Esta pestaña tiene'));
  const shelf=page=>page.waitForFunction(()=>document.querySelectorAll('.bay-mini').length===150&&!document.querySelector('.candidate-pending'));

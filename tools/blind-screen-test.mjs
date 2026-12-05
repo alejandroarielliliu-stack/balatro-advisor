@@ -39,6 +39,19 @@ try{
   const page=await context.newPage();lastPage=page;page.on('pageerror',e=>report.pageErrors.push(e.message));await page.goto(origin);await page.waitForFunction(()=>location.hash==='#menu'&&document.querySelector('#ownership')?.textContent.includes('Esta pestaña tiene'));return {context,page};
  };
  const raw=p=>p.evaluate(k=>localStorage.getItem(k),key),record=async p=>JSON.parse(await raw(p));
+ const scene=p=>p.evaluate(()=>{
+  const board=document.getElementById('blind-screen'),canvas=document.getElementById('blind-background');
+  return {
+   hash:location.hash,
+   view:document.body.dataset.view,
+   mode:board.dataset.mode,
+   boardVisible:board.checkVisibility(),
+   canvasVisible:canvas.checkVisibility(),
+   menuVisible:document.getElementById('menu-view').checkVisibility(),
+   color:getComputedStyle(board).backgroundColor,
+   filter:getComputedStyle(canvas).filter,
+  };
+ });
  const fillsHeight=async p=>{const height=await p.locator('#app-viewport').evaluate(e=>e.clientHeight),[sidebar,...cards]=await p.locator('.blind-sidebar,.blind-card').evaluateAll(logicalBounds);assert.ok(Math.abs(sidebar.top)<=1&&Math.abs(sidebar.bottom-height)<=1,'Sidebar reaches both viewport edges');for(const card of cards)assert.ok(Math.abs(card.bottom-height)<=1,'Blind column reaches the viewport bottom');};
  const start=async(p,deck='red')=>{await p.locator('#menu-play').click();await p.locator(`#setup-deck-dots input[value="${deck}"]`).check();await p.locator('#setup-play').click();await p.waitForFunction(()=>document.body.dataset.view==='blind');assert.equal(await p.locator('#confirmation').isVisible(),false);await p.locator('.blind-art[data-blind=small][data-art-status=loaded]').waitFor();};
  const tag=async(p,kind,id)=>{await p.locator(`[data-tag-slot=${kind}]`).click();await p.locator(`[data-tag-choice=${id}]`).click();await p.locator('#blind-picker').waitFor({state:'hidden'});};
@@ -84,9 +97,12 @@ try{
  await deckModal.waitFor({state:'hidden'});
 
  // Verify Balatro Options modal (#blind-options-dialog) and its functional sub-views:
+ const blindScene=await scene(p);
+ assert.equal(blindScene.mode,'select');assert.equal(blindScene.boardVisible,true);assert.equal(blindScene.canvasVisible,true);assert.equal(blindScene.menuVisible,false);
  await p.locator('#blind-options').click();
  const optionsModal=p.locator('#blind-options-dialog');
  await optionsModal.waitFor({state:'visible'});
+ assert.deepEqual(await scene(p),blindScene,'Options preserves the blind canvas and route');
  assert.deepEqual(
   await optionsModal.locator('.blind-options-action-btn').allInnerTexts(),
   ['Ajustes','Nueva partida','Menú principal','Estadísticas','Colección','Personalizar mazo'],
@@ -107,8 +123,13 @@ try{
  // Collection opens over the run and returns to #blind when clicking Volver on Home:
  await optionsModal.locator('#blind-options-collection').click();
  await p.locator('#collection-view').waitFor({state:'visible'});
+ assert.deepEqual(await scene(p),blindScene,'Collection uses the existing blind backdrop');
+ await p.locator('[data-collection-category="tarot"]').click();
+ assert.deepEqual(await scene(p),blindScene,'Collection categories preserve the backdrop');
+ await p.keyboard.press('Escape');
  await p.locator('#collection-back').click();
- await p.waitForFunction(()=>location.hash==='#blind'&&document.body.dataset.view==='blind');
+ await p.locator('#collection-view').waitFor({state:'hidden'});
+ await p.waitForFunction(()=>document.activeElement?.id==='blind-options');
  // Customize Deck opens #blind-deck-dialog directly:
  await p.locator('#blind-options').click();
  await optionsModal.waitFor({state:'visible'});
@@ -156,6 +177,22 @@ try{
  // Reset to initial so the rest of main's assertions start from clean initial state:
  await p.evaluate(({key,rawValue})=>{localStorage.setItem(key,rawValue);window.dispatchEvent(new StorageEvent('storage',{key,newValue:rawValue,storageArea:localStorage}));},{key,rawValue:JSON.stringify(initial)});
  pass('direct-start-and-literal-red-initial-values-not-copied-from-image');
+ const undo=p.locator('#blind-undo'),redo=p.locator('#blind-redo');
+ assert.equal(await undo.isDisabled(),true);assert.equal(await redo.isDisabled(),true);
+ const [anteCell,roundCell,undoBox,redoBox]=await p.locator('.blind-hud :is(.blind-stat.ante,.blind-stat:has(#blind-round),.blind-history-control)').evaluateAll(logicalBounds);
+ assert.ok(undoBox.top>=anteCell.bottom&&redoBox.top>=roundCell.bottom,'History arrows sit below Ante and Ronda');
+ await tag(p,'small','tag_investment');await tag(p,'big','tag_rare');
+ const beforeUndo=await record(p);
+ await undo.click();assert.equal((await record(p)).state.blindTags.length,1);
+ await undo.click();assert.deepEqual((await record(p)).state.blindTags,initial.state.blindTags);
+ assert.equal(await undo.isDisabled(),true);
+ await redo.click();assert.equal((await record(p)).state.blindTags.length,1);
+ await redo.click();assert.deepEqual((await record(p)).state.blindTags,beforeUndo.state.blindTags);
+ assert.equal(await redo.isDisabled(),true);
+ await undo.click();await tag(p,'big','tag_uncommon');assert.equal(await redo.isDisabled(),true,'A new change closes the old redo branch');
+ assert.equal(await p.evaluate(()=>location.hash),'#blind');
+ await p.evaluate(({key,rawValue})=>{localStorage.setItem(key,rawValue);window.dispatchEvent(new StorageEvent('storage',{key,newValue:rawValue,storageArea:localStorage}));},{key,rawValue:JSON.stringify(initial)});
+ pass('history-arrows-undo-redo-and-start-new-branches');
  const beforeAdvice=await raw(p);
  await p.locator('#blind-compare').click();await p.locator('#blind-risk').selectOption('tight');
  await p.locator('#dialog-accept').click();await p.locator('#confirmation').waitFor({state:'hidden'});
@@ -356,6 +393,20 @@ try{
  assert.equal(afterRemoval.history.at(-1).kind,'correction');
  await qt.locator('#blind-select-boss').click();await qt.locator('#round-cashout-amount').fill('5');
  await qt.locator('#round-cashout-submit').click();await qt.locator('#game-shop').waitFor({state:'visible'});
+ const shopScene=await scene(qt),beforeCollection=await raw(qt);
+ assert.equal(shopScene.mode,'shop');assert.equal(shopScene.boardVisible,true);assert.equal(shopScene.canvasVisible,true);assert.equal(shopScene.menuVisible,false);
+ await qt.locator('#blind-options').click();
+ await qt.locator('#blind-options-settings').click();
+ assert.deepEqual(await scene(qt),shopScene,'Settings uses the existing shop backdrop');
+ await qt.locator('#blind-options-sub-back').click();
+ await qt.locator('#blind-options-collection').click();
+ await qt.locator('#collection-view').waitFor({state:'visible'});
+ assert.deepEqual(await scene(qt),shopScene,'Collection preserves the shop and the canvas');
+ assert.equal(await qt.locator('#game-shop').isVisible(),true);
+ await qt.keyboard.press('Escape');
+ await qt.locator('#collection-view').waitFor({state:'hidden'});
+ assert.deepEqual(await scene(qt),shopScene);assert.equal(await raw(qt),beforeCollection);
+ pass('options-and-collection-preserve-blind-and-shop-backgrounds');
  assert.equal(await rare.count(),0,'The remaining Rare Tag is spent when the shop opens');
  const foil=qt.locator('#blind-tags [data-queued-tag="tag_foil"] button');
  assert.equal(await foil.isVisible(),true,'Opening a shop keeps unrelated tags with deferred effects');
@@ -491,6 +542,12 @@ try{
  await rec.waitForFunction(()=>document.body.dataset.view==='blind');
  assert.equal((await record(rec)).state.phase,'blind_select');
  assert.equal((await record(rec)).state.observed.money.value,15);
+ await rec.locator('#blind-undo').click();await rec.waitForFunction(()=>document.body.dataset.view==='archive');
+ assert.equal((await record(rec)).state.phase,'unknown');
+ await rec.locator('#history-redo').click();await rec.waitForFunction(()=>document.body.dataset.view==='blind');
+ assert.equal((await record(rec)).state.phase,'blind_select');
+ assert.equal((await record(rec)).state.observed.money.value,15);
+ assert.equal((await record(rec)).history.at(-1).kind,'redo');
  await recovery.context.close();pass('unknown-phase-run-recovers-in-archive-and-enters-blind-screen');
 
  // Full Joker slots skip tag_top_up immediately without opening #blind-picker:
@@ -517,7 +574,7 @@ try{
  for(const viewport of [{width:1024,height:768},{width:1920,height:1080},{width:844,height:390},{width:390,height:844},{width:568,height:320}]){
   const mobile=await session(viewport),m=mobile.page;await start(m,'blue');assert.equal(await m.locator('#blind-hands').innerText(),'5');assert.equal(await m.locator('#blind-discards').innerText(),'3');
   await fillsHeight(m);
-  for(const selector of ['.blind-stage','#blind-select-small','[data-tag-slot=small]','[data-tag-slot=big]','#blind-boss-picker','#blind-run-info','#blind-options','#blind-deck']){const b=await m.locator(selector).boundingBox();assert.ok(b&&b.x>=-1&&b.y>=-1&&b.x+b.width<=viewport.width+1&&b.y+b.height<=viewport.height+1,selector+' clipped '+JSON.stringify({viewport,b}));}
+  for(const selector of ['.blind-stage','#blind-select-small','[data-tag-slot=small]','[data-tag-slot=big]','#blind-boss-picker','#blind-run-info','#blind-options','#blind-undo','#blind-redo','#blind-deck']){const b=await m.locator(selector).boundingBox();assert.ok(b&&b.x>=-1&&b.y>=-1&&b.x+b.width<=viewport.width+1&&b.y+b.height<=viewport.height+1,selector+' clipped '+JSON.stringify({viewport,b}));}
   await m.locator('#blind-run-info').click();await m.locator('#run-info-dialog').waitFor({state:'visible'});
   const infoPanelBox=await m.locator('.run-info-panel').boundingBox();
   assert.ok(infoPanelBox&&infoPanelBox.x>=-1&&infoPanelBox.y>=-1&&infoPanelBox.x+infoPanelBox.width<=viewport.width+1&&infoPanelBox.y+infoPanelBox.height<=viewport.height+1,'run-info-panel fits '+JSON.stringify({viewport,infoPanelBox}));

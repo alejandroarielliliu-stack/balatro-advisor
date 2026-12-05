@@ -22,7 +22,7 @@
 }
 .blind-stage[data-layout="desktop"] .blind-speech {
   flex: 1;
-  max-height: 186px;
+  max-height: 173px;
   padding: 10px;
 }
 .blind-stage[data-layout="desktop"] .blind-speech strong { font-size: 23px; }

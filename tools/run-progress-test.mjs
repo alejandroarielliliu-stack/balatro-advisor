@@ -1,4 +1,4 @@
-import {openWorkspace,reloadWorkspace} from './workspace-navigation.mjs';
+import {openWorkspace,reloadWorkspace,openRecordTools} from './workspace-navigation.mjs';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
 import {spawn} from 'node:child_process';
@@ -36,7 +36,7 @@ try{
  browser=await chromium.launch({headless:true,channel:'chrome'});
  const raw=p=>p.evaluate(k=>localStorage.getItem(k),key),record=async p=>JSON.parse(await raw(p));
  const writes=p=>p.evaluate(()=>window.__progressWrites);
- const go=async(p,screen)=>{if(await p.locator(`[data-screen="${screen}"]`).getAttribute('aria-current')!=='page')await p.locator(`[data-screen="${screen}"]`).click();};
+ const go=async(p,screen)=>{if(screen==='table')return openRecordTools(p);if(await p.locator(`[data-screen="${screen}"]`).getAttribute('aria-current')!=='page')await p.locator(`[data-screen="${screen}"]`).click();};
  const ready=p=>p.waitForFunction(()=>document.querySelector('#ownership')?.textContent.includes('Esta pestaña tiene'));
  const messages=async p=>(await p.locator('#message,#dialog-error,#run-journey').allTextContents()).join(' ');
  const load=async(p,data)=>{await go(p,'archive');await p.locator('#import-file').setInputFiles({name:'synthetic-run-progress.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(data))});await p.locator('#confirmation').waitFor({state:'visible'});await p.locator('#dialog-accept').click();await p.locator('#confirmation').waitFor({state:'hidden'});await go(p,'table');await p.locator('#run-journey').waitFor();};
@@ -68,7 +68,12 @@ try{
  await open(p,'#run-locate');await p.locator('#progress-phase').selectOption('blind_select');await p.locator('#progress-ante').fill('1');await p.locator('#progress-blind').selectOption('small');await p.locator('#progress-money').fill('25');assert.equal(await raw(p),start);assert.equal(await writes(p),count);await p.locator('#dialog-cancel').click();assert.equal(await raw(p),start);assert.equal(await writes(p),count);
  pass('locate-preview-is-readonly','Locating an unknown phase is a preview until confirmed; cancel performs zero writes',{phase:'unknown',writes:0});
 
- await open(p,'#run-locate');await p.locator('#progress-phase').selectOption('blind_select');await p.locator('#progress-ante').fill('1');await p.locator('#progress-blind').selectOption('small');await p.locator('#progress-money').fill('25');await accept(p);let r=await record(p);assert.equal(r.state.phase,'blind_select');assert.equal(r.state.revision,5);assert.equal(r.history.length,1);assert.equal(r.state.observed.nextBlind.value.ante,1);assert.equal(r.state.observed.nextBlind.value.kind,'small');assert.deepEqual(r.state.observed.jokers,initial.state.observed.jokers);assert.deepEqual(r.state.observed.deck,initial.state.observed.deck);assert.deepEqual(r.state.assumptions,initial.state.assumptions);await editor(p,'blind_select');
+ await open(p,'#run-locate');await p.locator('#progress-phase').selectOption('blind_select');await p.locator('#progress-ante').fill('1');await p.locator('#progress-blind').selectOption('small');await p.locator('#progress-money').fill('25');await accept(p);
+ await p.waitForFunction(()=>document.body.dataset.view==='blind');
+ let r=await record(p);assert.equal(r.state.phase,'blind_select');assert.equal(r.state.revision,5);assert.equal(r.history.length,1);assert.equal(r.state.observed.nextBlind.value.ante,1);assert.equal(r.state.observed.nextBlind.value.kind,'small');assert.deepEqual(r.state.observed.jokers,initial.state.observed.jokers);assert.deepEqual(r.state.observed.deck,initial.state.observed.deck);assert.deepEqual(r.state.assumptions,initial.state.assumptions);
+ await p.locator('#blind-options').click();await p.locator('#blind-options-settings').click();await p.locator('#blind-options-open-archive').click();
+ await p.waitForFunction(()=>document.body.dataset.view==='archive');
+ await openRecordTools(p);await editor(p,'blind_select');
  await open(p,'#run-enter-round');await accept(p,{twice:true});r=await record(p);assert.equal(r.state.phase,'in_round');assert.equal(r.state.revision,6);assert.equal(r.history.length,2);assert.deepEqual(r.state.phaseData.blind.value,{ante:1,kind:'small'});assert.equal(r.state.observed.money.value,25);assert.equal(r.state.phaseData.heldCardIds.status,'unknown');
  const entered=await raw(p);await reload(p);assert.equal(await raw(p),entered);assert.match(await p.locator('#run-progress').innerText(),/ronda/i);await editor(p,'in_round');
  pass('unknown-select-enter-round','Explicit location and entry preserve confirmed inventory and hypotheses; the current balance is separately transcribed; double click enters once; reload restores round',{phase:'in_round',ante:1,blind:'small',revision:6,history:2,money:25,heldCards:'unknown'});
@@ -79,7 +84,9 @@ try{
  pass('observed-result-cashout-next-blind','Win waits for the observed final balance; $36 enters an unobserved shop; leaving advances small→big without inventing offers, money or deck facts',{phase:'blind_select',ante:1,blind:'big',money:36,revision:9,history:5,noHypotheticalCopy:true});
 
  await selectAction(p,'#run-undo');r=await record(p);assert.equal(r.state.phase,'shop');assert.equal(r.state.observed.money.value,36);assert.equal(r.state.revision,10);assert.equal(r.history.length,6);assert.equal(r.history.at(-1).kind,'undo');await reload(p);assert.equal((await record(p)).state.phase,'shop');
- pass('progress-undo-reloads','Undo restores the preceding real phase in a new revision and survives reload',{phase:'shop',revision:10,history:6,money:36});await main.context.close();
+ await p.locator('#history-redo').click();r=await record(p);
+ assert.equal(r.state.phase,'blind_select');assert.equal(r.state.observed.nextBlind.value.kind,'big');assert.equal(r.state.observed.money.value,36);assert.equal(r.state.revision,11);assert.equal(r.history.at(-1).kind,'redo');
+ pass('progress-undo-reloads','Undo restores the preceding phase and redo restores the following phase after reload, each in a new revision',{phase:'blind_select',revision:11,history:7,money:36});await main.context.close();
 
  const negative=await session(fixture({phase:'in_round',money:-5}));await open(negative.p,'#run-report-result');await negative.p.locator('#progress-outcome').selectOption('won');await accept(negative.p);await open(negative.p,'#run-collect');await negative.p.locator('#progress-money').fill('-3');await accept(negative.p);r=await record(negative.p);assert.equal(r.state.observed.money.value,-3);assert.equal(r.state.phase,'shop');await negative.context.close();
  pass('negative-observed-balance','An observed final balance can be negative; no invented nonnegative clamp',{phase:'shop',money:-3});

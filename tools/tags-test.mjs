@@ -1,4 +1,4 @@
-import {openWorkspace,reloadWorkspace} from './workspace-navigation.mjs';
+import {openWorkspace,reloadWorkspace,openRecordTools} from './workspace-navigation.mjs';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
 import {spawn} from 'node:child_process';
@@ -23,11 +23,11 @@ try{
  page=await context.newPage();page.on('pageerror',e=>report.pageErrors.push(e.message));
  const ready=()=>page.waitForFunction(()=>document.querySelector('#ownership')?.textContent.includes('Esta pestaña tiene'));
  const raw=()=>page.evaluate(k=>localStorage.getItem(k),key),record=async()=>JSON.parse(await raw());
- const load=async data=>{await page.locator('[data-screen=archive]').click();await page.locator('#import-file').setInputFiles({name:'synthetic-tags.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(data))});await page.locator('#dialog-accept').click();await page.locator('#confirmation').waitFor({state:'hidden'});await page.locator('[data-screen=table]').click();};
+ const load=async data=>{await page.locator('[data-screen=archive]').click();await page.locator('#import-file').setInputFiles({name:'synthetic-tags.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(data))});await page.locator('#dialog-accept').click();await page.locator('#confirmation').waitFor({state:'hidden'});await openRecordTools(page);};
  const journeyAction=async selector=>{const control=page.locator(selector);if(await control.evaluate(element=>!!element.closest('#run-journey-tools'))&&!await page.locator('#run-journey-tools').evaluate(element=>element.open))await page.locator('#run-journey-tools > summary').click();await control.click();};
  const open=async selector=>{await journeyAction(selector);await page.locator('#confirmation').waitFor({state:'visible'});};
  const accept=async()=>{await page.locator('#dialog-accept').click();await page.locator('#confirmation').waitFor({state:'hidden'});};
- const reload=async()=>{await reloadWorkspace(page);await ready();await page.locator('[data-screen=table]').click();};
+ const reload=async()=>{await reloadWorkspace(page);await ready();await openRecordTools(page);};
  await openWorkspace(page,new URL('#table',origin).href);await ready();await load(fixture());let before=await raw();
  await open('#run-observe-tag');assert.equal(await page.locator('#progress-visible-tag option').count(),24);await page.locator('#progress-visible-tag').selectOption('tag_double');await page.locator('#progress-tag-known').check();assert.equal(await raw(),before);await page.locator('#dialog-cancel').click();assert.equal(await raw(),before);
  await open('#run-observe-tag');await page.locator('#progress-visible-tag').selectOption('tag_double');await page.locator('#progress-tag-known').check();await accept();let r=await record();assert.equal(r.state.revision,5);assert.deepEqual(r.state.phaseData.skipTag,known('tag_double'));await reload();assert.match(await page.locator('#run-journey').innerText(),/Etiqueta doble/);pass('24-tags-observed-only-after-confirmation-and-reload');

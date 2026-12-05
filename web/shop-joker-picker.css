@@ -33,9 +33,6 @@ dialog.shop-joker-picker {
 .shop-joker-page {width:210px}
 .shop-joker-footer {display:flex;align-items:center;gap:8px;margin-top:9px}
 .shop-joker-footer .shop-joker-back {flex:1;margin-top:0}
-.shop-joker-panel .shop-joker-footer button.shop-joker-consumable-btn {height:36px;padding:0 12px;background:#744eb8;box-shadow:0 4px #45287a;border-radius:7px;color:#fff8e7;font-size:19px;line-height:1;white-space:nowrap}
-.shop-joker-panel .shop-joker-footer button.shop-joker-consumable-btn:hover:not(:disabled) {background:#8962cf}
-.shop-joker-panel .shop-joker-footer button.shop-joker-consumable-btn:disabled {opacity:.45;cursor:default}
 .shop-joker-back {height:36px;width:100%;margin-top:9px;padding:0 8px;background:#ffa500;box-shadow:0 4px #a96b00;border-radius:7px;color:#fff8e7;font-size:23px;line-height:1}
 .shop-joker-panel button.shop-joker-back:hover:not(:disabled) {background:#ffb528}
 .shop-joker-empty {grid-column:1/-1;align-self:center;font-size:22px}

@@ -1,4 +1,4 @@
-import {openWorkspace,reloadWorkspace} from './workspace-navigation.mjs';
+import {openWorkspace,reloadWorkspace,openRecordTools} from './workspace-navigation.mjs';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
 import {spawn} from 'node:child_process';
@@ -14,7 +14,7 @@ try{
  browser=await chromium.launch({channel:'chrome',headless:true});const context=await browser.newContext({viewport:{width:1440,height:1000}});page=await context.newPage();page.on('pageerror',e=>report.pageErrors.push(e.message));
  const ready=()=>page.waitForFunction(()=>document.querySelector('#ownership')?.textContent.includes('Esta pestaña tiene'));
  const raw=()=>page.evaluate(k=>localStorage.getItem(k),key);
- const go=screen=>page.locator(`[data-screen=${screen}]`).click();
+ const go=screen=>screen==='table'?openRecordTools(page):page.locator(`[data-screen=${screen}]`).click();
  const load=async data=>{await go('archive');await page.locator('#import-file').setInputFiles({name:'synthetic-blind-decision.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(data))});await page.locator('#dialog-accept').click();await page.locator('#confirmation').waitFor({state:'hidden'});await go('table');};
  const open=async()=>{await page.locator('#run-compare-blind').click();await page.locator('#confirmation').waitFor({state:'visible'});};
  const close=()=>page.locator('#dialog-accept').click();

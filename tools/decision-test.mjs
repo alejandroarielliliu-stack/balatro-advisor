@@ -1,4 +1,4 @@
-import {openWorkspace,reloadWorkspace} from './workspace-navigation.mjs';
+import {openWorkspace,reloadWorkspace,openRecordTools} from './workspace-navigation.mjs';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
 import {spawn} from 'node:child_process';
@@ -19,7 +19,7 @@ try{
  browser=await chromium.launch({channel:'chrome',headless:true});const context=await browser.newContext({viewport:{width:1440,height:1000}});page=await context.newPage();page.on('pageerror',e=>report.pageErrors.push(e.message));
  const ready=()=>page.waitForFunction(()=>document.querySelector('#ownership')?.textContent.includes('Esta pestaña tiene'));
  const raw=()=>page.evaluate(k=>localStorage.getItem(k),key),record=async()=>JSON.parse(await raw());
- await openWorkspace(page,new URL('#table',origin).href);await ready();await page.locator('[data-screen=archive]').click();await page.locator('#import-file').setInputFiles({name:'synthetic-observations.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(fixture))});await page.locator('#dialog-accept').click();await page.locator('#confirmation').waitFor({state:'hidden'});await page.locator('[data-screen=table]').click();
+ await openWorkspace(page,new URL('#table',origin).href);await ready();await page.locator('[data-screen=archive]').click();await page.locator('#import-file').setInputFiles({name:'synthetic-observations.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(fixture))});await page.locator('#dialog-accept').click();await page.locator('#confirmation').waitFor({state:'hidden'});await openRecordTools(page);
 
  const open=async()=>{await page.locator('#shop-recommendation').click();await page.locator('#shop-advice-dialog').waitFor({state:'visible'});for(const id of ['shop-advice-alternatives']){const d=page.locator('#'+id);if(!await d.evaluate(e=>e.open))await d.locator('summary').first().click();}},close=()=>page.locator('#shop-advice-dialog').getByRole('button',{name:'Cerrar',exact:true}).click();
  let before=await raw();await open();for(const id of ['o1','o2']){const row=page.locator(`[data-advice-offer="${id}"]`);await row.locator('details > summary').click();assert.match(await row.locator('[data-operation-status]').textContent(),/provisional/);assert.match(await row.innerText(),/Encaje heurístico/);}assert.equal(await raw(),before);await close();pass('visible-capabilities-separate-fit-h2-and-confirmation-readonly');

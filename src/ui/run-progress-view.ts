@@ -4,6 +4,7 @@ import type {AdvisorScenario} from '../advisor/advisor.js';
 import {TAGS,tagDefinition} from '../catalog/tags.js';
 import type {GameState,Fact} from '../state/model.js';
 import type {ConfirmedRecord} from '../storage/confirmed-store.js';
+import {historyTargets} from '../storage/confirmed-record.js';
 import type {RunProgressCommand,InventoryConfirmation,BlindInfo} from '../run/progress.js';
 import {nextBlindAfter,inventoryGroups,observedOrbitalHand} from '../run/progress.js';
 import type {HandId} from '../catalog/initial.js';
@@ -179,7 +180,7 @@ export function renderRunJourney(host:HTMLElement,options:JourneyOptions){
    open('Etiquetas pendientes',body,'Registrar cola',()=>options.submit({type:'observe_tag_queue',tags:readTags()},{unchanged:true}));
   },false,true);
  }
- const last=record.history.at(-1);if(last&&last.kind!=='undo'){
+ if(historyTargets(record.history).undo){
   const undo=action('run-undo','Deshacer registro',options.undo,false,true);undo.title='Corrige el registro local. No deshace acciones dentro de Balatro.';
  }
  if(state.phase!=='finished')action('run-stop','Dejé la partida',()=>{

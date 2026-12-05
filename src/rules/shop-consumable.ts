@@ -31,6 +31,9 @@ function consumableFromOffer(state: GameStateV02, offer: CurrentShopOffer, stori
   if (offer.kind !== 'unsupported' || !kind) {
     fail('$action.offerId', 'unsupported_consumable', 'La oferta no identifica un Planeta, Tarot o Espectral del catálogo.');
   }
+  if(kind==='spectral'&&(need(state.observed.deckId,'$.observed.deckId')!=='ghost'||offer.catalogId==='c_soul'||offer.catalogId==='c_black_hole')){
+    fail('$action.offerId','unsupported_consumable','Esta carta no pertenece a las ofertas directas de la Baraja fantasma.');
+  }
   if (!storing && kind !== 'planet' && !(kind === 'tarot' && moneyTarotDefinition(offer.catalogId))) {
     fail('$action.offerId', 'unsupported_consumable', 'El uso directo admite planetas y los Tarot Ermitaño y Templanza.');
   }

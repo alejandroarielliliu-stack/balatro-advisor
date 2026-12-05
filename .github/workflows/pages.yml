@@ -49,6 +49,8 @@ jobs:
         run: node tools/round-cashout-test.mjs
       - name: Comprobar transición a tienda, ofertas reales y compras confirmadas
         run: node tools/game-shop-test.mjs
+      - name: Comprobar categorías y compras directas de tienda
+        run: node tools/shop-direct-catalog-test.mjs
       - name: Comprobar consejo rápido y separación del registro
         run: node tools/quick-shop-eval-test.mjs
       - name: Comprobar resumen compacto y detalle recuperable

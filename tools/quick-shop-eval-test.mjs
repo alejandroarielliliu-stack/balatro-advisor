@@ -1,4 +1,4 @@
-import {openWorkspace,reloadWorkspace} from './workspace-navigation.mjs';
+import {openWorkspace,reloadWorkspace,openRecordTools} from './workspace-navigation.mjs';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
 import {spawn} from 'node:child_process';
@@ -50,7 +50,7 @@ try{
  }
  browser=await chromium.launch({channel:'chrome',headless:true});
  const raw=page=>page.evaluate(storageKey=>localStorage.getItem(storageKey),key),record=async page=>JSON.parse(await raw(page)),writes=page=>page.evaluate(()=>window.__eval01ConfirmedWrites);
- const go=(page,screen)=>page.locator(`[data-screen="${screen}"]`).click();
+ const go=(page,screen)=>screen==='table'?openRecordTools(page):page.locator(`[data-screen="${screen}"]`).click();
  const ready=page=>page.waitForFunction(()=>document.querySelector('#ownership')?.textContent.includes('Esta pestaña tiene'));
  const watch=page=>{lastPage=page;page.on('pageerror',error=>report.pageErrors.push(error.message));};
  const open=async page=>{await page.locator('#shop-recommendation').click();await page.locator('#shop-advice-dialog').waitFor({state:'visible'});await page.locator('#shop-advice-alternatives > summary').click();};

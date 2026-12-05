@@ -8,6 +8,8 @@ import type { ShopAction } from '../rules/shop.js';
 import { applyTarotAction, tarotDefinition } from '../rules/tarot.js';
 import { moneyTarotDefinition } from '../rules/tarot-money.js';
 import { applyVoucherPurchase } from '../rules/voucher-shop.js';
+import { applyShopPlayingCard } from '../rules/shop-playing-card.js';
+import type { ShopPlayingCardAction } from '../state/shop-consumable-contract.js';
 import type { VoucherPurchaseAction } from '../rules/voucher-shop.js';
 import type { Fact, GameState, GameStateV02, Issue } from '../state/model.js';
 import type { PackAction, PackContext } from '../state/pack-contract.js';
@@ -16,6 +18,7 @@ import { projectShopConsumable, projectShopConsumablePurchase } from './shop-rev
 export type ShopSequenceAction =
   | Extract<ShopAction, { type: 'buy' | 'sell' }>
   | VoucherPurchaseAction
+  | ShopPlayingCardAction
   | Extract<PackAction, { type: 'buy_pack' | 'choose_pack_item' | 'skip_open_pack' | 'sell_pack_joker' }>
   | Extract<GameEvent, { type: 'reroll' | 'use_consumable' | 'sell_consumable' }>
   | { type: 'buy_consumable'; offerId: string }
@@ -107,6 +110,8 @@ function* listedActions(state: GameStateV02): Generator<ShopSequenceAction> {
   for (const offer of shop.cardOffers) {
     if (offer.kind === 'joker') {
       yield { type: 'buy', offerId: offer.offerId, instanceId: shopPurchaseInstanceId(offer.offerId, owned) };
+    } else if (offer.card) {
+      yield { type: 'buy_playing_card', offerId: offer.offerId };
     } else {
       yield { type: 'buy_use_consumable', offerId: offer.offerId };
       yield { type: 'buy_consumable', offerId: offer.offerId };
@@ -133,6 +138,8 @@ function applyOperation(state: GameStateV02, action: ShopSequenceAction, options
       return applyShopAction(state, action, mutation, options);
     case 'buy_voucher':
       return applyVoucherPurchase(state, action, mutation, options);
+    case 'buy_playing_card':
+      return applyShopPlayingCard(state, action, mutation, options);
     case 'buy_pack':
     case 'choose_pack_item':
     case 'skip_open_pack':

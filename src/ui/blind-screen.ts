@@ -23,6 +23,7 @@ import type {SkipObservations} from '../run/progress.js';
 import {TOP_UP_TAG,topUpRoom} from '../run/record-top-up.js';
 import {quoteSkipMoney} from '../run/skip-money.js';
 import {savedRunRoute} from './run-route.js';
+import {historyTargets} from '../storage/confirmed-record.js';
 import type {CardOperation,ConsumableOperation} from '../state/inventory-changes.js';
 import type {TarotAction} from '../state/tarot-contract.js';
 import {openBlindDeckDialog} from './blind-deck-view.js';
@@ -63,8 +64,9 @@ export interface BlindScreenOptions {
  sellOwnedConsumable(instanceId:string,binding:ObservationBinding):string|null;
  useOwnedConsumable(instanceId:string,binding:ObservationBinding):string|null;
  confirmTarot(action:TarotAction):string|null;
- undoLatest():string|null;
+ historyMove(kind:'undo'|'redo'):string|null;
  shop:Parameters<typeof mountGameShop>[1];
+ openCollection(trigger:HTMLElement):void;
  compareBlind():void;
  lost():void;
 }
@@ -110,11 +112,20 @@ export function mountBlindScreen(options:BlindScreenOptions){
    applyMotion();
    return note;
   },
+  openCollection:()=>options.openCollection(settings),
   openCustomizeDeck:()=>openBlindDeckDialog({snapshot:options.snapshot,changeCard:options.changeDeckCard}),
-  undoLatest:options.undoLatest,
+  undoLatest:()=>options.historyMove('undo'),
  });
  const stats=el('div','','blind-hud');const stat=(label:string,id:string,tone='')=>{const box=el('div','','blind-stat '+tone);box.append(el('span',label));const n=el('b');n.id=id;box.append(n);return {box,n};};
- const hands=stat('Manos','blind-hands','hands'),discards=stat('Descartes','blind-discards','discards'),money=stat('','blind-money','money'),ante=stat('Ante','blind-ante','ante'),round=stat('Ronda','blind-round');stats.append(hands.box,discards.box,money.box,ante.box,round.box);side.append(advisor,info,settings,stats);
+ const hands=stat('Manos','blind-hands','hands'),discards=stat('Descartes','blind-discards','discards'),money=stat('','blind-money','money'),ante=stat('Ante','blind-ante','ante'),round=stat('Ronda','blind-round');
+ const historyControl=(kind:'undo'|'redo',icon:string,label:string)=>{
+  const control=el('button',icon,'blind-history-control');control.id='blind-'+kind;control.type='button';control.disabled=true;
+  control.title=label;control.setAttribute('aria-label',label);
+  control.onclick=()=>{const problem=options.historyMove(kind);if(problem)error.textContent=problem;};
+  return control;
+ };
+ const undo=historyControl('undo','↶','Deshacer'),redo=historyControl('redo','↷','Rehacer');
+ stats.append(hands.box,discards.box,money.box,ante.box,round.box,undo,redo);side.append(advisor,info,settings,stats);
  const tray=el('div','','blind-joker-tray');tray.id='blind-jokers';tray.setAttribute('role','group');tray.setAttribute('aria-label','Comodines');const jokerCount=el('span','','blind-tray-count');tray.append(jokerCount);
  const consumables=el('div','','blind-consumable-tray');consumables.id='blind-consumables';consumables.setAttribute('role','group');consumables.setAttribute('aria-label','Consumibles');const consumableCount=el('span','','blind-tray-count');consumables.append(consumableCount);
  const cards=el('div','','blind-cards'),deck=el('button','','blind-deck');deck.type='button';deck.id='blind-deck';deck.setAttribute('aria-haspopup','dialog');deck.setAttribute('aria-label','Ver y editar mazo actual');const deckCount=el('span');deck.append(deckCount);
@@ -317,6 +328,7 @@ export function mountBlindScreen(options:BlindScreenOptions){
   if(enteringBlinds){clearTimeout(blindTransitionTimer);host.classList.add('shop-to-blind');shopPanel.hidden=false;cards.inert=true;blindTransitionTimer=setTimeout(()=>{if(!cards.getAnimations().some(animation=>animation.playState==='paused'))finishBlindTransition();},1500);}
   if(animate)host.classList.add('blind-to-cashout');else if(!settling)host.classList.remove('blind-to-cashout');
   const current=value(state.observed.nextBlind),origin=state.schemaVersion==='0.2'&&state.phase==='shop'?value(state.phaseData.origin):value(pack?.shopOrigin),anteValue=origin?.ante??current?.ante,deckId=value(state.observed.deckId)??'',stakeId=value(state.observed.stakeId)??'',writable=snapshot.writable&&!snapshot.dirty;
+  const history=historyTargets(snapshot.history);undo.disabled=!writable||!history.undo;redo.disabled=!writable||!history.redo;
   compare.hidden=!selecting||!current||current.kind==='boss';
   shopTools.hidden=!shopping;
   refreshAdvice();

@@ -39,7 +39,8 @@ import type {JokerReference} from '../catalog/collection.js';
 import {mountDeckEditor} from './deck-editor.js';
 import {DECK_PROFILES,DECKS,resolveDeck,deckDefinition} from '../catalog/decks.js';
 import {mountCollection} from './collection.js';
-import {createConfirmedStore,CONFIRMED_STORAGE_KEY,analysisBinding,MAX_RECORD_BYTES,validateConfirmedRecord} from '../storage/confirmed-store.js';
+import {createConfirmedStore,CONFIRMED_STORAGE_KEY,analysisBinding,MAX_RECORD_BYTES,validateConfirmedRecord,historyTargets} from '../storage/confirmed-store.js';
+import {activeHistory} from '../storage/confirmed-record.js';
 import type {ConfirmedRecord} from '../storage/confirmed-store.js';
 import {createShopSessionStore} from '../storage/shop-session.js';
 import type {ShopOffer} from '../storage/shop-session.js';
@@ -205,9 +206,7 @@ function renderJourney(){
       const created=createNewRun({runId:uuid(),updatedAt:now(),deckId,profileConfirmed,...(stakeId===undefined?{}:{stakeId})});if(!created.ok){problem(created.errors);return false;}
       return commit(()=>base?store.restoreJson(JSON.stringify(created.value),{confirmed:true,expectedRaw:raw}):store.initialize(created.value));
     },
-    undo:()=>{const last=base?.history.at(-1);if(!last||!expected)return;
-      if(commit(()=>store.undoLatest({confirmationId:uuid(),confirmed:true,expected,updatedAt:now(),targetEntryId:last.id,reason:'El usuario corrigió el último registro desde el recorrido.'})))message('Registro corregido. Esto no deshace acciones dentro de Balatro.');
-    }
+    undo:()=>{const error=changeRunHistory('undo');if(error)message(error,true);}
   });
   if(base&&['blind_select','in_round','cashout','shop'].includes(base.state.phase)){const link=node('a',base.state.phase==='shop'?'Ver tienda':base.state.phase==='blind_select'?'Ver ciegas':'Ver cobro','button-link');link.href='#blind';$('run-journey').querySelector('.journey-actions')?.append(link);}
   if(base?.state.phase==='open_pack'){const link=node('a','Volver al sobre','button-link');link.href='#pack';$('run-journey').querySelector('.journey-actions')?.append(link);}
@@ -227,7 +226,7 @@ function renderJourney(){
     onRecommendation:blindScreen.setPackAdvice,
   });
   if(location.hash==='#pack'&&packHost.hidden)location.hash=savedRunRoute(base?.state);
-  let tarotHost=document.getElementById('tarot-panel');if(!tarotHost){tarotHost=node('section');tarotHost.id='tarot-panel';$('table-view')?.prepend(tarotHost);}
+  const tarotHost=$('tarot-panel');
   renderTarotView(tarotHost,{state:base?.state??null,writable:lock.owned&&!loadFailed,dirty,confirm:action=>base?confirmAction(action,base.state):'Primero registra una partida.',editConsumables:()=>$('inventory-consumables').click(),controlsChanged:updateOwnership});
   renderObservationRequests($('observation-requests'),base?.state??null,{writable:lock.owned&&!loadFailed,dirty,error:text=>message(text,true),submit:answers=>{
     if(!base||!expected)return false;
@@ -498,11 +497,13 @@ function renderRecord(){
       });
       if(scope==='scene'&&record?.state.schemaVersion==='0.2'){
        for(const offer of snapshot.others??[]){
-        if(!offer.catalogId||CONSUMABLE_KINDS[offer.catalogId]!==offer.kind)continue;
+        const card=offer.kind==='playing_card'?offer.card:undefined;
+        if(!offer.catalogId||(!card&&CONSUMABLE_KINDS[offer.catalogId]!==offer.kind))continue;
         const old=previousOffers.find(item=>item.offerId===offer.offerId&&item.catalogId===offer.catalogId);
         offers.push({offerId:offer.offerId,catalogId:offer.catalogId,kind:'unsupported',label:offer.name,
          price:offer.price===null?(old?.price.status==='unknown'?structuredClone(old.price):unknown()):known(offer.price),
-         edition:offer.edition===undefined?(old?.edition.status==='unknown'?structuredClone(old.edition):unknown()):known(offer.edition),stickers:old?.stickers??known([]),
+         edition:card?known(card.edition):offer.edition===undefined?(old?.edition.status==='unknown'?structuredClone(old.edition):unknown()):known(offer.edition),
+         stickers:old?.stickers??known([]),...(card?{card:structuredClone(card)}:{}),
          ...(offer.couponed===undefined?{}:{couponed:offer.couponed})});
        }
       }
@@ -510,7 +511,7 @@ function renderRecord(){
       // an editor that can only display the known catalogue.
       const rendered=(offer:ShopOffer)=>offer.kind==='joker'
        ?!!ALL_JOKER_FACTS[offer.catalogId]||Object.values(ALL_JOKER_FACTS).some(j=>j.artId===offer.catalogId)
-       :scope==='scene'&&!!CONSUMABLE_KINDS[offer.catalogId];
+       :scope==='scene'&&(!!offer.card||!!CONSUMABLE_KINDS[offer.catalogId]);
       offers.push(...previousOffers.filter(o=>!rendered(o)&&!offers.some(visible=>visible.offerId===o.offerId)).map(o=>structuredClone(o)));
       let saved:Result<ConfirmedRecord>;
       const initialized=record===null;
@@ -523,7 +524,7 @@ function renderRecord(){
         const ownedVouchers=value(record.state.observed.outOfScope)?.vouchers??[];
         const expectedCards=voucherShopSlots(ownedVouchers);
         const currentAnte=record.state.schemaVersion==='0.2'&&record.state.phase==='shop'?value(record.state.phaseData.origin)?.ante:undefined;
-        const voucherRedeemedInAnte=currentAnte!==undefined&&record.history.some(entry=>
+        const voucherRedeemedInAnte=currentAnte!==undefined&&activeHistory(record.history).some(entry=>
           entry.kind==='action'&&entry.action?.type==='buy_voucher'&&entry.before.schemaVersion==='0.2'&&entry.before.phase==='shop'&&value(entry.before.phaseData.origin)?.ante===currentAnte);
         const rerollCardsOnly=previous?.shopId===shopId&&previous.ignoredOtherOffers.length===1&&previous.ignoredOtherOffers[0]==='Cartas de la renovación pendientes de transcribir.';
         const alreadyComplete=previous?.shopId===shopId&&previous.ignoredOtherOffers.length===0;
@@ -558,7 +559,7 @@ function renderRecord(){
     // Ownership is applied centrally by updateOwnership; do not cache it as a
     // local disabled reason or gaining the lock would leave these buttons inert.
     status:()=>dirty?'Guarda o recarga los otros datos editados antes de confirmar.':!record?'Configura y registra tu partida antes de confirmar acciones.':null,
-    canUndo:()=>!!record&&record.history.length>0&&record.history.at(-1)?.kind!=='undo',undo:undoMesaChange,controlsChanged:updateOwnership});
+    canUndo:()=>!!record&&!!historyTargets(record.history).undo,undo:()=>changeRunHistory('undo'),controlsChanged:updateOwnership});
   const inShop=!s||s.phase==='shop';
   $('joker-candidates').hidden=!inShop;
   const offerButton=$('bay-candidate');if(offerButton)offerButton.hidden=!inShop;
@@ -692,12 +693,22 @@ function requestMesaAction(action:ConfirmableShopAction):string|null{
   if(!record)return 'Configura y guarda la partida antes de registrar acciones reales. No se usa una hipótesis como partida.';
   return confirmAction(action,record.state);
 }
-function undoMesaChange():string|null{
-  if(dirty)return 'Guarda o recarga los otros datos editados antes de deshacer.';
+function changeRunHistory(kind:'undo'|'redo',navigate=false,report?:{expected:ReturnType<typeof analysisBinding>;targetEntryId:string;reason:string}):string|null{
+  if(dirty)return 'Guarda o recarga los datos editados antes de cambiar el historial.';
   if(!record)return 'No hay una partida registrada.';
-  const current=record,last=current.history.at(-1);
-  if(!last||last.kind==='undo')return 'No hay un último cambio que se pueda deshacer. Puedes corregir datos desde Registro.';
-  return commit(()=>shopSession.undo({confirmationId:uuid(),confirmed:true,expected:analysisBinding(current.state),updatedAt:now(),targetEntryId:last.id,reason:'Deshacer el último registro desde la Mesa; no cambia Balatro.'}))?null:$('message').textContent??'No se pudo deshacer.';
+  const target=historyTargets(record.history)[kind];
+  if(!target)return kind==='undo'?'No hay cambios para deshacer.':'No hay cambios para rehacer.';
+  const request={
+    confirmationId:uuid(),confirmed:true,updatedAt:now(),
+    ...(report??{expected:analysisBinding(record.state),targetEntryId:target.id,reason:kind==='undo'?'El usuario deshizo un cambio en su partida.':'El usuario rehízo un cambio en su partida.'}),
+  };
+  if(!commit(()=>kind==='undo'?store.undoLatest(request):store.redoLatest(request)))return $('message').textContent||'No se pudo cambiar el historial.';
+  if(navigate&&record){
+    const route=savedRunRoute(record.state);
+    if(location.hash!=='#'+route)location.hash=route;
+  }
+  message(kind==='undo'?'Cambio deshecho en el Advisor.':'Cambio rehecho en el Advisor.');
+  return null;
 }
 function confirmAction(action:ConfirmableShopAction,state:GameState):string|null{
   if(dirty){const text='Guarda o recarga los datos editados antes de confirmar una acción.';message(text,true);return text;}
@@ -731,9 +742,37 @@ function confirmAction(action:ConfirmableShopAction,state:GameState):string|null
 function renderActions(){const host=$('actions');host.replaceChildren();if(!record)return;const state=record.state;const actions=enumerateActions(state,{expectedRevision:state.revision,updatedAt:now()});const d=node('details');d.append(node('summary','Registrar otra acción de tienda (incluida venta sola)'));host.append(d);if(!actions.ok){d.append(node('p',actions.errors.map(e=>e.message).join(' '),'error'));return;}
   for(const a of actions.value){if(!a.legal){d.append(node('p',actionText(a.action,state)+': '+a.errors.map(e=>e.message).join(' '),'muted'));continue;}const b=button(actionText(a.action,state),()=>confirmAction(a.action,state));b.dataset.write='true';const row=node('div','','toolbar');row.append(b);d.append(row);}
 }
-function renderHistory(){const host=$('history-list');host.replaceChildren();if(!record || !record.history.length){host.append(node('p','Todavía no has confirmado acciones ni correcciones.','empty'));return;}
-  const current=record;for(const e of [...current.history].reverse()){const d=node('details');d.append(node('summary',`${e.kind==='action'?'Acción':e.kind==='undo'?'Deshacer registro':e.kind==='progress'?'Avance de partida':'Corrección manual'} · revisión ${e.before.revision} → ${e.after.revision}`),node('p',e.reason),node('p',`Dinero: ${value(e.before.observed.money)??'?'} → ${value(e.after.observed.money)??'?'}.`),details('Cambios completos y evidencia',e));host.append(d);}
-  const last=current.history.at(-1)!;if(last.kind!=='undo'){const b=button('Deshacer la última entrada',()=>{if(!canWrite())return;const body=node('div');body.append(node('p','Corrige el registro local; no deshace ninguna acción dentro de Balatro. Se conservará todo el historial.'));const reason=field('undo-reason','Motivo del error');body.append(reason.wrap);const id=uuid();openDialog('Deshacer registro equivocado',body,'Deshacer entrada',()=>{if(!reason.input.value.trim()){message('Indica el motivo de la corrección.',true);return false;}return commit(()=>store.undoLatest({confirmationId:id,confirmed:true,expected:analysisBinding(current.state),updatedAt:now(),targetEntryId:last.id,reason:reason.input.value}));});});b.dataset.write='true';host.append(b);}host.append(node('p','Para corregir un error reciente usa Deshacer, o ajusta tus comodines, consumibles y mazo directamente desde la partida.','muted'));
+function renderHistory(){
+  const host=$('history-list');host.replaceChildren();
+  if(!record||!record.history.length){host.append(node('p','Todavía no has confirmado acciones ni correcciones.','empty'));return;}
+  const current=record,{undo,redo}=historyTargets(current.history);
+  const toolbar=node('div','','toolbar');
+  if(undo){
+    const control=button('Deshacer la última entrada',()=>{
+      if(!canWrite())return;
+      const body=node('div'),reason=field('undo-reason','Motivo del error');
+      body.append(node('p','La corrección se aplica a la partida registrada en el Advisor.'),reason.wrap);
+      openDialog('Deshacer registro equivocado',body,'Deshacer entrada',()=>{
+        if(!reason.input.value.trim()){message('Indica el motivo de la corrección.',true);return false;}
+        const error=changeRunHistory('undo',false,{expected:analysisBinding(current.state),targetEntryId:undo.id,reason:reason.input.value});
+        if(error)message(error,true);
+        return !error;
+      });
+    });
+    control.dataset.write='true';toolbar.append(control);
+  }
+  if(redo){
+    const control=button('Rehacer cambio',()=>{const error=changeRunHistory('redo',savedRunRoute(current.state)==='archive');if(error)message(error,true);});
+    control.id='history-redo';control.dataset.write='true';toolbar.append(control);
+  }
+  host.append(toolbar);
+  const labels={action:'Acción',undo:'Deshacer registro',redo:'Rehacer registro',progress:'Avance de partida',correction:'Corrección manual'};
+  for(const entry of [...current.history].reverse()){
+    const d=node('details');
+    d.append(node('summary',`${labels[entry.kind]} · revisión ${entry.before.revision} → ${entry.after.revision}`),node('p',entry.reason),
+      node('p',`Dinero: ${value(entry.before.observed.money)??'?'} → ${value(entry.after.observed.money)??'?'}.`),details('Cambios completos y evidencia',entry));
+    host.append(d);
+  }
 }
 function updateMigrationButton(){
   const button=$<HTMLButtonElement>('run-migrate');if(!button)return;
@@ -880,6 +919,7 @@ function observedDiffPatch(before:GameState['observed'],after:GameState['observe
  return patch;
 }
 const blindScreen=mountBlindScreen({
+ openCollection:trigger=>openGameCollection(trigger),
  compareBlind:()=>$('run-compare-blind')?.click(),
  snapshot:()=>({state:record?structuredClone(record.state):null,history:record?structuredClone(record.history):[],writable:lock.owned&&!loadFailed,dirty}),
  diagnosis:runDiagnosis.read,
@@ -1096,13 +1136,7 @@ const blindScreen=mountBlindScreen({
   return commit(()=>store.correct({confirmationId:uuid(),confirmed:true,expected:analysisBinding(state),updatedAt:now(),patch,reason:`Consumible usado (${consumableLabel(item.catalogId)}).`}))?null:$('message').textContent||'No se pudo usar el consumible.';
  },
  confirmTarot:action=>record?confirmAction(action,record.state):'Primero registra una partida.',
- undoLatest:()=>{
-  const last=record?.history.at(-1);
-  if(!record||!last||last.kind==='undo')return 'No hay un último registro disponible para deshacer.';
-  if(dirty||!lock.owned||loadFailed)return 'Termina la edición o recupera el control de escritura antes de deshacer.';
-  const ok=commit(()=>store.undoLatest({confirmationId:uuid(),confirmed:true,expected:analysisBinding(record!.state),updatedAt:now(),targetEntryId:last.id,reason:'El usuario corrigió el último registro desde Opciones · Estadísticas.'}));
-  return ok?null:$('message').textContent||'No se pudo deshacer el último registro.';
- },
+ historyMove:kind=>changeRunHistory(kind,true),
  shop:{
   observeQuote:observeShopQuote,
   observe:(snapshot,binding)=>{
@@ -1111,7 +1145,12 @@ const blindScreen=mountBlindScreen({
   },
   confirm:(kind,offerId,binding)=>{
    const problem=gameShopBinding(binding);if(problem)return problem;
-   return requestMesaAction(kind==='voucher'?{type:'buy_voucher',offerId}:{type:'buy',offerId,instanceId:uuid()});
+   if(kind==='voucher')return requestMesaAction({type:'buy_voucher',offerId});
+   if(demoMode)return 'Sal de la demostración para registrar acciones de tu partida.';
+   return commit(()=>shopSession.confirm({
+    confirmationId:uuid(),confirmed:true,expected:analysisBinding(record!.state),updatedAt:now(),
+    action:{type:'buy',offerId,instanceId:uuid()},
+   }))?null:$('message').textContent||'No se pudo registrar la compra.';
   },
   openPack:(offerId,binding)=>{
    const problem=gameShopBinding(binding);if(problem)return problem;
@@ -1125,6 +1164,15 @@ const blindScreen=mountBlindScreen({
   confirmConsumable:(offerId,useNow,binding)=>{
    const problem=gameShopBinding(binding);if(problem)return problem;
    return requestMesaAction({type:useNow?'buy_use_consumable':'buy_consumable',offerId});
+  },
+  confirmPlayingCard:(offerId,binding)=>{
+   const problem=gameShopBinding(binding);if(problem)return problem;
+   if(demoMode)return 'Sal de la demostración para registrar acciones de tu partida.';
+   const state=record!.state;
+   const saved=commit(()=>shopSession.confirm({
+    confirmationId:uuid(),confirmed:true,expected:analysisBinding(state),updatedAt:now(),action:{type:'buy_playing_card',offerId},
+   }));
+   return saved?null:$('message').textContent||'No se pudo registrar la compra del naipe.';
   },
   next:binding=>{
    const problem=gameShopBinding(binding);if(problem)return problem;
@@ -1172,6 +1220,8 @@ const blindScreen=mountBlindScreen({
 });
 refreshBlindScreen=blindScreen.refresh;
 refreshRunDiagnosis=blindScreen.refreshDiagnosis;
-refreshRunSetup=mountWorkspace(runStartBridge);mountCollection();renderScenarios();reload();lock.acquire();
+refreshRunSetup=mountWorkspace(runStartBridge);
+const openGameCollection=mountCollection();
+renderScenarios();reload();lock.acquire();
 
 

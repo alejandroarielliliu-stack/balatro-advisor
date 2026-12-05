@@ -1,4 +1,4 @@
-import {openWorkspace} from './workspace-navigation.mjs';
+import {openWorkspace,openRecordTools} from './workspace-navigation.mjs';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
 import {spawn} from 'node:child_process';
@@ -21,7 +21,7 @@ try{
  }
  browser=await chromium.launch({channel:'chrome',headless:true});
  const raw=p=>p.evaluate(k=>localStorage.getItem(k),key),record=async p=>JSON.parse(await raw(p)),writes=p=>p.evaluate(()=>window.__visibleWrites);
- const go=(p,screen)=>p.locator(`[data-screen="${screen}"]`).click();
+ const go=(p,screen)=>screen==='table'?openRecordTools(p):p.locator(`[data-screen="${screen}"]`).click();
  const ready=p=>p.waitForFunction(()=>document.querySelector('#ownership')?.textContent.includes('Esta pestaña tiene'));
  const load=async(p,id)=>{await go(p,'archive');await p.locator('#import-file').setInputFiles({name:'frozen-development-case.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(fixture(id)))});await p.locator('#dialog-accept').click();await p.locator('#confirmation').waitFor({state:'hidden'});await go(p,'table');};
  const session=async(id,viewport={width:1440,height:1000})=>{

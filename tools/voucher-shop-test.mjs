@@ -1,4 +1,4 @@
-import {openWorkspace,reloadWorkspace} from './workspace-navigation.mjs';
+import {openWorkspace,reloadWorkspace,openRecordTools} from './workspace-navigation.mjs';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
 import {spawn} from 'node:child_process';
@@ -65,7 +65,7 @@ try{
   report.hashes.push({file,sha256:hash(bytes)});
  }
  browser=await chromium.launch({channel:'chrome',headless:true});
- const go=(page,screen)=>page.locator(`[data-screen="${screen}"]`).click();
+ const go=(page,screen)=>screen==='table'?openRecordTools(page):page.locator(`[data-screen="${screen}"]`).click();
  const raw=page=>page.evaluate(storageKey=>localStorage.getItem(storageKey),key);
  const record=async page=>JSON.parse(await raw(page));
  const writes=page=>page.evaluate(()=>window.__voucherWrites);

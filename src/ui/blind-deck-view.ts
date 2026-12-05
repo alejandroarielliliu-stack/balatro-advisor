@@ -31,7 +31,7 @@ const sealCells:Readonly<Record<string,readonly [number,number]>>={
  red:[5,4],
  blue:[6,4],
 };
-const enhancementChoices:ReadonlyArray<readonly [string,string]>=[
+export const enhancementChoices:ReadonlyArray<readonly [string,string]>=[
  ['none','Sin mejora'],
  ['bonus','Bonificación (+30 fichas)'],
  ['mult','Mult (+4 Mult)'],
@@ -42,7 +42,7 @@ const enhancementChoices:ReadonlyArray<readonly [string,string]>=[
  ['gold','Oro ($3 en mano)'],
  ['lucky','Suerte'],
 ];
-const editionChoices:ReadonlyArray<readonly [string,string]>=[
+export const editionChoices:ReadonlyArray<readonly [string,string]>=[
  ['base','Base'],
  ['foil','Laminada'],
  ['holographic','Holográfica'],
@@ -203,7 +203,7 @@ function spriteLayer(src:string,x:number,y:number,cols:number,rows:number,classN
  return img;
 }
 
-function createBalatroDeckCard(card:Card,suitAtlasY:number):HTMLButtonElement {
+export function createBalatroDeckCard(card:Card):HTMLButtonElement {
  const button=el('button','','balatro-deck-card');
  button.type='button';
  button.dataset.deckCard=card.instanceId;
@@ -216,6 +216,7 @@ function createBalatroDeckCard(card:Card,suitAtlasY:number):HTMLButtonElement {
 
  if(card.enhancement!=='stone'){
   const rankX=Math.max(0,RANKS.indexOf(card.rank));
+  const suitAtlasY=suits.find(suit=>suit.id===card.suit)?.atlasY??0;
   button.append(spriteLayer('./web/assets/decks/playing-cards-hc.png',rankX,suitAtlasY,13,4,'balatro-card-face'));
  }
 
@@ -224,6 +225,57 @@ function createBalatroDeckCard(card:Card,suitAtlasY:number):HTMLButtonElement {
   button.append(spriteLayer('./web/assets/decks/enhancers.png',sealCell[0],sealCell[1],7,5,'balatro-card-seal'));
  }
  return button;
+}
+
+function deckCardLabel(card:Card):string {
+ return [
+  `${card.rank}${suitSymbols[card.suit]}`,
+  enhancementLabels[card.enhancement]??card.enhancement,
+  card.edition==='base'?'':editionLabels[card.edition]??card.edition,
+  card.seal==='none'?'':`Sello ${sealLabels[card.seal]??card.seal}`,
+  card.extraChips?`+${card.extraChips} fichas`:'',
+  card.debuff?'Debilitada':'',
+ ].filter(Boolean).join(' · ');
+}
+
+export function renderBalatroDeckGrid(cards:readonly Card[],bind:(button:HTMLButtonElement,card:Card)=>void):HTMLElement {
+ const well=el('div','','blind-deck-well');
+ for(const suit of suits){
+  const suitCards=cards.filter(card=>card.suit===suit.id)
+   .sort((a,b)=>RANKS.indexOf(b.rank)-RANKS.indexOf(a.rank));
+  const row=el('section','','blind-deck-suit-row');
+  row.setAttribute('aria-label',`${suit.name} (${suitCards.length})`);
+  const rowCards=el('div','','blind-deck-row-cards');
+  rowCards.style.setProperty('--suit-count',String(Math.max(1,suitCards.length)));
+  if(!suitCards.length)rowCards.append(el('span',`Sin ${suit.name.toLocaleLowerCase()}`,'blind-deck-suit-empty'));
+
+  suitCards.forEach((card,index)=>{
+   const button=createBalatroDeckCard(card);
+   const midpoint=(suitCards.length-1)/2;
+   const norm=suitCards.length>1?(index-midpoint)/midpoint:0;
+   button.style.setProperty('--card-tilt',`${(norm*1.8).toFixed(2)}deg`);
+   button.style.setProperty('--card-arc',`${(Math.abs(norm)*2.4-0.8).toFixed(2)}px`);
+   button.style.setProperty('--card-z',String(index+1));
+   button.title=deckCardLabel(card);
+   button.setAttribute('aria-label',button.title);
+   bind(button,card);
+   rowCards.append(button);
+  });
+  row.append(rowCards);
+  well.append(row);
+ }
+ return well;
+}
+
+export function resizeBlindDeckStage(stage:HTMLElement):void {
+ const frame=document.getElementById('app-viewport');
+ if(!frame)return;
+ const w=frame.clientWidth,h=frame.clientHeight;
+ const compact=w<960||h<540||matchMedia('(pointer: coarse)').matches;
+ const scale=compact
+  ?Math.min((w-16)/1116,(h-14)/548)
+  :Math.min(w/1280,h/600);
+ stage.style.setProperty('--blind-deck-scale',String(scale));
 }
 
 export interface BlindDeckDialogOptions {
@@ -318,16 +370,7 @@ export function openBlindDeckDialog(options:BlindDeckDialogOptions|{selection:Bl
  let editing:EditorState=null;
  let errorMessage='';
 
- const resize=()=>{
-  const frame=document.getElementById('app-viewport');
-  if(!frame)return;
-  const w=frame.clientWidth,h=frame.clientHeight;
-  const compact=w<960||h<540||matchMedia('(pointer: coarse)').matches;
-  const scale=compact
-   ?Math.min((w-16)/1116,(h-14)/548)
-   :Math.min(w/1280,h/600);
-  stage.style.setProperty('--blind-deck-scale',String(scale));
- };
+ const resize=()=>resizeBlindDeckStage(stage);
 
  const selectControl=(id:string,labelText:string,choices:ReadonlyArray<readonly [string,string]>,selected:string)=>{
   const wrap=el('label','');
@@ -449,60 +492,27 @@ export function openBlindDeckDialog(options:BlindDeckDialogOptions|{selection:Bl
   }
   sidebar.append(leftCards,rankCol);
 
-  const well=el('div','','blind-deck-well');
   const hand=selection&&handSelectionControls(selection,cards,dialog);
-  for(const suit of suits){
-   const suitCards=cards.filter(card=>card.suit===suit.id)
-    .sort((a,b)=>RANKS.indexOf(b.rank)-RANKS.indexOf(a.rank));
-   const row=el('section','','blind-deck-suit-row');
-   row.setAttribute('aria-label',`${suit.name} (${suitCards.length})`);
-   const rowCards=el('div','','blind-deck-row-cards');
-   rowCards.style.setProperty('--suit-count',String(Math.max(1,suitCards.length)));
-   if(!suitCards.length){
-    rowCards.append(el('span',`Sin ${suit.name.toLocaleLowerCase()}`,'blind-deck-suit-empty'));
+  const well=renderBalatroDeckGrid(cards,(button,card)=>{
+   if(drawn.has(card.instanceId)){
+    if(!selection)button.dataset.drawn='true';
+    button.title+=' · En mano actual';
+    button.setAttribute('aria-label',button.title);
    }
-   suitCards.forEach((card,index)=>{
-    const button=createBalatroDeckCard(card,suit.atlasY);
-    const midpoint=(suitCards.length-1)/2;
-    const norm=suitCards.length>1?(index-midpoint)/midpoint:0;
-    button.style.setProperty('--card-tilt',`${(norm*1.8).toFixed(2)}deg`);
-    button.style.setProperty('--card-arc',`${(Math.abs(norm)*2.4-0.8).toFixed(2)}px`);
-    button.style.setProperty('--card-z',String(index+1));
-
-    const isDrawn=drawn.has(card.instanceId);
-    if(isDrawn&&!selection)button.dataset.drawn='true';
-    const selected=editing?.mode==='edit'&&editing.instanceId===card.instanceId;
-    button.setAttribute('aria-pressed',String(selected));
-
-    const parts=[
-     `${card.rank}${suitSymbols[card.suit]}`,
-     enhancementLabels[card.enhancement]??card.enhancement,
-     card.edition==='base'?'':editionLabels[card.edition]??card.edition,
-     card.seal==='none'?'':`Sello ${sealLabels[card.seal]??card.seal}`,
-     card.extraChips?`+${card.extraChips} fichas`:'',
-     card.debuff?'Debilitada':'',
-     isDrawn?'En mano actual':'',
-    ].filter(Boolean);
-    const label=parts.join(' · ');
-    button.title=label;
-    button.setAttribute('aria-label',label);
-
-    if(hand){
-     hand.bindCard(button,card.instanceId);
-    }else{
-     button.onclick=()=>{
-      errorMessage='';
-      editing=selected?null:{mode:'edit',instanceId:card.instanceId};
-      render();
-      (panel.querySelector<HTMLElement>('#blind-deck-card-enhancement')
-       ??panel.querySelector<HTMLElement>(`[data-deck-card="${CSS.escape(card.instanceId)}"]`))?.focus({preventScroll:true});
-     };
-    }
-    rowCards.append(button);
-   });
-   row.append(rowCards);
-   well.append(row);
-  }
+   const selected=editing?.mode==='edit'&&editing.instanceId===card.instanceId;
+   button.setAttribute('aria-pressed',String(selected));
+   if(hand){
+    hand.bindCard(button,card.instanceId);
+   }else{
+    button.onclick=()=>{
+     errorMessage='';
+     editing=selected?null:{mode:'edit',instanceId:card.instanceId};
+     render();
+     (panel.querySelector<HTMLElement>('#blind-deck-card-enhancement')
+      ??panel.querySelector<HTMLElement>(`[data-deck-card="${CSS.escape(card.instanceId)}"]`))?.focus({preventScroll:true});
+    };
+   }
+  });
 
   main.append(sidebar,well);
   if(hand){

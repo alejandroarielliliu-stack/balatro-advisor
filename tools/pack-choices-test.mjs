@@ -1,4 +1,4 @@
-import {openWorkspace,reloadWorkspace} from './workspace-navigation.mjs';
+import {openWorkspace,reloadWorkspace,openRecordTools} from './workspace-navigation.mjs';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
 import {spawn} from 'node:child_process';
@@ -55,7 +55,7 @@ try{
  const raw=page=>page.evaluate(storageKey=>localStorage.getItem(storageKey),key);
  const record=async page=>JSON.parse(await raw(page));
  const writes=page=>page.evaluate(()=>window.__packChoiceWrites);
- const go=(page,screen)=>page.locator(`[data-screen="${screen}"]`).click();
+ const go=(page,screen)=>screen==='table'?openRecordTools(page):page.locator(`[data-screen="${screen}"]`).click();
  const ready=page=>page.waitForFunction(()=>document.querySelector('#ownership')?.textContent.includes('Esta pestaña tiene'));
  const panel=page=>page.locator('#pack-comparison');
  const status=page=>page.locator('#pack-choice-status');

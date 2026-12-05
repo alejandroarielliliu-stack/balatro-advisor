@@ -88,7 +88,13 @@ try{
  });
  const compactDescription=layout=>{assert.ok(layout.scrollHeight<=layout.whiteHeight+1,'Description content fits without clipping or scroll');assert.ok(layout.whiteHeight-layout.textHeight-layout.padding<=layout.lineHeight+2,'The white description box has no excess blank filler');};
 
+ const openDirectJokers=async page=>{
+  const category=page.locator('#shop-direct-picker [data-collection-category="joker"]');
+  await category.click();
+  await page.locator('#shop-joker-picker').waitFor({state:'visible'});
+ };
  const selectJoker=async(page,catalogId)=>{
+  if(await page.locator('#shop-direct-picker[open]').count())await openDirectJokers(page);
   await page.locator('#shop-joker-picker').waitFor({state:'visible'});
   await page.locator('#shop-joker-search').fill(catalogId);
   await page.locator(`[data-shop-joker="${catalogId}"]`).click();
@@ -142,6 +148,11 @@ try{
  const openOffer=async(page,id)=>{await page.locator(`[data-game-shop-offer="${id}"]`).click();await activeEditor(page).waitFor({state:'visible'});};
  const beginPurchase=async(page,id)=>{await openOffer(page,id);await activeEditor(page).locator('#game-shop-buy').click();await page.locator('#confirmation').waitFor({state:'visible'});};
  const confirmPurchase=async page=>{await page.locator('#performed').check();await page.locator('#dialog-accept').click();await page.locator('#confirmation').waitFor({state:'hidden'});};
+ const buyJoker=async(page,id)=>{
+  await openOffer(page,id);await activeEditor(page).locator('#game-shop-buy').click();
+  await activeEditor(page).waitFor({state:'hidden'});
+  assert.equal(await page.locator('#confirmation').isVisible(),false,'The Joker is bought directly from the offer');
+ };
  const geometry=async(page,viewport)=>{
   assert.equal(await page.locator('.game-shop-links,#game-shop-details,#game-shop-plan-list,#game-shop-add-consumable').count(),0,'Bottom shop links are removed');
   for(const selector of ['#game-shop-next','#game-shop-reroll','[data-game-shop-kind="joker"]','[data-game-shop-kind="voucher"]','[data-game-shop-kind="pack"]','#blind-run-info','#blind-deck']){
@@ -183,7 +194,13 @@ try{
  await p.screenshot({path:dir+'/desktop-empty.png'});
  pass('cashout-opens-empty-shop-on-same-table-with-one-payment-and-red-edges');
 
- const beforeBrowse=await raw(p);await p.locator('[data-game-shop-kind="joker"][data-game-shop-empty="true"]').first().click();await p.locator('#shop-joker-picker').waitFor({state:'visible'});
+ const beforeBrowse=await raw(p);await p.locator('[data-game-shop-kind="joker"][data-game-shop-empty="true"]').first().click();
+ const directMenu=p.locator('#shop-direct-picker');
+ await directMenu.waitFor({state:'visible'});
+ assert.deepEqual(await directMenu.locator('[data-collection-category]').evaluateAll(items=>items.map(item=>item.dataset.collectionCategory)),['joker','tarot','planet','playing_card']);
+ assert.equal(await directMenu.locator('[data-collection-category="playing_card"]').isDisabled(),true);
+ assert.equal(await raw(p),beforeBrowse);
+ await openDirectJokers(p);
  await p.locator('[data-shop-joker]').first().waitFor({state:'visible'});
  assert.equal(await p.locator('[data-shop-joker]').count(),15,'Collection-style gallery has fifteen Jokers per page');
  await p.locator('[data-shop-joker]').first().hover();
@@ -275,11 +292,18 @@ try{
  await openOffer(p,jokerId);await modifier(p,'stickers','unknown');await closeInline(p);await p.locator('#shop-joker-detail').waitFor({state:'hidden'});assert.equal((await record(p)).state.observed.shop.value.cardOffers[0].stickers.status,'unknown');
  await openOffer(p,jokerId);await modifier(p,'stickers','unknown');await closeInline(p);await p.locator('#shop-joker-detail').waitFor({state:'hidden'});assert.deepEqual((await record(p)).state.observed.shop.value.cardOffers[0].stickers.value,[]);assert.equal((await record(p)).state.observed.shop.value.packOffers[0].offerId,packId);
 
- const purchaseRaw=await raw(p);await beginPurchase(p,jokerId);assert.equal(await raw(p),purchaseRaw);await p.locator('#dialog-accept').click();assert.equal(await raw(p),purchaseRaw,'Purchases still require the performed-action confirmation');await p.locator('#dialog-cancel').click();
- await beginPurchase(p,jokerId);await confirmPurchase(p);await shopReady(p);const bought=await record(p);assert.equal(bought.state.observed.money.value,5);assert.equal(bought.state.observed.jokers.value.length,1);assert.equal(bought.state.observed.jokers.value[0].catalogId,'joker');assert.equal(bought.state.observed.shop.value.cardOffers.length,0);assert.equal(bought.history.at(-1).action.type,'buy');
- pass('existing-confirmation-records-one-real-joker-purchase');
+ const purchaseBefore=await record(p);await openOffer(p,jokerId);assert.deepEqual(await record(p),purchaseBefore,'Selecting a Joker only reveals its actions');
+ await p.evaluate(()=>window.__gameShopFail=true);
+ await activeEditor(p).locator('#game-shop-buy').click();
+ assert.match(await p.locator('#game-shop-editor-error').innerText(),/guardar|almacen|espacio|fall/i);
+ assert.deepEqual(await record(p),purchaseBefore,'A failed write keeps the Joker, balance and history intact');
+ assert.equal(await p.locator('#confirmation').isVisible(),false);
+ await p.evaluate(()=>window.__gameShopFail=false);await closeInline(p);
+ await buyJoker(p,jokerId);await shopReady(p);const bought=await record(p);assert.equal(bought.state.observed.money.value,5);assert.equal(bought.state.observed.jokers.value.length,1);assert.equal(bought.state.observed.jokers.value[0].catalogId,'joker');assert.equal(bought.state.observed.shop.value.cardOffers.length,0);assert.equal(bought.history.at(-1).action.type,'buy');assert.equal(bought.history.length,purchaseBefore.history.length+1);
+ pass('one-click-records-one-joker-purchase-without-action-dialog');
 
  const beforeFailure=await raw(p);await p.locator('[data-game-shop-kind="joker"][data-game-shop-empty="true"]').first().click();
+ await openDirectJokers(p);
  await p.locator('#shop-joker-search').fill('green_joker');await p.evaluate(()=>window.__gameShopFail=true);
  await p.locator('[data-shop-joker="green_joker"]').click();assert.equal(await raw(p),beforeFailure);
  assert.equal(await p.locator('#shop-joker-picker').isVisible(),true,'Failed immediate save keeps the gallery available');
@@ -321,7 +345,7 @@ try{
  await beginPurchase(rr,surplus);await confirmPurchase(rr);
  assert.equal(await rrPrice.innerText(),'$3');
  const chaos=await observe(rr,'joker','chaos',4);
- await beginPurchase(rr,chaos);await confirmPurchase(rr);
+ await buyJoker(rr,chaos);
  assert.equal(await rrPrice.innerText(),'$0');
  const initialBalance=(await record(rr)).state.observed.money.value;
  for(const [nextPrice,after] of [['$3',initialBalance],['$4',initialBalance-3]]){
@@ -530,6 +554,13 @@ try{
  // legacy annotation for offers still pending. An unknown boss leaves room for an explicit plan.
  const guide=await session(desktop,shopFixture(true),'reduce',false),g=guide.page;await continueRun(g);
  assert.equal(await g.locator('a[href="#table"]').count(),0,'Shop scene exposes no links to retired Mesa');
+ const emptyTraysRecord=await raw(g);
+ for(const shelf of [g.locator('#blind-jokers'),g.locator('.blind-consumable-tray')]){
+  await shelf.click({position:{x:5,y:5}});
+  assert.equal(await g.evaluate(()=>location.hash),'#blind');
+  assert.equal(await g.locator('dialog[open]').count(),0);
+ }
+ assert.equal(await raw(g),emptyTraysRecord,'Clicks on empty shop inventory do not change the run');
  await observe(g,'joker','joker',2);await observe(g,'joker','golden_joker',6);
  const plan=async(page,need,reserve='',quote='5',complete=true)=>{
   await page.locator('#game-shop-plan').click();
@@ -595,13 +626,9 @@ try{
  // Shop consumable registration via empty slot picker + owned joker selling right in shop.
  const shopTools=await session(desktop,shopFixture(true),'reduce',false),st=shopTools.page;await continueRun(st);
  await st.locator('[data-game-shop-kind="joker"][data-game-shop-empty="true"]').first().click();
- await st.locator('#shop-joker-picker').waitFor({state:'visible'});
- await st.locator('#shop-picker-consumable').click();
- await st.locator('#game-shop-consumable').waitFor({state:'visible'});
- await st.locator('#game-shop-consumable-card').selectOption('c_mercury');
- await st.locator('#game-shop-consumable-price').fill('3');
- await st.locator('#game-shop-consumable-save').click();
- await st.locator('#game-shop-consumable').waitFor({state:'hidden'});
+ await st.locator('#shop-direct-picker [data-collection-category="planet"]').click();
+ await st.locator('#shop-direct-picker [data-collection-item="c_mercury"]').click();
+ await st.locator('#shop-direct-picker').waitFor({state:'hidden'});
  assert.equal(await st.locator('[data-game-shop-kind="consumable"]').count(),1,'Shop consumable offer appears in card shelf');
  await st.locator('#blind-jokers-add').click();
  await st.locator('#owned-joker-add-dialog').waitFor({state:'visible'});
@@ -691,7 +718,7 @@ try{
  await modifier(c,'stickers','eternal');
  assert.equal(await c.locator('.game-shop-offer-art>.joker-sticker-art').count(),0,'Toggling Eternal off clears its shelf artwork');
  await closeInline(c);await c.locator('#shop-joker-detail').waitFor({state:'hidden'});
- await beginPurchase(c,redOffer.offerId);await confirmPurchase(c);
+ await buyJoker(c,redOffer.offerId);
  customizedState=await record(c);assert.equal(customizedState.state.observed.money.value,20);
  assert.equal(customizedState.state.observed.jokers.value[0].counters.mult.value,9,'The acquired copy keeps the observed offer value');
  await customized.context.close();pass('joker-modifiers-and-observed-counter-survive-reload-and-purchase-with-reader-protection');
@@ -713,7 +740,7 @@ try{
  assert.notEqual(await raw(d),beforeDiscount,'Applied edition and sticker quotes persist without a separate save');
  await closeInline(d);await d.locator('#shop-joker-detail').waitFor({state:'hidden'});
  const discountedOffer=(await record(d)).state.observed.shop.value.cardOffers.find(item=>item.catalogId==='red_card');assert.equal(discountedOffer.price.value,7);
- await beginPurchase(d,discountedOffer.offerId);await confirmPurchase(d);
+ await buyJoker(d,discountedOffer.offerId);
  const paidDiscount=await record(d);assert.equal(paidDiscount.state.observed.money.value,18,'Buying uses the displayed calculated price');
  assert.equal(paidDiscount.state.observed.jokers.value[0].sellValue.value,3,'The acquired Joker keeps the correctly discounted resale value');
  await discounted.context.close();pass('calculated-joker-price-follows-edition-rental-and-owned-voucher-through-purchase');
@@ -826,7 +853,7 @@ try{
    await m.screenshot({path:`${dir}/catalog-${kind}-${viewport.width}x${viewport.height}.png`});
    await picker.locator('#shop-catalog-back').click();await picker.waitFor({state:'hidden'});assert.equal(await raw(m),beforePicker);
   }
-  await m.locator('[data-game-shop-kind="joker"][data-game-shop-empty="true"]').first().click();await m.locator('#shop-joker-picker').waitFor({state:'visible'});
+  await m.locator('[data-game-shop-kind="joker"][data-game-shop-empty="true"]').first().click();await openDirectJokers(m);
   assert.equal(await m.getByRole('dialog',{name:'Comodines de la tienda',exact:true}).isVisible(),true);
   const mobileFilters=m.getByRole('group',{name:'Rareza de los comodines'});
   await mobileFilters.getByRole('button',{name:'Legendario',exact:true}).tap();

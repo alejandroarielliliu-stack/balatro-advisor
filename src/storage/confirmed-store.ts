@@ -1,5 +1,6 @@
 import {applyPackAction} from '../rules/pack-shop.js';
 import {applyShopConsumableAction} from '../rules/shop-consumable.js';
+import {applyShopPlayingCard} from '../rules/shop-playing-card.js';
 import {applyTarotAction} from '../rules/tarot.js';
 import {applyVoucherPurchase} from '../rules/voucher-shop.js';
 import {createStateStore} from './state-store.js';
@@ -10,11 +11,11 @@ import {array,boolean,checkJsonValue,integer,object,text,enumeration} from '../s
 import type {Schema,Infer} from '../state/schema.js';
 import {applyShopAction} from '../rules/shop.js';
 import type {EngineOptions} from '../rules/core.js';
-import {currentActionSchema,bindingSchema,analysisBinding,validateConfirmedRecord,MAX_RECORD_BYTES,equal} from './confirmed-record.js';
+import {currentActionSchema,bindingSchema,analysisBinding,validateConfirmedRecord,MAX_RECORD_BYTES,equal,historyTargets} from './confirmed-record.js';
 import type {ConfirmedRecord,EntryInput} from './confirmed-record.js';
 import {migrateConfirmedRecord} from './record-migration.js';
 import {applyRunProgress,inventoryConfirmationSchema,runProgressCommandSchema} from '../run/progress.js';
-export {analysisBinding,validateConfirmedRecord,MAX_RECORD_BYTES} from './confirmed-record.js';
+export {analysisBinding,validateConfirmedRecord,MAX_RECORD_BYTES,historyTargets} from './confirmed-record.js';
 export type {AnalysisBinding,ConfirmedRecord,ConfirmedEntry} from './confirmed-record.js';
 
 export const CONFIRMED_STORAGE_KEY='balatro-advisor.confirmed.v1';
@@ -87,6 +88,17 @@ export function createConfirmedStore(getStorage:()=>StoragePort){
     return {ok:true,value:{raw,record}};
   };
   const append=(base:{raw:string;record:ConfirmedRecord},entry:EntryInput)=>commit({...base.record,state:entry.after,history:[...base.record.history,entry]},base.raw);
+  const moveHistory=(kind:'undo'|'redo',input:unknown):Result<ConfirmedRecord>=>{
+    const request=check(undoSchema,input);if(!request.ok)return request;const r=request.value;
+    const base=prepare(r);if(!base.ok)return base;
+    const target=historyTargets(base.value.record.history)[kind];
+    if(!target||target.id!==r.targetEntryId)return issue('not_latest',kind==='undo'
+      ?'Esta entrada no es el siguiente cambio que se puede deshacer.'
+      :'Esta entrada no es el siguiente cambio que se puede rehacer.');
+    const before=base.value.record.state,snapshot=kind==='undo'?target.before:target.after;
+    const after={...snapshot,revision:before.revision+1,updatedAt:r.updatedAt};
+    return append(base.value,{id:r.confirmationId,kind,before,after,action:null,reason:r.reason,targetEntryId:target.id,evidence:null,trace:[]});
+  };
   const prepareMigration=():Result<PreparedMigration>=>{
     const loaded=read();if(!loaded.ok)return loaded;
     const {raw,record}=loaded.value;if(raw===null||record===null)return issue('not_initialized','No hay una partida registrada para migrar.');
@@ -146,6 +158,7 @@ export function createConfirmedStore(getStorage:()=>StoragePort){
       const mutation={expectedRevision:before.revision,updatedAt:r.updatedAt};
       const a=r.action;
       const changed=a.type==='buy_voucher'?applyVoucherPurchase(before,a,mutation,options)
+        :a.type==='buy_playing_card'?applyShopPlayingCard(before,a,mutation,options)
         :a.type==='buy_consumable'||a.type==='buy_use_consumable'?applyShopConsumableAction(before,a,mutation,options)
         :a.type==='observe_round_hand'||a.type==='use_tarot'?applyTarotAction(before,a,mutation,options)
         :a.type==='buy_pack'||a.type==='observe_pack'||a.type==='observe_pack_hand'||a.type==='choose_pack_item'||a.type==='skip_open_pack'||a.type==='sell_pack_joker'
@@ -181,13 +194,8 @@ export function createConfirmedStore(getStorage:()=>StoragePort){
       const checked=validateState({...before,assumptions,revision:before.revision+1,updatedAt:r.updatedAt,observed:{...before.observed,...r.patch}});if(!checked.ok)return checked;
       return append(base.value,{id:r.confirmationId,kind:'correction',before,after:checked.value,action:null,reason:r.reason+(r.discardSavedScenarios?' · Escenarios guardados retirados explícitamente; recuperables en historial.':''),targetEntryId:r.targetEntryId??null,evidence:null,trace:[]});
     },
-    undoLatest(input:unknown):Result<ConfirmedRecord>{
-      const request=check(undoSchema,input);if(!request.ok)return request;const r=request.value;
-      const base=prepare(r);if(!base.ok)return base;const last=base.value.record.history.at(-1);
-      if(!last || last.id!==r.targetEntryId || last.kind==='undo')return issue('not_latest','Solo se deshace la última acción/corrección. Para entradas anteriores transcribe una corrección manual.');
-      const before=base.value.record.state,after={...structuredClone(last.before),revision:before.revision+1,updatedAt:r.updatedAt};
-      return append(base.value,{id:r.confirmationId,kind:'undo',before,after,action:null,reason:r.reason,targetEntryId:last.id,evidence:null,trace:[]});
-    },
+    undoLatest:(input:unknown)=>moveHistory('undo',input),
+    redoLatest:(input:unknown)=>moveHistory('redo',input),
     exportJson():Result<string>{const r=read();return !r.ok ? r : r.value.record ? {ok:true,value:JSON.stringify(r.value.record)} : issue('not_initialized','No hay registro para exportar.');}
   };
 }

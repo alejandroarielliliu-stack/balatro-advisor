@@ -46,7 +46,7 @@ test('Se aplican contadores de los restantes y no solo se quita una fila: Campfi
  const remaining=successFact(r.state.observed.jokers);assert.equal(remaining.length,1);assert.equal(remaining[0]!.catalogId,'campfire');assert.equal(successFact(remaining[0]!.counters.x100!),125);assert.deepEqual(s,before);
 });
 test('Vales o resultados de venta fuera de cobertura no se evitan para quitar el comodín',()=>{
- const s=fixture();s.observed.jokers=known([joker()]);s.observed.outOfScope=known({vouchers:['v_magic_trick'],consumables:[],pendingTags:[],otherModifiers:[]});assert.equal(previewMesaSale(s,'owned:joker',mutation(s)).ok,false);
+ const s=fixture();s.observed.jokers=known([joker()]);s.observed.outOfScope=known({vouchers:['v_hone'],consumables:[],pendingTags:[],otherModifiers:[]});assert.equal(previewMesaSale(s,'owned:joker',mutation(s)).ok,false);
  const invisible=fixture();const copy=joker('invisible',4);copy.counters.rounds=known(2);invisible.observed.jokers=known([copy,joker()]);const before=structuredClone(invisible);
  const result=previewMesaSale(invisible,copy.instanceId,mutation(invisible));assert.equal(result.ok,false);assert.deepEqual(invisible,before);
 });

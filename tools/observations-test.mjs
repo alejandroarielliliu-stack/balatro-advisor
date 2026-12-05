@@ -1,4 +1,4 @@
-import {openWorkspace,reloadWorkspace} from './workspace-navigation.mjs';
+import {openWorkspace,reloadWorkspace,openRecordTools} from './workspace-navigation.mjs';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
 import {spawn} from 'node:child_process';
@@ -21,7 +21,7 @@ try{
  const ready=()=>page.waitForFunction(()=>document.querySelector('#ownership')?.textContent.includes('Esta pestaña tiene'));
  const raw=()=>page.evaluate(k=>localStorage.getItem(k),key),record=async()=>JSON.parse(await raw());
  const journeyAction=async selector=>{const control=page.locator(selector);if(await control.evaluate(element=>!!element.closest('#run-journey-tools'))&&!await page.locator('#run-journey-tools').evaluate(element=>element.open))await page.locator('#run-journey-tools > summary').click();await control.click();};
- await openWorkspace(page,new URL('#table',origin).href);await ready();await page.locator('[data-screen=archive]').click();await page.locator('#import-file').setInputFiles({name:'synthetic-observations.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(fixture))});await page.locator('#dialog-accept').click();await page.locator('#confirmation').waitFor({state:'hidden'});await page.locator('[data-screen=table]').click();
+ await openWorkspace(page,new URL('#table',origin).href);await ready();await page.locator('[data-screen=archive]').click();await page.locator('#import-file').setInputFiles({name:'synthetic-observations.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(fixture))});await page.locator('#dialog-accept').click();await page.locator('#confirmation').waitFor({state:'hidden'});await openRecordTools(page);
  let before=await raw();await page.locator('#observation-requests > details > summary').click();assert.equal(await page.locator('#observation-requests input').count(),1);assert.match(await page.locator('#observation-requests input').getAttribute('aria-label'),/Green|Mult/);assert.equal(await raw(),before);pass('only-owned-missing-counter-and-readonly-query');
  const input=()=>page.locator('#observation-requests input'),submit=()=>page.locator('#observation-requests button[type=submit]');
  await submit().click();assert.equal(await raw(),before);await input().fill('-1');await submit().click();assert.equal(await raw(),before);pass('empty-or-invalid-answer-does-not-write');

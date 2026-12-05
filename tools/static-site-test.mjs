@@ -93,6 +93,8 @@ try{
   await p.locator('#collection-back').click();await p.locator('#collection-back').click();
   await go(p,'table');
   assert.equal(await p.evaluate(()=>location.hash),'#archive','Retired #table redirects to #archive');
+  assert.equal(await p.locator('#table-view,[data-screen="table"],[data-page="table"]').count(),0,'The advanced table is absent from the published HTML');
+  assert.equal(await p.locator('#record-tools').evaluate(details=>details.open),false,'Manual corrections are opt-in in Registro');
   assert.equal(await stored(p),null,'Navigating to retired #table or #archive does not create a run.');
   pass('entry-menu','Project root opens menu; Play opens selector; Collection loads jokers; retired #table redirects to #archive without writes',{initial:'menu',afterPlay:'setup',retiredTable:'archive',writes:0});
   await p.evaluate(()=>document.fonts.ready);
@@ -109,6 +111,7 @@ try{
   await p.locator('#round-cashout-amount').fill('4');await p.locator('#round-cashout-submit').click();
   await p.locator('#game-shop').waitFor({state:'visible'});
   await p.locator('[data-game-shop-kind="joker"][data-game-shop-empty="true"]').first().click();
+  await p.locator('#shop-direct-picker [data-collection-category="joker"]').click();
   await p.locator('#shop-joker-picker').waitFor({state:'visible'});
   await p.locator('#shop-joker-search').fill('half_joker');
   await p.locator('[data-shop-joker="half_joker"]').click();

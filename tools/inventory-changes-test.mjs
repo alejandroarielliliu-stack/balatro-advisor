@@ -1,4 +1,4 @@
-import {openWorkspace,reloadWorkspace} from './workspace-navigation.mjs';
+import {openWorkspace,reloadWorkspace,openRecordTools} from './workspace-navigation.mjs';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
 import {spawn} from 'node:child_process';
@@ -21,7 +21,7 @@ try{
  const ready=()=>page.waitForFunction(()=>document.querySelector('#ownership')?.textContent.includes('Esta pestaña tiene'));
  const raw=()=>page.evaluate(k=>localStorage.getItem(k),key),record=async()=>JSON.parse(await raw());
  const journeyAction=async selector=>{const control=page.locator(selector);if(await control.evaluate(element=>!!element.closest('#run-journey-tools'))&&!await page.locator('#run-journey-tools').evaluate(element=>element.open))await page.locator('#run-journey-tools > summary').click();await control.click();};
- await openWorkspace(page,new URL('#table',origin).href);await ready();await page.locator('[data-screen=archive]').click();await page.locator('#import-file').setInputFiles({name:'synthetic-observations.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(fixture))});await page.locator('#dialog-accept').click();await page.locator('#confirmation').waitFor({state:'hidden'});await page.locator('[data-screen=table]').click();
+ await openWorkspace(page,new URL('#table',origin).href);await ready();await page.locator('[data-screen=archive]').click();await page.locator('#import-file').setInputFiles({name:'synthetic-observations.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(fixture))});await page.locator('#dialog-accept').click();await page.locator('#confirmation').waitFor({state:'hidden'});await openRecordTools(page);
 
  const cancel=async()=>{await page.locator('#dialog-cancel').click();},queue=()=>page.locator('#inventory-queue-add').click(),accept=()=>page.locator('#dialog-accept').click();
  const steel=async()=>{await page.locator('#inventory-deck').click();await page.locator('#inventory-object').selectOption('KS');await page.locator('#inventory-enhancement').selectOption('steel');await queue();};

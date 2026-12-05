@@ -1,4 +1,4 @@
-import {openWorkspace,reloadWorkspace} from './workspace-navigation.mjs';
+import {openWorkspace,reloadWorkspace,openRecordTools} from './workspace-navigation.mjs';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
 import {spawn} from 'node:child_process';
@@ -26,7 +26,7 @@ try{
  browser=await chromium.launch({headless:true,channel:'chrome'});const pageErrors=[];
  const raw=p=>p.evaluate(k=>localStorage.getItem(k),key),record=async p=>JSON.parse(await raw(p));
  const writes=p=>p.evaluate(()=>window.__sessionWrites);
- const go=(p,screen)=>p.locator(`[data-screen="${screen}"]`).click();
+ const go=(p,screen)=>screen==='table'?openRecordTools(p):p.locator(`[data-screen="${screen}"]`).click();
  const ready=p=>p.waitForFunction(()=>document.querySelector('#ownership')?.textContent.includes('Esta pestaña tiene'));
  const load=async(p,state)=>{await go(p,'archive');await p.locator('#import-file').setInputFiles({name:'observed-shop.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(state))});await p.locator('#dialog-accept').click();await go(p,'table');await p.waitForFunction(()=>document.querySelectorAll('.bay-mini').length===150);};
  const session=async(state=fixture(),viewport={width:1440,height:1000})=>{

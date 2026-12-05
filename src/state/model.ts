@@ -2,6 +2,7 @@ import {packContextSchema,packOfferSchema} from './pack-contract.js';
 import type {PackOffer} from './pack-contract.js';
 import { gameStateSchema as legacyGameStateSchema } from './legacy-model.js';
 import type { GameState as LegacyGameState } from './legacy-model.js';
+import {cardSchema} from './legacy-model.js';
 import { array, boolean, enumeration, fact, integer, isObject, issue, object, record, text, union } from './schema.js';
 import type { Infer, Schema, Fact } from './schema.js';
 import {HAND_BASES} from '../catalog/initial.js';
@@ -44,7 +45,7 @@ export const voucherOfferSchema=object({offerId:text(),catalogId:text(),price:fa
 export type VoucherOffer=Infer<typeof voucherOfferSchema>;
 type LegacyShop=Extract<GameStateV01['observed']['shop'],{status:'known'}>['value'];
 export const offerCountersSchema=record(fact(integer()));
-export type CurrentShopOffer=LegacyShop['cardOffers'][number] & {counters?:Record<string,Fact<number>>;couponed?:boolean};
+export type CurrentShopOffer=LegacyShop['cardOffers'][number] & {counters?:Record<string,Fact<number>>;couponed?:boolean;card?:Infer<typeof cardSchema>};
 export type CurrentShop=Omit<LegacyShop,'cardOffers'> & {
   cardOffers:CurrentShopOffer[];voucherOffers?:VoucherOffer[];packOffers?:PackOffer[];pricingTags?:string[];
   /** This shop's remaining rarity price effects are already spent from the run queue. */
@@ -75,7 +76,7 @@ export function legacyShape(value:Record<string,unknown>):Record<string,unknown>
   const shop={...value.observed.shop.value};delete shop.voucherOffers;delete shop.packOffers;delete shop.pricingTags;delete shop.rarityTagsSpentOnEntry;
   if(Array.isArray(shop.cardOffers))shop.cardOffers=shop.cardOffers.map(offer=>{
    if(!isObject(offer))return offer;
-   const copied={...offer};delete copied.counters;delete copied.couponed;return copied;
+   const copied={...offer};delete copied.counters;delete copied.couponed;delete copied.card;return copied;
   });
   Object.assign(base,{observed:{...value.observed,shop:{...value.observed.shop,value:shop}}});
  }
@@ -120,6 +121,13 @@ export const currentGameStateSchema: Schema<GameStateV02> = {
       for(const [index,offer]of value.observed.shop.value.cardOffers.entries()){
         if(isObject(offer)&&Object.hasOwn(offer,'counters')&&!offerCountersSchema.check(offer.counters,`${path}.observed.shop.value.cardOffers[${index}].counters`,errors))valid=false;
         if(isObject(offer)&&Object.hasOwn(offer,'couponed')&&!boolean.check(offer.couponed,`${path}.observed.shop.value.cardOffers[${index}].couponed`,errors))valid=false;
+        if(isObject(offer)&&Object.hasOwn(offer,'card')){
+          const offerPath=`${path}.observed.shop.value.cardOffers[${index}]`;
+          if(!cardSchema.check(offer.card,offerPath+'.card',errors))valid=false;
+          if(offer.kind!=='unsupported'||offer.catalogId!=='playing_card'){
+            issue(errors,offerPath,'invalid_offer','Los datos de un naipe requieren una oferta de naipe.');valid=false;
+          }
+        }
       }
     }
     if(isObject(value.observed)&&isObject(value.observed.shop)&&value.observed.shop.status==='known'&&isObject(value.observed.shop.value)&&Object.hasOwn(value.observed.shop.value,'pricingTags')&&!array(text(),100).check(value.observed.shop.value.pricingTags,`${path}.observed.shop.value.pricingTags`,errors))valid=false;

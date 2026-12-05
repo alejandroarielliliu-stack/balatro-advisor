@@ -4,7 +4,7 @@ import {ALL_JOKER_FACTS} from '../catalog/all-joker-facts.js';
 import {counterSpecs,initialCounters} from '../catalog/joker-counters.js';
 import type {CounterSpec} from '../catalog/joker-counters.js';
 import type {Fact} from '../state/model.js';
-import {jokerArt,resizeCollectionStage} from './collection.js';
+import {jokerArt,loadJokerCatalog as catalog,resizeCollectionStage} from './collection.js';
 import {COLLECTION_EDITIONS,collectionArt} from './collection-data.js';
 import {jokerStickerArt} from './joker-sticker-art.js';
 
@@ -19,7 +19,6 @@ export interface ShopJokerPickerOptions {
  save(offer:ShopJokerDraft):string|null;
  remove?():string|null;
  buy?():string|null;
- onConsumable?():void;
 }
 const editions:Record<string,string>={base:'Base',foil:'Laminada',holographic:'Holográfica',polychrome:'Policroma',negative:'Negativa',unknown:'Desconocida'};
 const stickerNames:Record<string,string>={eternal:'Eterno',perishable:'Perecedero',rental:'Alquiler',unknown:'Desconocidas'};
@@ -31,16 +30,6 @@ const button=(text:string,className:string,click:()=>void)=>{
  const node=element('button',text,className);node.type='button';node.onclick=click;return node;
 };
 const specsFor=(id:string):Record<string,CounterSpec>=>id==='green_joker'?{greenMult:{label:'Mult actual',initial:0,min:0}}:counterSpecs(id);
-let catalogPromise:Promise<JokerCollection>|undefined;
-function catalog(){
- catalogPromise??=fetch('./web/assets/jokers/catalog.json').then(async response=>{
-  if(!response.ok)throw Error('No se pudo cargar la colección.');
-  const data=await response.json() as JokerCollection;
-  if(data.schemaVersion!==1||data.jokers.length!==150)throw Error('No se pudo cargar la colección.');
-  return data;
- }).catch(error=>{catalogPromise=undefined;throw error;});
- return catalogPromise;
-}
 
 function jokerInfo(joker:JokerReference,offer:ShopJokerDraft){
  const info=element('div','','shop-joker-info'),name=element('h2',joker.names.es),description=element('p',joker.localization.es.description.replace(/\((?:Actualmente|Currently)[^)]*\)/gi,'').replace('cualquierpaquete','cualquier paquete').trim(),'shop-joker-description');
@@ -154,11 +143,6 @@ export function openShopJokerPicker(options:ShopJokerPickerOptions,trigger?:HTML
   previous.setAttribute('aria-label','Página anterior');next.setAttribute('aria-label','Página siguiente');pagination.append(previous,pageLabel,next);
   const back=button('Volver','shop-joker-back',close);
   const footer=element('div','','shop-joker-footer');footer.append(back);
-  if(options.onConsumable){
-   const consumable=button('+ Tarot / Planeta','shop-joker-consumable-btn',()=>{dialog.close();options.onConsumable!();});
-   consumable.id='shop-picker-consumable';consumable.disabled=!options.canWrite();
-   footer.append(consumable);
-  }
   error=element('p','','shop-joker-error');error.id='game-shop-editor-error';error.setAttribute('role','alert');
   panel.replaceChildren(heading,grid,pagination,footer,error);
   function draw(){

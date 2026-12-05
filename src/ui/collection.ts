@@ -11,6 +11,16 @@ export function jokerArt(id:string,name=''){
  const art=el('span','','joker-art art-'+id);art.setAttribute('role','img');art.setAttribute('aria-label',name||id);return art;
 }
 export const engineArt:Record<string,string>=Object.fromEntries(Object.entries(ALL_JOKER_FACTS).map(([id,d])=>[id,d.artId]));
+let jokerCatalog:Promise<JokerCollection>|undefined;
+export function loadJokerCatalog(){
+ jokerCatalog??=fetch('./web/assets/jokers/catalog.json').then(async response=>{
+  if(!response.ok)throw Error('No se pudo cargar la colección.');
+  const data=await response.json() as JokerCollection;
+  if(data.schemaVersion!==1||data.jokers.length!==150)throw Error('No se pudo cargar la colección.');
+  return data;
+ }).catch(error=>{jokerCatalog=undefined;throw error;});
+ return jokerCatalog;
+}
 type Category='joker'|'deck'|'voucher'|'tarot'|'planet'|'spectral'|'enhancement'|'seal'|'edition'|'pack'|'tag'|'blind';
 const names:Record<Category,string>={joker:'Comodines',deck:'Barajas',voucher:'Vales',tarot:'Cartas de tarot',planet:'Cartas de planeta',spectral:'Cartas espectrales',enhancement:'Cartas mejoradas',seal:'Sellos',edition:'Ediciones',pack:'Paquetes',tag:'Etiquetas',blind:'Ciegas'};
 const catalogues:Record<Exclude<Category,'joker'>,readonly CollectionEntry[]>={deck:COLLECTION_DECKS,voucher:COLLECTION_VOUCHERS,tarot:COLLECTION_TAROT,planet:COLLECTION_PLANETS,spectral:COLLECTION_SPECTRAL,enhancement:COLLECTION_ENHANCEMENTS,seal:COLLECTION_SEALS,edition:COLLECTION_EDITIONS,pack:COLLECTION_BOOSTERS,tag:COLLECTION_TAGS,blind:COLLECTION_BLINDS};
@@ -28,14 +38,14 @@ function collectionCard(entry:CollectionEntry,select:(card:HTMLButtonElement)=>v
  return card;
 }
 
-/** The same voucher/pack pages support browsing and recording a shop offer. */
-export function collectionOfferGallery(panel:HTMLElement,kind:'voucher'|'pack',entries:readonly CollectionEntry[],select:(entry:CollectionEntry,card:HTMLButtonElement)=>void,prefix='collection',selected?:string){
+/** The same card gallery supports browsing and recording visible offers. */
+export function collectionOfferGallery(panel:HTMLElement,kind:'voucher'|'pack'|'tarot'|'planet'|'spectral',entries:readonly CollectionEntry[],select:(entry:CollectionEntry,card:HTMLButtonElement)=>void,prefix='collection',selected?:string){
  panel.dataset.category=kind;
  const well=el('div','','collection-well'),grid=el('div','','collection-grid');grid.id=prefix+'-grid';grid.dataset.category=kind;well.append(grid);
  const pagination=el('div','','collection-pagination'),prev=el('button','‹','collection-arrow'),next=el('button','›','collection-arrow'),label=el('span','','collection-page');
  prev.type=next.type='button';prev.id=prefix+'-prev';next.id=prefix+'-next';label.id=prefix+'-page';label.setAttribute('role','status');
  prev.setAttribute('aria-label','Página anterior');next.setAttribute('aria-label','Página siguiente');pagination.append(prev,label,next);
- const size=8,pages=Math.max(1,Math.ceil(entries.length/size));
+ const size=kind==='voucher'||kind==='pack'?8:pageSizes[kind]??Math.max(1,entries.length),pages=Math.max(1,Math.ceil(entries.length/size));
  let page=Math.max(0,Math.floor(entries.findIndex(entry=>entry.id===selected)/size));
  function draw(){
   grid.replaceChildren();panel.dataset.collectionPage=String(page+1);panel.dataset.collectionPages=String(pages);label.textContent=`Página ${page+1}/${pages}`;pagination.hidden=pages<=1;
@@ -48,6 +58,11 @@ export function collectionOfferGallery(panel:HTMLElement,kind:'voucher'|'pack',e
  prev.onclick=()=>{page=(page+pages-1)%pages;draw();};next.onclick=()=>{page=(page+1)%pages;draw();};draw();
  return {well,pagination,focus:()=> (grid.querySelector<HTMLElement>('[aria-current="true"]')??grid.querySelector<HTMLElement>('button'))?.focus({preventScroll:true})};
 }
+export function collectionCategoryButton(id:string,label:string,select:()=>void){
+ const button=el('button','','collection-category tone-'+id);
+ button.type='button';button.dataset.collectionCategory=id;button.onclick=select;
+ button.append(el('span',label,'collection-category-name'));return button;
+}
 /** Read-only reference browser. Categories/pages are local UI state, never run data. */
 export function mountCollection(){
  const host=document.getElementById('collection-view') as HTMLDialogElement;
@@ -56,8 +71,8 @@ export function mountCollection(){
  const itemDialog=el('dialog','','collection-detail');itemDialog.id='collection-detail';
  const bossDialog=el('dialog','','collection-detail boss-catalogue-dialog');bossDialog.id='boss-catalogue-detail';
  host.className='collection-overlay';host.setAttribute('aria-label','Colección');host.replaceChildren(stage,jokerDialog,itemDialog,bossDialog);
- let data:JokerCollection|null=null,pending:Promise<void>|null=null,category:Category|null=null,page=0,returnCategory:Category='joker',returnRoute='menu';
- let detailTrigger:HTMLElement|null=null;
+ let data:JokerCollection|null=null,category:Category|null=null,page=0,returnCategory:Category='joker',returnRoute='menu';
+ let detailTrigger:HTMLElement|null=null,overlayTrigger:HTMLElement|null=null;
  for(const dialog of [jokerDialog,itemDialog,bossDialog])dialog.addEventListener('close',()=>{if(host.open&&detailTrigger?.isConnected)detailTrigger.focus({preventScroll:true});});
  const resize=()=>resizeCollectionStage(stage);
  window.addEventListener('resize',resize);if(typeof ResizeObserver!=='undefined')new ResizeObserver(resize).observe(document.getElementById('app-viewport')!);
@@ -84,11 +99,11 @@ export function mountCollection(){
  };
  const backButton=()=>{const b=button('Volver','collection-back',()=>back());b.id='collection-back';return b;};
  const categoryButton=(id:Category)=>{
-  const total=id==='joker'?150:catalogues[id].length,b=button('','collection-category tone-'+id,()=>{
+  const total=id==='joker'?150:catalogues[id].length,b=collectionCategoryButton(id,names[id],()=>{
    returnCategory=id;
    if(id==='joker'&&!data){b.disabled=true;b.setAttribute('aria-busy','true');b.querySelector('span')!.textContent='Cargando…';void load().then(()=>{if(host.open&&b.isConnected)renderCategory(id);}).catch(()=>{}).finally(()=>{b.disabled=false;b.removeAttribute('aria-busy');b.querySelector('span')!.textContent=names[id];});return;}
    renderCategory(id);
-  });b.dataset.collectionCategory=id;b.setAttribute('aria-label',`${names[id]} · ${total} fichas`);b.append(el('span',names[id],'collection-category-name'));
+  });b.setAttribute('aria-label',`${names[id]} · ${total} fichas`);
   if(id!=='enhancement'&&id!=='seal')b.append(el('small',String(total),'collection-category-count'));return b;
  };
  function renderHome(focus=true){
@@ -98,10 +113,14 @@ export function mountCollection(){
   for(const id of ['enhancement','seal','edition','pack','tag','blind'] as const)right.append(categoryButton(id));home.append(left,right);panel.replaceChildren(home,backButton());
   if(focus)panel.querySelector<HTMLElement>(`[data-collection-category="${returnCategory}"]`)?.focus({preventScroll:true});
  }
- function back(){if(category)renderHome();else location.hash=returnRoute;}
+ function back(){
+  if(category)renderHome();
+  else if(overlayTrigger)host.close();
+  else location.hash=returnRoute;
+ }
  function renderCategory(id:Category){
   category=id;page=0;panel.dataset.category=id;panel.setAttribute('aria-label',names[id]);host.setAttribute('aria-label','Colección · '+names[id]);note.hidden=!['enhancement','seal','edition'].includes(id);note.textContent='Cada carta puede tener una mejora, una edición y un sello.';
-  if(id==='voucher'||id==='pack'){
+  if(id==='voucher'||id==='pack'||id==='tarot'||id==='planet'||id==='spectral'){
    const gallery=collectionOfferGallery(panel,id,catalogues[id],showItem);
    panel.replaceChildren(gallery.well,gallery.pagination,backButton());gallery.focus();return;
   }
@@ -144,26 +163,33 @@ export function mountCollection(){
   draw();panel.querySelector<HTMLElement>('[data-collection-item] button,button.collection-item')?.focus({preventScroll:true});
   if(id==='deck')prev.focus({preventScroll:true});
  }
- const load=async()=>{
-  if(data)return;if(pending)return pending;
-  pending=(async()=>{const response=await fetch('./web/assets/jokers/catalog.json');if(!response.ok)throw Error('catalog');const parsed=await response.json() as JokerCollection;if(parsed.schemaVersion!==1||parsed.jokers.length!==150)throw Error('catalog');data=parsed;})().finally(()=>{pending=null;});return pending;
+ const load=async()=>{data??=await loadJokerCatalog();};
+ const open=()=>{
+  host.hidden=false;resize();if(!host.open){renderHome(false);host.showModal();panel.querySelector<HTMLElement>('[data-collection-category]')?.focus({preventScroll:true});}
+  void load().then(()=>{if(host.open&&category==='joker'&&!panel.querySelector('[data-joker]'))renderCategory('joker');else if(host.open&&panel.querySelector(':scope > .error'))renderHome();}).catch(()=>{if(!host.open)return;category=null;panel.dataset.category='home';const retry=button('Reintentar','collection-category',open);panel.replaceChildren(el('p','No se pudo cargar la colección.','error'),retry,backButton());retry.focus();});
  };
  const sync=()=>{
-  if(location.hash!=='#collection'){
-   if(location.hash==='#blind'||location.hash==='#pack')returnRoute=location.hash.slice(1);
-   else if(location.hash==='#menu'||location.hash==='#setup')returnRoute='menu';
-   for(const dialog of [jokerDialog,itemDialog,bossDialog])if(dialog.open)dialog.close();
-   if(host.open)host.close();
-   return;
-  }
-  host.hidden=false;resize();if(!host.open){renderHome(false);host.showModal();panel.querySelector<HTMLElement>('[data-collection-category]')?.focus({preventScroll:true});}
-  void load().then(()=>{if(host.open&&category==='joker'&&!panel.querySelector('[data-joker]'))renderCategory('joker');else if(host.open&&panel.querySelector(':scope > .error'))renderHome();}).catch(()=>{if(!host.open)return;category=null;panel.dataset.category='home';const retry=button('Reintentar','collection-category',()=>sync());panel.replaceChildren(el('p','No se pudo cargar la colección.','error'),retry,backButton());retry.focus();});
+  if(location.hash==='#collection'){overlayTrigger=null;open();return;}
+  if(location.hash==='#blind'||location.hash==='#pack')returnRoute=location.hash.slice(1);
+  else if(location.hash==='#menu'||location.hash==='#setup')returnRoute='menu';
+  for(const dialog of [jokerDialog,itemDialog,bossDialog])if(dialog.open)dialog.close();
+  if(host.open)host.close();
  };
  host.addEventListener('cancel',event=>{event.preventDefault();back();});
  host.addEventListener('close',()=>{
+  if(overlayTrigger){
+   const trigger=overlayTrigger;overlayTrigger=null;
+   if(trigger.isConnected&&!trigger.closest('[hidden]'))trigger.focus({preventScroll:true});
+   return;
+  }
   if(location.hash==='#collection')location.hash=returnRoute;
   else if(location.hash==='#menu')document.getElementById('menu-collection')?.focus({preventScroll:true});
   else if(location.hash==='#blind'||location.hash==='#pack')(document.getElementById('blind-options')??document.getElementById('blind-screen'))?.focus({preventScroll:true});
  });
  window.addEventListener('hashchange',sync);sync();
+ return (trigger:HTMLElement)=>{
+  if(host.open)return;
+  overlayTrigger=trigger;
+  open();
+ };
 }

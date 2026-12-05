@@ -12,6 +12,7 @@ import {currentDeckCards} from '../state/deck-material.js';
 import type {Fact,GameState} from '../state/model.js';
 import {observedHandBases} from '../state/observed-details.js';
 import type {ConfirmedRecord} from '../storage/confirmed-store.js';
+import {activeHistory,historyTargets} from '../storage/confirmed-record.js';
 import {blindArt,tagArt} from './blind-art.js';
 import {COLLECTION_TAGS,COLLECTION_VOUCHERS,collectionArt} from './collection-data.js';
 
@@ -39,6 +40,7 @@ export interface BlindOptionsDialogOptions {
  snapshot():BlindModalSnapshot;
  getMotion():MotionPreference;
  setMotion(preference:MotionPreference):string|null;
+ openCollection():void;
  openCustomizeDeck():void;
  undoLatest():string|null;
 }
@@ -164,7 +166,7 @@ function resolveAnteBlindStatuses(state:GameState,history:ConfirmedRecord['histo
  // Inspect journal entries from the current ante to distinguish Skipped vs Defeated blinds.
  const recordedOutcome=new Map<'small'|'big'|'boss','skipped'|'defeated'>();
  if(anteValue!==undefined){
-  for(const entry of history){
+  for(const entry of activeHistory(history)){
    if(entry.kind!=='progress'||!('progress' in entry)||!entry.progress)continue;
    const cmd=entry.progress.command;
    const beforeBlind=value(entry.before.observed.nextBlind);
@@ -914,7 +916,7 @@ export function openBlindOptionsDialog(options:BlindOptionsDialogOptions):void {
    {
     id:'blind-options-collection',
     label:'Colección',
-    run:()=>navigateTo('collection'),
+    run:()=>{dialog.close();options.openCollection();},
    },
    {
     id:'blind-options-deck',
@@ -1098,7 +1100,7 @@ export function openBlindOptionsDialog(options:BlindOptionsDialogOptions):void {
 
    const journalRow=el('div','','blind-stats-journal');
    journalRow.append(el('span',`Revisión ${state.revision} · ${history.length} acciones registradas`));
-   if(writable&&!dirty&&history.length>0){
+   if(writable&&!dirty&&historyTargets(history).undo){
     const undoBtn=el('button','Deshacer último registro','balatro-modal-btn tone-red');
     undoBtn.type='button';
     undoBtn.id='blind-options-undo';

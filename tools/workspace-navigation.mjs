@@ -17,6 +17,16 @@ async function enterWorkspace(page,screen){
  await page.evaluate(target=>{location.hash=target;},screen);
  await page.waitForFunction(target=>document.body.dataset.view===target,expected);
  assert.equal(await page.evaluate(key=>localStorage.getItem(key),storageKey),before,'Fixture route selection never writes the confirmed run');
+ if(screen==='table')await openRecordTools(page);
+}
+
+export async function openRecordTools(page){
+ if(await page.locator('body').getAttribute('data-view')!=='archive'){
+  await page.locator('[data-screen="archive"]').click();
+  await page.waitForFunction(()=>document.body.dataset.view==='archive');
+ }
+ const tools=page.locator('#record-tools');
+ if(!await tools.evaluate(element=>element.open))await tools.locator(':scope > summary').click();
 }
 
 function requestedScreen(url){
@@ -34,7 +44,9 @@ export async function openWorkspace(page,url,options){
 
 export async function reloadWorkspace(page,options){
  const screen=requestedScreen(page.url());
+ const recordToolsOpen=screen==='archive'&&await page.locator('#record-tools').evaluate(element=>element.open);
  const response=await page.reload(options);
  await enterWorkspace(page,screen);
+ if(recordToolsOpen)await openRecordTools(page);
  return response;
 }

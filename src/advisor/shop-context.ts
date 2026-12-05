@@ -1,4 +1,5 @@
-import type {Fact,GameState,Issue,JokerInstance,Result} from '../state/model.js';
+import type {CurrentShopOffer,Fact,GameState,Issue,JokerInstance,Result} from '../state/model.js';
+import type {Card} from '../catalog/initial.js';
 import {validateState} from '../state/validation.js';
 import {array,boolean,checkJsonValue,enumeration,integer,object,text} from '../state/schema.js';
 import type {Schema} from '../state/schema.js';
@@ -24,7 +25,9 @@ import type {ShopOfferComparison} from './shop-comparison.js';
 import {guideShopPlan,shopPlanSchema} from './shop-plan.js';
 import type {AssessedShopOffer as Evaluated,ShopPlan} from './shop-plan.js';
 import {observedRerollQuote} from '../rules/reroll-quote.js';
-import {offerCountersSchema} from '../state/model.js';
+import {cardSchema,offerCountersSchema} from '../state/model.js';
+import {applyShopPlayingCard} from '../rules/shop-playing-card.js';
+import {projectShopConsumable,projectShopConsumablePurchase} from '../rules/shop-consumable.js';
 import {validateOfferCounters} from '../state/offer-counters.js';
 export type {ShopPlan} from './shop-plan.js';
 
@@ -35,7 +38,7 @@ export interface ShopSnapshot {
  vouchers:{offerId:string;catalogId:string;price:number|null}[];
  packs:{offerId:string;family:'arcana'|'celestial'|'standard'|'spectral'|'buffoon';size:'normal'|'jumbo'|'mega';price:number|null;couponed?:boolean}[];
  rerollCost:number|null;
- others?:{offerId:string;kind:'tarot'|'planet'|'spectral'|'playing_card';name:string;price:number|null;catalogId?:string;edition?:'base'|'negative';couponed?:boolean}[];
+ others?:{offerId:string;kind:'tarot'|'planet'|'spectral'|'playing_card';name:string;price:number|null;catalogId?:string;edition?:'base'|'negative';couponed?:boolean;card?:Card}[];
 }
 export interface ShopOption {
  id:string;kind:'hold'|'joker'|'voucher'|'pack'|'reroll'|'other';title:string;
@@ -60,6 +63,7 @@ const key=(id:string)=>Object.hasOwn(ALL_JOKER_FACTS,id)?id:Object.keys(ALL_JOKE
 const nullablePrice:Schema<number|null>={check:(input,path,errors)=>input===null||integer(0).check(input,path,errors)};
 export function recordedShopSnapshot(state:GameState,fallbackId:string):ShopSnapshot {
  const shop=value(state.observed.shop),current=state.schemaVersion==='0.2'?value(state.observed.shop):undefined;
+ const directOffers:CurrentShopOffer[]=current?.cardOffers??shop?.cardOffers??[];
  return {
   id:shop?.shopId??fallbackId,
   jokers:(shop?.cardOffers??[]).filter(offer=>offer.kind==='joker').map(offer=>{
@@ -74,7 +78,9 @@ export function recordedShopSnapshot(state:GameState,fallbackId:string):ShopSnap
    return pack?[{offerId:offer.offerId,family:pack.family,size:pack.size,price:value(offer.price)??null,
     ...(offer.couponed===undefined?{}:{couponed:offer.couponed})}]:[];
   }),
-  others:(shop?.cardOffers??[]).flatMap(offer=>{
+  others:directOffers.flatMap<NonNullable<ShopSnapshot['others']>[number]>(offer=>{
+   if(offer.card)return [{offerId:offer.offerId,kind:'playing_card',catalogId:offer.catalogId,name:offer.label,
+    price:value(offer.price)??null,card:structuredClone(offer.card),...(offer.couponed===undefined?{}:{couponed:offer.couponed})}];
    const kind=CONSUMABLE_KINDS[offer.catalogId],edition=value(offer.edition);
    return offer.kind!=='joker'&&kind?[{offerId:offer.offerId,catalogId:offer.catalogId,kind,name:offer.label,
     price:value(offer.price)??null,...(edition==='base'||edition==='negative'?{edition}:{}),
@@ -89,7 +95,7 @@ const snapshotSchema=object({
  vouchers:array(object({offerId:text(),catalogId:text(),price:nullablePrice}),100),
  packs:array(object({offerId:text(),family:enumeration('arcana','celestial','standard','spectral','buffoon'),size:enumeration('normal','jumbo','mega'),price:nullablePrice},{couponed:boolean}),100),
  rerollCost:nullablePrice
-},{others:array(object({offerId:text(),kind:enumeration('tarot','planet','spectral','playing_card'),name:text(),price:nullablePrice},{catalogId:text(),edition:enumeration('base','negative'),couponed:boolean}),100)});
+},{others:array(object({offerId:text(),kind:enumeration('tarot','planet','spectral','playing_card'),name:text(),price:nullablePrice},{catalogId:text(),edition:enumeration('base','negative'),couponed:boolean,card:cardSchema}),100)});
 
 export function validateShopSnapshot(input:unknown):Result<ShopSnapshot> {
  const errors=checkJsonValue(input);if(errors.length)return {ok:false,errors};
@@ -293,6 +299,34 @@ function evaluatePack(state:GameState,offer:ShopSnapshot['packs'][number],report
  costReasons(option,state);return option;
 }
 
+function evaluateDirectOffer(state:GameState,shopId:string,offer:NonNullable<ShopSnapshot['others']>[number],requireObserved:boolean):ShopOption{
+ const option:ShopOption={id:offer.offerId,kind:'other',title:offer.name,...cost(state,offer.price),coverage:'unknown',
+  reasons:[],limitations:[]};
+ const saved=state.schemaVersion==='0.2'?value(state.observed.shop):undefined;
+ const observed=saved?.shopId===shopId?saved.cardOffers.find(item=>item.offerId===offer.offerId):undefined;
+ if(observed&&observed.catalogId===offer.catalogId&&value(observed.price)===offer.price){
+  const mutation={expectedRevision:state.revision,updatedAt:state.updatedAt};
+  const requirements={requireObserved};
+  if(offer.kind==='playing_card'&&observed.card){
+   const purchase=applyShopPlayingCard(state,{type:'buy_playing_card',offerId:offer.offerId},mutation,requirements);
+   if(purchase.ok){
+    option.coverage='modeled';option.reasons.push('Añade el naipe observado al mazo con su mejora y edición.');
+    option.limitations.push('La compra cambia la composición y la probabilidad de robo. Compara su resultado en la simulación de la próxima ciega.');
+   }else option.reasons.push(...purchase.errors.map(error=>error.message));
+  }else if(CONSUMABLE_KINDS[observed.catalogId]===offer.kind){
+   const use=projectShopConsumable(state,offer.offerId,requirements);
+   const save=projectShopConsumablePurchase(state,offer.offerId,requirements);
+   if(use.ok){option.coverage='modeled';option.reasons.push(`Puedes comprarla y aplicar su efecto inmediato. Saldo proyectado: $${use.value.moneyAfter}.`);}
+   if(save.ok){if(option.coverage==='unknown')option.coverage='limited';option.reasons.push('Puedes comprarla y ocupar un espacio de consumible para usarla más adelante.');}
+   if(!use.ok&&!save.ok)option.reasons.push(...new Set([...save.errors,...use.errors].map(error=>error.message)));
+   if(!use.ok)option.limitations.push('El uso directo depende de que el motor cubra el efecto y sus objetivos.');
+  }
+ }
+ if(!option.reasons.length)option.reasons.push(`Oferta manual ${offer.kind}: ${offer.name}. Se conserva el nombre transcrito, sin inferir un efecto por su texto.`);
+ if(option.coverage==='unknown')option.limitations.push('Falta una proyección válida de la compra o su efecto. Esta oferta todavía puede cambiar la elección.');
+ costReasons(option,state);return option;
+}
+
 /** Pure advice: validates H1 and a copied snapshot, never mutates either. */
 export function evaluateShopContext(input:GameState,snapshotInput:ShopSnapshot,options:{ante?:number;requireObserved?:boolean;shopPlan?:ShopPlan}={}):ShopContextResult {
  const checked=validateState(input),snapshot=validateShopSnapshot(snapshotInput);
@@ -308,7 +342,7 @@ export function evaluateShopContext(input:GameState,snapshotInput:ShopSnapshot,o
  const rerollPrice=shop.rerollCost??(sameShop?observedRerollQuote(state):null);
  const reroll:ShopOption={id:'reroll',kind:'reroll',title:'Renovar ofertas',...cost(state,rerollPrice),coverage:'unknown',reasons:['El coste actual solo compra información nueva: las ofertas posteriores son desconocidas y no se garantiza una mejora. Renueva el área de cartas; conserva sobres y vale.'],limitations:['No genera nuevo stock ni aplica eventos de reroll. El siguiente precio y los rerolls gratuitos necesitan observación real.']};
  costReasons(reroll,state);
- const others=(shop.others??[]).map(offer=>{const option:ShopOption={id:offer.offerId,kind:'other',title:offer.name,...cost(state,offer.price),coverage:'unknown',reasons:[`Oferta manual ${offer.kind}: ${offer.name}. Se conserva el nombre transcrito, sin inferir un efecto por su texto.`],limitations:['No se puntúa: falta identidad mecánica, objetivos y evento de compra/uso compatible. Puede cambiar la elección; no se ignora al comparar.']};costReasons(option,state);return option;});
+ const others=(shop.others??[]).map(offer=>evaluateDirectOffer(state,shop.id,offer,requireObserved));
  // A UI snapshot may omit a saved unsupported article. Preserve that competing
  // offer in the advice rather than silently treating the recorded shop as empty.
  const recorded=state.observed.shop.status==='known'?state.observed.shop.value:undefined;

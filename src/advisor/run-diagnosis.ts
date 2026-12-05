@@ -47,13 +47,14 @@ export interface RunDiagnosis {
  limitations:string[];
 }
 
+type VisiblePurchaseKind='joker'|'voucher'|'playing_card'|'consumable';
 export type ShopRecommendation=
- |{kind:'buy';offerKind:'joker'|'voucher';offerId:string;moneyAfter:number;reason:string}
+ |{kind:'buy';offerKind:VisiblePurchaseKind;offerId:string;moneyAfter:number;reason:string}
  |{kind:'hold';reason:string}
  |{kind:'compare';title?:string;reason:string}
  |{kind:'pack';offerId:string;reason:string}
  |{kind:'reroll';reason:string}
- |{kind:'plan';title:string;moneyAfter:number|null;partial:boolean;reason:string;visiblePurchase?:{offerId:string;kind:'joker'|'voucher'}};
+ |{kind:'plan';title:string;moneyAfter:number|null;partial:boolean;reason:string;visiblePurchase?:{offerId:string;kind:VisiblePurchaseKind}};
 
 export interface RankedShopPlan {
  steps:string[];
@@ -301,6 +302,7 @@ function labelStep(state:GameStateV02,action:ShopSequenceAction):string {
  }
  if(action.type==='buy_consumable')return 'Compra '+(card?.label??'el consumible')+' para guardar';
  if(action.type==='buy_use_consumable')return 'Compra y usa '+(card?.label??'el consumible');
+ if(action.type==='buy_playing_card')return 'Compra '+(card?.label??'el naipe');
  if(action.type==='use_consumable'||action.type==='use_tarot'||action.type==='sell_consumable'){
   const instanceId='instanceId'in action?action.instanceId:undefined;
   const consumable=value(value(state.observed.jokerContext)?.consumables)?.find(item=>item.instanceId===instanceId);
@@ -401,7 +403,7 @@ function missingShopInput(state:GameStateV02):ShopFollowUp|null {
    :'Falta calcular el precio de '+name+'. '+price.reason;
   return {kind:'compare',title:'Revisa el precio',reason};
  }
- if(value(jokerContext)?.consumables?.status==='unknown'&&shelf.cardOffers.some(offer=>offer.kind!=='joker'))
+ if(value(jokerContext)?.consumables?.status==='unknown'&&shelf.cardOffers.some(offer=>offer.kind!=='joker'&&!offer.card))
   return {kind:'compare',title:'Revisa tu bandeja',reason:'Confirma tus consumibles actuales para evaluar si cabe guardar esta carta.'};
  return null;
 }
@@ -440,11 +442,13 @@ function recommendedPlan(state:GameStateV02,base:RatedPlan,ranked:RatedPlan[],in
   :after.meanCashoutBalance!==null&&before.meanCashoutBalance!==null&&after.meanCashoutBalance>before.meanCashoutBalance?'Deja más dinero después del cobro simulado con margen comparable.'
   :'Conserva más saldo con una supervivencia comparable.';
  const first=best.candidate.actions[0];
- if(!incomplete&&!close&&!best.candidate.bossSale&&best.candidate.actions.length===1&&preferred.balance!==null&&(first?.type==='buy'||first?.type==='buy_voucher')){
-  return {shop:{kind:'buy',offerKind:first.type==='buy'?'joker':'voucher',offerId:first.offerId,moneyAfter:preferred.balance,reason},preferred};
+ const purchaseKinds={buy:'joker',buy_voucher:'voucher',buy_playing_card:'playing_card',buy_consumable:'consumable',buy_use_consumable:'consumable'} as const;
+ const purchaseKind=first&&Object.hasOwn(purchaseKinds,first.type)?purchaseKinds[first.type as keyof typeof purchaseKinds]:undefined;
+ const visiblePurchase=!best.candidate.bossSale&&best.candidate.actions.length===1&&first&&purchaseKind&&'offerId' in first
+  ?{offerId:first.offerId,kind:purchaseKind}:undefined;
+ if(visiblePurchase&&!incomplete&&!close&&preferred.balance!==null&&visiblePurchase.kind!=='consumable'){
+  return {shop:{kind:'buy',offerKind:visiblePurchase.kind,offerId:visiblePurchase.offerId,moneyAfter:preferred.balance,reason},preferred};
  }
- const visiblePurchase=!best.candidate.bossSale&&best.candidate.actions.length===1&&(first?.type==='buy'||first?.type==='buy_voucher')
-  ?{offerId:first.offerId,kind:first.type==='buy'?'joker' as const:'voucher' as const}:undefined;
  return {shop:{kind:'plan',title:preferred.steps.join(' → '),moneyAfter:preferred.balance,partial:incomplete||close,reason,
   ...(visiblePurchase?{visiblePurchase}:{})},preferred};
 }
@@ -525,7 +529,7 @@ export function assessRunWithShopPlans(state:GameState,estimate:EstimateRound=es
   const step=branch.actions.map(action=>labelStep(state,action)).join(' → ');
   pending.add(step+': vuelve a comparar tras registrar '+(branch.reason==='pack_contents'?'el contenido del sobre':'las nuevas ofertas')+'.');
  }
- const hasConsumableOffer=recorded?.cardOffers.some(offer=>offer.kind!=='joker')??false;
+ const hasConsumableOffer=recorded?.cardOffers.some(offer=>offer.kind!=='joker'&&!offer.card)??false;
  const blocksShopPlan=(error:{path:string})=>error.path!=='$.observed.jokerContext.consumables'||hasConsumableOffer;
  let incomplete=report.truncated||!recorded||!!recorded.ignoredOtherOffers.length
   ||report.blocked.some(branch=>branch.status==='unknown'&&branch.errors.some(blocksShopPlan));
