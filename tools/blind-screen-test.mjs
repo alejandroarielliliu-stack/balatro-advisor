@@ -120,7 +120,7 @@ try{
  assert.match(await optionsModal.innerText(),/Baraja\s+Baraja roja/);
  await optionsModal.locator('#blind-options-undo').click();
  await optionsModal.locator('#blind-options-sub-back').click();
- // Collection opens over the run and returns to #blind when clicking Volver on Home:
+ // Collection opens over the run and returns to Options when clicking Volver on Home:
  await optionsModal.locator('#blind-options-collection').click();
  await p.locator('#collection-view').waitFor({state:'visible'});
  assert.deepEqual(await scene(p),blindScene,'Collection uses the existing blind backdrop');
@@ -129,14 +129,18 @@ try{
  await p.keyboard.press('Escape');
  await p.locator('#collection-back').click();
  await p.locator('#collection-view').waitFor({state:'hidden'});
- await p.waitForFunction(()=>document.activeElement?.id==='blind-options');
- // Customize Deck opens #blind-deck-dialog directly:
- await p.locator('#blind-options').click();
  await optionsModal.waitFor({state:'visible'});
+ await p.waitForFunction(()=>document.activeElement?.id==='blind-options-collection');
+ // Customize Deck opens #blind-deck-dialog and returns to Options on Volver:
  await optionsModal.locator('#blind-options-deck').click();
  await deckModal.waitFor({state:'visible'});
  await p.locator('#blind-deck-close').click();
  await deckModal.waitFor({state:'hidden'});
+ await optionsModal.waitFor({state:'visible'});
+ await p.waitForFunction(()=>document.activeElement?.id==='blind-options-deck');
+ await optionsModal.locator('#blind-options-close').click();
+ await optionsModal.waitFor({state:'hidden'});
+ await p.waitForFunction(()=>document.activeElement?.id==='blind-options');
 
  // Verify Balatro Run Info modal (#run-info-dialog) across all 3 tabs:
  await p.locator('#blind-run-info').click();
@@ -151,14 +155,38 @@ try{
  assert.match(await runInfoModal.locator('[data-hand-row="straight_flush"]').innerText(),/niv\.1[\s\S]*Escalera de color[\s\S]*100[\s\S]*8[\s\S]*0/);
  await p.mouse.move(10,10);
  await p.screenshot({path:dir+'/run-info-hands.png'});
- // Functional Poker Hand edit (level up Straight to lvl.2 => 60 X 7, played 2 times):
+ // Functional inline Poker Hand edit (click row/level -> live preview -> click yellow count -> Enter):
+ assert.equal(await runInfoModal.locator('#run-hand-editor').count(),0,'Bottom popup hand editor is removed');
+ assert.equal(await runInfoModal.locator('.run-hand-secret-bar,[data-secret-hand]').count(),0,'Secret hand reveal buttons are removed');
+ await runInfoModal.locator('[data-hand-level="straight"]').hover();
+ assert.notEqual(await runInfoModal.locator('[data-hand-level="straight"]').evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(255, 151, 130)','Hand level button does not inherit salmon hover');
+ await runInfoModal.locator('[data-hand-count="straight"]').hover();
+ assert.notEqual(await runInfoModal.locator('[data-hand-count="straight"]').evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(255, 151, 130)','Hand count button does not inherit salmon hover');
+ const beforeHandEdit=await raw(p);
  await runInfoModal.locator('[data-hand-row="straight"]').click();
- await runInfoModal.locator('#run-hand-editor button[aria-label="Subir nivel"]').click();
- assert.equal(await runInfoModal.locator('#run-hand-chips-input').inputValue(),'60');
- assert.equal(await runInfoModal.locator('#run-hand-mult-input').inputValue(),'7');
+ assert.equal(await runInfoModal.locator('#run-hand-editor').count(),0,'Clicking a hand edits inline without opening a popup menu');
+ await runInfoModal.locator('#run-hand-level-input').waitFor({state:'visible'});
+ await runInfoModal.locator('#run-hand-level-input').fill('2');
+ assert.equal(await runInfoModal.locator('[data-hand-row="straight"] .run-hand-chips').innerText(),'60','Typing level live-previews chips');
+ assert.equal(await runInfoModal.locator('[data-hand-row="straight"] .run-hand-mult').innerText(),'7','Typing level live-previews mult');
+ assert.equal(await raw(p),beforeHandEdit,'Typing level inline does not write before committing');
+ await p.screenshot({path:dir+'/run-info-hands-edit-level.png'});
+ await runInfoModal.locator('[data-hand-count="straight"]').click();
+ await runInfoModal.locator('#run-hand-count-input').waitFor({state:'visible'});
+ assert.equal(await runInfoModal.locator('[data-hand-level="straight"]').innerText(),'niv.2','Clicking count saves the edited level and switches inline in one click');
  await runInfoModal.locator('#run-hand-count-input').fill('2');
- await runInfoModal.locator('#run-hand-save').click();
+ await p.screenshot({path:dir+'/run-info-hands-edit-count.png'});
+ await runInfoModal.locator('#run-hand-count-input').press('Enter');
+ await runInfoModal.locator('#run-hand-count-input').waitFor({state:'hidden'});
  assert.match(await runInfoModal.locator('[data-hand-row="straight"]').innerText(),/niv\.2[\s\S]*60[\s\S]*7[\s\S]*2/);
+ const afterStraightEdit=await raw(p);
+ await runInfoModal.locator('[data-hand-level="pair"]').click();
+ await runInfoModal.locator('#run-hand-level-input').fill('9');
+ await runInfoModal.locator('#run-hand-level-input').press('Escape');
+ await runInfoModal.locator('#run-hand-level-input').waitFor({state:'hidden'});
+ assert.equal(await runInfoModal.isVisible(),true,'Escape cancels inline edit without closing Run Info');
+ assert.equal(await raw(p),afterStraightEdit,'Escape cancels inline hand edit without writing storage');
+ assert.equal(await runInfoModal.locator('[data-hand-level="pair"]').innerText(),'niv.1');
  // Tab 2: Ciegas
  await runInfoModal.locator('#run-info-tab-blinds').click();
  assert.equal(await runInfoModal.locator('[data-blind-col]').count(),3);
@@ -405,6 +433,9 @@ try{
  assert.equal(await qt.locator('#game-shop').isVisible(),true);
  await qt.keyboard.press('Escape');
  await qt.locator('#collection-view').waitFor({state:'hidden'});
+ await qt.locator('#blind-options-dialog').waitFor({state:'visible'});
+ await qt.locator('#blind-options-close').click();
+ await qt.locator('#blind-options-dialog').waitFor({state:'hidden'});
  assert.deepEqual(await scene(qt),shopScene);assert.equal(await raw(qt),beforeCollection);
  pass('options-and-collection-preserve-blind-and-shop-backgrounds');
  assert.equal(await rare.count(),0,'The remaining Rare Tag is spent when the shop opens');
@@ -571,10 +602,41 @@ try{
  const large=structuredClone(generated.value);large.observed.nextBlind={status:'known',source:'manual',value:{ante:1,kind:'small',bossId:{status:'known',source:'manual',value:'none'},target:{status:'known',source:'manual',value:300},reward:{status:'known',source:'manual',value:1000000000}}};const largeRaw=JSON.stringify({schemaVersion:'confirmed-2',initialState:large,state:large,history:[]});
  const robust=await session(undefined,largeRaw),r=robust.page;await r.locator('#menu-play').click();await r.locator('#setup-tab-continue').click();await r.locator('#setup-play').click();await r.waitForFunction(()=>document.body.dataset.view==='blind');assert.match(await r.locator('[data-kind=small] .blind-reward').innerText(),/1\.000\.000\.000/);await r.locator('[data-tag-slot=small]').click();await r.goBack();await r.locator('#blind-picker').waitFor({state:'hidden'});assert.equal(await raw(r),largeRaw);await robust.context.close();pass('unknown-current-blind-never-invents-ante-targets-large-reward-and-back-close-picker');
 
+ // Inline sidebar money editing on blind_select (unchanged read-only, invalid guard, unknown->known, undo):
+ const unknownMoneyRun=createNewRun({runId:'inline-money-edit',updatedAt:'2026-11-07T18:00:00Z',deckId:'red',profileConfirmed:true});
+ assert.equal(unknownMoneyRun.ok,true);
+ unknownMoneyRun.value.observed.money={status:'unknown',reason:'Saldo sin transcribir.'};
+ const unknownMoneySave=JSON.stringify({schemaVersion:'confirmed-2',initialState:unknownMoneyRun.value,state:unknownMoneyRun.value,history:[]});
+ const moneySession=await session({width:1280,height:720},unknownMoneySave),mp=moneySession.page;
+ await mp.locator('#menu-play').click();await mp.locator('#setup-tab-continue').click();await mp.locator('#setup-play').click();
+ await mp.waitForFunction(()=>document.body.dataset.view==='blind');
+ assert.equal(await mp.locator('#blind-money').innerText(),'$—');
+ await mp.locator('#blind-money-edit').click();
+ await mp.locator('#blind-money-save').click();
+ assert.equal(await mp.locator('#blind-money-input').getAttribute('aria-invalid'),'true');
+ assert.equal(await raw(mp),unknownMoneySave,'Invalid empty submit does not write storage');
+ await mp.locator('#blind-money-input').fill('2.5');
+ await mp.locator('#blind-money-save').click();
+ assert.equal(await mp.locator('#blind-money-input').getAttribute('aria-invalid'),'true');
+ await mp.locator('#blind-money-input').fill('19');
+ await mp.locator('#blind-money-input').press('Enter');
+ await mp.locator('#blind-money-form').waitFor({state:'hidden'});
+ assert.equal(await mp.locator('#blind-money').innerText(),'$19');
+ assert.equal((await record(mp)).state.observed.money.value,19);
+ const afterMoney19=await raw(mp);
+ await mp.locator('#blind-money-edit').click();
+ await mp.locator('#blind-money-input').press('Enter');
+ await mp.locator('#blind-money-form').waitFor({state:'hidden'});
+ assert.equal(await raw(mp),afterMoney19,'Submitting unchanged money does not write storage');
+ await mp.locator('#blind-undo').click();
+ assert.equal(await mp.locator('#blind-money').innerText(),'$—');
+ await moneySession.context.close();
+ pass('inline-sidebar-money-edit-validates-updates-unknown-and-undoes');
+
  for(const viewport of [{width:1024,height:768},{width:1920,height:1080},{width:844,height:390},{width:390,height:844},{width:568,height:320}]){
   const mobile=await session(viewport),m=mobile.page;await start(m,'blue');assert.equal(await m.locator('#blind-hands').innerText(),'5');assert.equal(await m.locator('#blind-discards').innerText(),'3');
   await fillsHeight(m);
-  for(const selector of ['.blind-stage','#blind-select-small','[data-tag-slot=small]','[data-tag-slot=big]','#blind-boss-picker','#blind-run-info','#blind-options','#blind-undo','#blind-redo','#blind-deck']){const b=await m.locator(selector).boundingBox();assert.ok(b&&b.x>=-1&&b.y>=-1&&b.x+b.width<=viewport.width+1&&b.y+b.height<=viewport.height+1,selector+' clipped '+JSON.stringify({viewport,b}));}
+  for(const selector of ['.blind-stage','#blind-select-small','[data-tag-slot=small]','[data-tag-slot=big]','#blind-boss-picker','#blind-run-info','#blind-options','#blind-money-edit','#blind-undo','#blind-redo','#blind-deck']){const b=await m.locator(selector).boundingBox();assert.ok(b&&b.x>=-1&&b.y>=-1&&b.x+b.width<=viewport.width+1&&b.y+b.height<=viewport.height+1,selector+' clipped '+JSON.stringify({viewport,b}));}
   await m.locator('#blind-run-info').click();await m.locator('#run-info-dialog').waitFor({state:'visible'});
   const infoPanelBox=await m.locator('.run-info-panel').boundingBox();
   assert.ok(infoPanelBox&&infoPanelBox.x>=-1&&infoPanelBox.y>=-1&&infoPanelBox.x+infoPanelBox.width<=viewport.width+1&&infoPanelBox.y+infoPanelBox.height<=viewport.height+1,'run-info-panel fits '+JSON.stringify({viewport,infoPanelBox}));

@@ -281,6 +281,7 @@ export function resizeBlindDeckStage(stage:HTMLElement):void {
 export interface BlindDeckDialogOptions {
  snapshot():{state:GameState|null;writable:boolean;dirty:boolean};
  changeCard(operation:CardOperation,binding:Pick<GameState,'runId'|'revision'>):string|null;
+ onClose?:()=>void;
 }
 
 export interface BlindDeckHandSelection {
@@ -350,6 +351,7 @@ function handSelectionControls(selection:BlindDeckHandSelection,cards:readonly C
 export function openBlindDeckDialog(options:BlindDeckDialogOptions|{selection:BlindDeckHandSelection}):void {
  if(document.querySelector('dialog.blind-deck-dialog'))return;
  const selection='selection' in options?options.selection:undefined;
+ const onClose='selection' in options?undefined:options.onClose;
  const snapshot='selection' in options
   ?()=>({state:options.selection.state,writable:options.selection.canWrite(),dirty:false})
   :options.snapshot;
@@ -634,12 +636,16 @@ export function openBlindDeckDialog(options:BlindDeckDialogOptions|{selection:Bl
   window.removeEventListener('hashchange',onRoute);
   window.removeEventListener('resize',resize);
   dialog.remove();
-  if(selection&&location.hash===initialHash){
+  if(location.hash!==initialHash)return;
+  if(selection){
    const trigger=selection.trigger;
    const next=trigger.isConnected?trigger:document.getElementById(trigger.id)
     ??document.getElementById('pack-hand-open')??document.getElementById('pack-hand-editor');
    next?.focus({preventScroll:true});
+   return;
   }
+  if(onClose){onClose();return;}
+  document.getElementById('blind-deck')?.focus({preventScroll:true});
  },{once:true});
 
  render();

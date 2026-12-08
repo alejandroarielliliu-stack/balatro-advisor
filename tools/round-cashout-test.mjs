@@ -57,8 +57,8 @@ try{
   return after;
  };
  const visibleBounds=async(page,viewport)=>{
-  assert.equal(await page.locator('#round-cashout-observations').count(),0,'Optional round data section is removed');
-  for(const selector of ['#round-cashout-submit','#round-cashout-amount','#blind-run-info','#blind-deck','.blind-joker-tray','.blind-consumable-tray']){
+  assert.equal(await page.locator('#round-cashout-observations,#round-cashout-extra').count(),0,'Optional round data and extra balance/hands sections are removed');
+  for(const selector of ['#round-cashout-submit','#round-cashout-amount','#blind-run-info','#blind-money-edit','#blind-deck','.blind-joker-tray','.blind-consumable-tray']){
    const bounds=await page.locator(selector).boundingBox();
    assert.ok(bounds&&bounds.x>=-1&&bounds.y>=-1&&bounds.x+bounds.width<=viewport.width+1&&bounds.y+bounds.height<=viewport.height+1,selector+' is clipped: '+JSON.stringify({viewport,bounds}));
   }
@@ -150,19 +150,44 @@ try{
  assert.notEqual(finished.state.observed.shop.status,'known','Final boss does not invent an extra shop');
  pass('final-boss-records-payout-and-completes-ante-eight');await ending.context.close();
 
- const extra=await session(),ex=extra.page;await start(ex);await enter(ex);
- assert.equal(await ex.locator('#round-cashout-extra').evaluate(node=>node.open),false,'Optional cashout balance/hands drawer is collapsed by default');
- await ex.locator('#round-cashout-extra > summary').click();
- await ex.locator('#round-cashout-amount').fill('3');
- await ex.locator('#round-cashout-money').fill('11');
- await ex.locator('#round-cashout-hands-played').fill('2');
- await ex.locator('#round-cashout-discards-remaining').fill('1');
- await ex.locator('#round-cashout-submit').click();
- await ex.waitForFunction(()=>document.body.dataset.view==='blind'&&document.querySelector('#blind-screen')?.dataset.mode==='shop');
- const extraSaved=await record(ex),extraCmd=extraSaved.history.at(-1).progress.command;
- assert.equal(extraSaved.state.observed.money.value,11,'Explicit post-cashout real balance overrides calculated sum');
- assert.equal(extraCmd.amount,3);assert.equal(extraCmd.money,11);assert.equal(extraCmd.handsPlayed,2);assert.equal(extraCmd.discardsRemaining,1);
- pass('optional-cashout-extra-records-real-balance-hands-and-discards');await extra.context.close();
+ const moneyEdit=await session(),me=moneyEdit.page;await start(me);await enter(me);
+ assert.equal(await me.locator('#round-cashout-extra').count(),0,'Ajustar saldo y manos drawer is removed');
+ await me.locator('#blind-money-edit').hover();
+ assert.notEqual(await me.locator('#blind-money-edit').evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(255, 151, 130)','Money trigger does not inherit salmon hover');
+ const moneyBoxBefore=await me.locator('.blind-stat.money').boundingBox();
+ const beforeMoneyEdit=await raw(me);
+ await me.locator('#round-cashout-amount').fill('3');
+ await me.locator('#blind-money-edit').click();
+ await me.locator('#blind-money-input').waitFor({state:'visible'});
+ const moneyBoxEditing=await me.locator('.blind-stat.money').boundingBox();
+ assert.ok(Math.abs(moneyBoxBefore.width-moneyBoxEditing.width)<=1&&Math.abs(moneyBoxBefore.height-moneyBoxEditing.height)<=1,'Editing money keeps exact sidebar stat dimensions');
+ await me.locator('#blind-money-save').hover();
+ assert.notEqual(await me.locator('#blind-money-save').evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(255, 151, 130)','Money save button does not inherit salmon hover');
+ await me.locator('#blind-money-input').fill('99');
+ await me.screenshot({path:dir+'/desktop-money-edit.png'});
+ await me.locator('#blind-money-input').press('Escape');
+ await me.locator('#blind-money-form').waitFor({state:'hidden'});
+ assert.equal(await raw(me),beforeMoneyEdit,'Escape cancels inline money edit without writing storage');
+ assert.equal(await me.locator('#blind-money').innerText(),'$4');
+ await me.locator('#blind-money-edit').click();
+ await me.locator('#blind-money-input').fill('11');
+ await me.locator('#blind-money-save').click();
+ await me.locator('#blind-money-form').waitFor({state:'hidden'});
+ assert.equal(await me.locator('#blind-money').innerText(),'$11');
+ assert.equal(await me.locator('#round-cashout-amount').inputValue(),'3','Local money edit preserves typed Cash Out draft');
+ assert.equal(await me.locator('#round-cashout-reload').isVisible(),false,'Local money edit does not trigger stale-draft banner');
+ assert.equal(await me.locator('#round-cashout-submit').isDisabled(),false);
+ await me.locator('#round-cashout-submit').click();
+ await me.waitForFunction(()=>document.body.dataset.view==='blind'&&document.querySelector('#blind-screen')?.dataset.mode==='shop');
+ const editedShop=await record(me);
+ assert.equal(editedShop.state.observed.money.value,14,'Cash Out adds payout to the sidebar-edited balance ($11 + $3)');
+ await me.locator('#blind-money-edit').click();
+ await me.locator('#blind-money-input').fill('-5');
+ await me.locator('#blind-money-input').press('Enter');
+ await me.locator('#blind-money-form').waitFor({state:'hidden'});
+ assert.equal(await me.locator('#blind-money').innerText(),'-$5','Negative balances (e.g. Credit Card) format cleanly');
+ assert.equal((await record(me)).state.observed.money.value,-5);
+ pass('sidebar-money-edit-replaces-cashout-extra-and-preserves-draft');await moneyEdit.context.close();
 
  const animated=await session(undefined,null,'no-preference'),a=animated.page;await start(a);
  const shellSelector='.blind-sidebar,.blind-joker-tray,.blind-consumable-tray,#blind-deck';

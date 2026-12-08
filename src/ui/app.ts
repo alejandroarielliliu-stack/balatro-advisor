@@ -523,9 +523,14 @@ function renderRecord(){
         const shopId=previous?.shopId??uuid();
         const ownedVouchers=value(record.state.observed.outOfScope)?.vouchers??[];
         const expectedCards=voucherShopSlots(ownedVouchers);
-        const currentAnte=record.state.schemaVersion==='0.2'&&record.state.phase==='shop'?value(record.state.phaseData.origin)?.ante:undefined;
+        const shopAnte=(state:GameState):number|undefined=>{
+          if(state.schemaVersion!=='0.2'||state.phase!=='shop')return undefined;
+          const next=value(state.observed.nextBlind);if(next)return next.ante;
+          const origin=value(state.phaseData.origin);return origin?origin.kind==='boss'?origin.ante+1:origin.ante:undefined;
+        };
+        const currentAnte=shopAnte(record.state);
         const voucherRedeemedInAnte=currentAnte!==undefined&&activeHistory(record.history).some(entry=>
-          entry.kind==='action'&&entry.action?.type==='buy_voucher'&&entry.before.schemaVersion==='0.2'&&entry.before.phase==='shop'&&value(entry.before.phaseData.origin)?.ante===currentAnte);
+          entry.kind==='action'&&entry.action?.type==='buy_voucher'&&shopAnte(entry.before)===currentAnte);
         const rerollCardsOnly=previous?.shopId===shopId&&previous.ignoredOtherOffers.length===1&&previous.ignoredOtherOffers[0]==='Cartas de la renovación pendientes de transcribir.';
         const alreadyComplete=previous?.shopId===shopId&&previous.ignoredOtherOffers.length===0;
         const allShelvesFilled=offers.length>=expectedCards&&packOffers.length>=2&&(voucherOffers.length>=1||voucherRedeemedInAnte);
@@ -919,7 +924,7 @@ function observedDiffPatch(before:GameState['observed'],after:GameState['observe
  return patch;
 }
 const blindScreen=mountBlindScreen({
- openCollection:trigger=>openGameCollection(trigger),
+ openCollection:(trigger,onClose)=>openGameCollection(trigger,onClose),
  compareBlind:()=>$('run-compare-blind')?.click(),
  snapshot:()=>({state:record?structuredClone(record.state):null,history:record?structuredClone(record.history):[],writable:lock.owned&&!loadFailed,dirty}),
  diagnosis:runDiagnosis.read,
@@ -968,6 +973,16 @@ const blindScreen=mountBlindScreen({
   if(!commit(()=>store.progress({confirmationId:uuid(),confirmed:true,expected:analysisBinding(state),updatedAt:now(),command:{type:'record_cashout',...submission,...(next?{nextBlind:next}:{})},inventory:{unchanged:true}})))return $('message').textContent||'No se pudo guardar el cobro.';
   if(record?.state.phase==='finished')location.hash='archive';return null;
  },
+ updateMoney:(amount,binding)=>{
+  if(!record||record.state.revision!==binding.revision||record.state.runId!==binding.runId)return 'La partida cambió. Revisa el saldo actual.';
+  if(dirty||!lock.owned||loadFailed)return 'Termina la edición o recupera el control de escritura antes de modificar el saldo.';
+  if(!Number.isSafeInteger(amount))return 'Introduce un saldo en dólares enteros.';
+  const state=record.state;
+  const prepared=prepareBasicObservation(state,{money:known(amount)});
+  if(!prepared.ok){problem(prepared.errors);return prepared.errors[0]?.message??'No se pudo actualizar el saldo.';}
+  if(!prepared.value.changed)return null;
+  return commit(()=>store.correct({confirmationId:uuid(),confirmed:true,expected:analysisBinding(state),updatedAt:now(),patch:prepared.value.patch,reason:`Saldo actualizado manualmente a $${amount}.`}))?null:$('message').textContent||'No se pudo guardar el saldo.';
+ },
  changeDeckCard:(operation,binding)=>{
   if(!record||record.state.revision!==binding.revision||record.state.runId!==binding.runId)return 'La partida cambió. Revisa el mazo actual.';
   if(dirty||!lock.owned||loadFailed)return 'Termina la edición o recupera el control de escritura antes de modificar el mazo.';
@@ -980,9 +995,10 @@ const blindScreen=mountBlindScreen({
   if(dirty||!lock.owned||loadFailed)return 'Termina la edición o recupera el control de escritura antes de modificar las manos.';
   const state=record.state;
   const operations:ObservedDetailOperation[]=[
-   {kind:'hand_base',handId,value:known(base)},
+   ...(base===null?[]:[{kind:'hand_base' as const,handId,value:known(base)}]),
    ...(runCount===null?[]:[{kind:'hand_history' as const,scope:'run' as const,handId,value:known(runCount)}]),
   ];
+  if(!operations.length)return null;
   const changed=observedDetails(state,{expectedRevision:state.revision,confirmUnchangedOthers:true,operations});
   if(!changed.ok){problem(changed.errors);return changed.errors[0]?.message??'No se pudo actualizar la mano.';}
   return commit(()=>store.correct({confirmationId:uuid(),confirmed:true,expected:analysisBinding(state),updatedAt:now(),patch:changed.value.patch,reason:changed.value.description}))?null:$('message').textContent||'No se pudo guardar la mano.';

@@ -3,7 +3,7 @@ import {BOOSTER_CATALOG} from '../catalog/booster-catalog.js';
 import {HAND_BASES} from '../catalog/initial.js';
 import type {HandId} from '../catalog/initial.js';
 import {tagDefinition} from '../catalog/tags.js';
-import type {Fact,GameState,GameStateV02,Result} from '../state/model.js';
+import type {Fact,GameState,GameStateV02,Result,VoucherOffer} from '../state/model.js';
 import {createUnknownState,orbitalHandSchema} from '../state/model.js';
 import type {PackContext} from '../state/pack-contract.js';
 import {validateCurrentState,validateState} from '../state/validation.js';
@@ -15,6 +15,7 @@ import {observationCounterSpecs} from '../state/observations.js';
 import type {Trace} from '../rules/core.js';
 import {grantBossDefeatTag,pricingTagsForShop,SHOP_ENTRY_RARITY_TAGS,tagsAfterObservedSkip} from '../rules/price-tags.js';
 import {D6_TAG,initializeShopRerolls,observedRerollQuote,rerollContextAfterObservation} from '../rules/reroll-quote.js';
+import {quoteShopPrice} from '../rules/shop-pricing.js';
 import {creditLimit} from '../rules/economic-jokers.js';
 import {packDrawsHand} from '../rules/pack-shop.js';
 import {HAND_LEVEL_DELTAS} from '../rules/random-jokers.js';
@@ -109,7 +110,7 @@ const shopOnlyCounters=new Set(['red_card','flash']);
 
 function invalidateDynamic(state:GameStateV02,scope:'gap'|'selection'|'round'|'shop'|'shop_entry',limitations:string[]){
   const reason=scope==='gap'?'El tramo anterior no fue registrado. Transcribe el valor actual.':scope==='selection'?'Seleccionar la ciega puede cambiar este dato; no se ejecutaron sus efectos.':scope==='round'?'El resumen de ronda no determina este dato. Transcribe su valor final.':scope==='shop_entry'?'El precio y los usos de renovación de esta nueva tienda no se registraron.':'La salida de tienda puede activar efectos; no se simuló su resultado.';
-  if(scope==='gap')delete state.skipTagTotals;
+  if(scope==='gap'){delete state.skipTagTotals;delete state.anteVoucher;}
   const inventory=state.observed.jokers;
   if(inventory.status==='known'){
     const gift=inventory.value.some(j=>j.catalogId==='gift');
@@ -176,7 +177,10 @@ function enterShopAfterCashout(state:GameStateV02,proposed:BlindInfo|undefined,l
   const totals=recordSkipTagRound(state,state.phaseData.handsPlayed,state.phaseData.discardsRemaining);
   if(!totals.ok)return totals;
   state.observed.nextBlind=known(structuredClone(proposed??successor));
-  if(state.phaseData.blind.value.kind==='boss')state.observed.visibleBoss=unknown('El jefe del nuevo ante todavía no se registró.');
+  if(state.phaseData.blind.value.kind==='boss'){
+    state.observed.visibleBoss=unknown('El jefe del nuevo ante todavía no se registró.');
+    delete state.anteVoucher;
+  }
   state.observed.shop=unknown('Registra las ofertas de esta nueva tienda; no se reutilizan las anteriores.');
   const pricingTags=pricingTagsForShop(state);
   const rarityTagsSpentOnEntry=pricingTags.some(id=>SHOP_ENTRY_RARITY_TAGS.has(id));
@@ -196,6 +200,28 @@ function enterShopAfterCashout(state:GameStateV02,proposed:BlindInfo|undefined,l
   const next:GameStateV02={...state,phase:'shop',phaseData:{origin:structuredClone(state.phaseData.blind)}};
   invalidateDynamic(next,'shop_entry',limitations);
   return {ok:true,value:next};
+}
+
+/** Re-applies an observed unbought voucher across non-boss shops of the same Ante. */
+function restoreAnteVoucherForShop(state:GameStateV02):void{
+  const saved=state.anteVoucher;
+  delete state.anteVoucher;
+  if(!saved||state.phase!=='shop')return;
+  const origin=state.phaseData.origin.status==='known'?state.phaseData.origin.value:undefined;
+  const upcoming=state.observed.nextBlind.status==='known'?state.observed.nextBlind.value:undefined;
+  if(origin?.kind==='boss'||!upcoming||saved.ante!==upcoming.ante)return;
+  const owned=state.observed.outOfScope.status==='known'?state.observed.outOfScope.value.vouchers:undefined;
+  if(owned?.includes(saved.catalogId))return;
+  const quoted=quoteShopPrice(state,{kind:'voucher',catalogId:saved.catalogId});
+  const price=saved.price.status==='known'&&quoted.price.status==='known'
+    ?(saved.price.value===quoted.price.value?structuredClone(saved.price):quoted.price)
+    :structuredClone(saved.price);
+  const offer:VoucherOffer={offerId:`ante-voucher:${state.runId}:${state.revision}`,catalogId:saved.catalogId,price};
+  if(state.observed.shop.status==='known'){
+    state.observed.shop.value.voucherOffers=[offer,...(state.observed.shop.value.voucherOffers??[])];
+  }else{
+    state.observed.shop=known({shopId:`shop:${state.runId}:${state.revision}`,cardOffers:[],voucherOffers:[offer],ignoredOtherOffers:['Cartas de tienda pendientes de registrar.']});
+  }
 }
 
 /** Records a user's actual progress; never copies a H2/T07b projected state or runs round hooks. */
@@ -283,6 +309,7 @@ export function applyRunProgress(input:unknown,commandInput:unknown,options:Prog
       state.recentRounds=[...(state.recentRounds??[]),{blind:{ante:blind.value.ante,kind:blind.value.kind},target:blind.value.target.value,score:command.score,handsUsed:command.handsUsed,discardsUsed:command.discardsUsed,inventoryRevision:state.revision}].slice(-100);
     }
     const endsRun=command.outcome==='lost'||blind.value.ante===8&&blind.value.kind==='boss';
+    if(endsRun||blind.value.kind==='boss')delete state.anteVoucher;
     if(endsRun){
       const totals=recordSkipTagRound(state,command.handsUsed,command.discardsRemaining);if(!totals.ok)return totals;
     }
@@ -329,16 +356,22 @@ export function applyRunProgress(input:unknown,commandInput:unknown,options:Prog
   }else if(command.type==='leave_shop'){
     if(state.phase!=='shop')return issue('wrong_phase','Solo puedes salir de una tienda abierta.');
     const upcoming=requireBlind();if(!upcoming.ok)return upcoming;const accepted=acceptBlind(command.nextBlind,upcoming.value);if(!accepted.ok)return accepted;
+    const owned=state.observed.outOfScope.status==='known'?state.observed.outOfScope.value.vouchers:[];
+    const unbought=state.observed.shop.status==='known'?state.observed.shop.value.voucherOffers?.find(offer=>!owned.includes(offer.catalogId)):undefined;
+    if(unbought)state.anteVoucher={ante:accepted.value.ante,catalogId:unbought.catalogId,price:structuredClone(unbought.price)};
+    else delete state.anteVoucher;
     state.observed.nextBlind=known(accepted.value);state.observed.shop=unknown('La tienda se cerró; sus ofertas anteriores no siguen disponibles.');
     invalidateDynamic(state,'shop',limitations);
     next={...state,phase:'blind_select',phaseData:{skipTag:unknown('Etiqueta de salto no registrada.')}};
   }else{
     if(state.phase==='finished')return issue('wrong_phase','La partida ya está finalizada.');
     next={...state,phase:'finished',phaseData:{outcome:'stopped',reason:known(command.reason)}};
+    delete next.anteVoucher;
     next.observed.shop=unknown('La partida fue detenida.');
   }
   const skipContext=command.type==='skip_blind'&&next.observed.jokerContext?.status==='known'?structuredClone({blindsSkipped:next.observed.jokerContext.value.blindsSkipped,tags:next.observed.jokerContext.value.tags}):undefined;
   applyInventory(next,options.inventory);
+  if(command.type==='leave_shop'&&next.anteVoucher&&next.observed.outOfScope.status==='known'&&next.observed.outOfScope.value.vouchers.includes(next.anteVoucher.catalogId))delete next.anteVoucher;
   if(command.type==='collect_cashout')initializeShopRerolls(next);
   if(command.type==='observe_tag_queue'){
     const ctx=next.observed.jokerContext?.status==='known'?next.observed.jokerContext.value:{};
@@ -359,6 +392,7 @@ export function applyRunProgress(input:unknown,commandInput:unknown,options:Prog
     if(observed)next.phaseData.skipTag=structuredClone(observed.tag);
   }
   next.revision=state.revision+1;next.updatedAt=options.updatedAt;
+  if(command.type==='collect_cashout')restoreAnteVoucherForShop(next);
   const validated=validateCurrentState(next);if(!validated.ok)return validated;
   trace.push({ruleId:'run.observed',label:'Avance confirmado por el usuario',values:{command:command.type,from:loaded.value.phase,to:next.phase,revision:next.revision}});
   if(command.type==='collect_cashout')trace.push({ruleId:'run.observed.balance',label:'Saldo final transcrito; no se sumó un cobro estimado',values:{money:command.money}});
@@ -429,6 +463,7 @@ function recordObservedCashout(state:GameStateV02,command:RecordCashoutCommand,o
   }
   if(next.phase==='shop')initializeShopRerolls(next);
   next.revision=state.revision+1;next.updatedAt=options.updatedAt;
+  if(next.phase==='shop')restoreAnteVoucherForShop(next);
   const validated=validateCurrentState(next);if(!validated.ok)return validated;
   trace.push({ruleId:'run.observed',label:'Resultado y cobro confirmados por el usuario',values:{command:command.type,from:state.phase,to:next.phase,revision:next.revision}});
   if(command.money!==undefined)trace.push({ruleId:'run.observed.balance',label:'Saldo final transcrito; el cobro no se sumó al saldo anterior',values:{method:'observed_balance',money:command.money,amount:command.amount}});

@@ -14,7 +14,25 @@ body[data-view="blind"] #app-shell{overflow:hidden;background:#246d50}body[data-
 .blind-hud button.blind-history-control{display:grid;place-items:center;min-height:32px;padding:0;border:2px solid #536d74;border-radius:7px;background:#314950;color:#f4f2df;box-shadow:0 3px #142629;font:700 25px/1 system-ui,sans-serif}
 .blind-hud button.blind-history-control:hover:enabled{background:#436570}
 .blind-hud button.blind-history-control:disabled{opacity:.45;box-shadow:none}
-.blind-stat{display:flex;flex-direction:column;align-items:center;justify-content:center;background:#34494e;border:5px solid #1c2c31;border-radius:10px;height:62px;box-shadow:inset 0 2px #55656b}.blind-stat span{font:19px/1 'Balatro Pixel',monospace}.blind-stat b{font:34px/1 'Balatro Pixel',monospace;text-shadow:1px 2px #15282c}.blind-stat.hands b{color:#009afa}.blind-stat.discards b{color:#ff4c45}.blind-stat.money{grid-column:span 2;height:61px}.blind-stat.money b{color:#f9c04f;font-size:42px}.blind-stat.ante b{color:#f0a028}
+.blind-stat{display:flex;flex-direction:column;align-items:center;justify-content:center;background:#34494e;border:5px solid #1c2c31;border-radius:10px;height:62px;box-shadow:inset 0 2px #55656b}.blind-stat span{font:19px/1 'Balatro Pixel',monospace}.blind-stat b{font:34px/1 'Balatro Pixel',monospace;text-shadow:1px 2px #15282c}.blind-stat.hands b{color:#009afa}.blind-stat.discards b{color:#ff4c45}.blind-stat.money{grid-column:span 2;height:61px;padding:0}.blind-stat.money b{color:#f9c04f;font-size:42px;white-space:nowrap}.blind-stat.ante b{color:#f0a028}
+.blind-screen .visually-hidden,.balatro-modal-panel .visually-hidden{position:absolute!important;clip-path:inset(50%)!important;overflow:hidden!important;width:1px!important;height:1px!important;margin:-1px!important;padding:0!important;border:0!important;white-space:nowrap!important}
+.blind-stat.money[data-editing="true"]{border-color:#f6bf43;background:#1c2e33;box-shadow:inset 0 2px #0d1c20}
+.blind-stat.money:has(input.blind-money-input:focus-visible){outline:3px solid #fff8d7;outline-offset:2px}
+.blind-stat.money:has(input[aria-invalid="true"]){border-color:#ff5b52}
+.blind-hud .blind-stat.money button.blind-money-trigger{width:100%;height:100%;min-height:0;padding:0 4px;margin:0;border:0;border-radius:5px;background:transparent;box-shadow:none;color:inherit;display:flex;align-items:center;justify-content:center;cursor:pointer}
+.blind-hud .blind-stat.money button.blind-money-trigger:hover:not(:disabled){background:#425c62;box-shadow:inset 0 0 0 2px #f9c04f88}
+.blind-hud .blind-stat.money button.blind-money-trigger:disabled{opacity:1;cursor:default}
+.blind-hud .blind-stat.money button.blind-money-trigger[hidden],.blind-hud .blind-stat.money .blind-money-form[hidden]{display:none}
+.blind-hud .blind-stat.money .blind-money-form{width:100%;height:100%;display:flex;align-items:center;gap:4px;padding:0 5px 0 7px;margin:0;border:0;background:transparent}
+.blind-stage .blind-stat.money .blind-money-prefix{color:#f9c04f;font:28px/1 'Balatro Pixel',monospace;flex:none;user-select:none}
+.blind-hud .blind-stat.money input.blind-money-input{flex:1 1 0;width:0;min-width:0;height:30px;min-height:0;padding:0 2px;margin:0;border:0;border-bottom:2px solid #f6bf434d;border-radius:0;background:transparent;box-shadow:none;color:#f9c04f;font:28px/1 'Balatro Pixel',monospace;text-align:left;appearance:textfield;-moz-appearance:textfield}
+.blind-hud .blind-stat.money input.blind-money-input::-webkit-inner-spin-button,.blind-hud .blind-stat.money input.blind-money-input::-webkit-outer-spin-button{appearance:none;margin:0}
+.blind-hud .blind-stat.money input.blind-money-input:focus-visible{outline:none}
+@supports not selector(:has(*)){.blind-hud .blind-stat.money input.blind-money-input:focus-visible{outline:2px solid #fff8d7;outline-offset:1px}}
+.blind-hud .blind-stat.money input.blind-money-input[aria-invalid="true"]{color:#ff9f8e;border-bottom-color:#ff5b52}
+.blind-hud .blind-stat.money button.blind-money-save{flex:none;width:28px;height:28px;min-height:0;padding:0;margin:0;border:0;border-radius:6px;background:#2fb88b;box-shadow:0 2px #166a50;color:#fffdf5;font:700 17px/1 system-ui,sans-serif;display:grid;place-items:center;cursor:pointer}
+.blind-hud .blind-stat.money button.blind-money-save:hover:not(:disabled){background:#3dca9c}
+.blind-hud .blind-stat.money button.blind-money-save:active:not(:disabled){transform:translateY(1px);box-shadow:0 1px #166a50}
 .blind-hud-button{position:absolute;left:8px;width:78px;height:83px;min-height:0;border:0;border-radius:9px;color:#fff3dc;text-decoration:none;font:23px/1 'Balatro Pixel',monospace;display:grid;place-items:center;text-align:center;white-space:pre-line;box-shadow:0 5px #132c2c;padding:8px;cursor:pointer}.blind-info{bottom:123px;background:#ff4a43}.blind-options{bottom:27px;background:#ffa500}.blind-sidebar button.blind-options:hover:not(:disabled){background:#ffb528}.blind-sidebar button.blind-info:hover:not(:disabled){background:#ff6c55}
 .blind-joker-tray,.blind-consumable-tray{position:absolute;top:20px;height:122px;background:#143e2cb3;box-shadow:inset 0 4px 8px #092c2455,0 1px #76ac7a14;border-radius:9px;display:flex;gap:12px;align-items:center;padding:8px 10px;text-decoration:none;--joker-width:55px}.blind-joker-tray{left:382px;width:448px}.blind-consumable-tray{left:953px;width:168px}.blind-tray-count{position:absolute;bottom:-20px;left:0;font-size:18px}.blind-consumable-tray .blind-tray-count{left:auto;right:0}
 .blind-joker-tray .joker-art{width:55px;height:74px}
@@ -584,6 +602,9 @@ dialog.pack-card-picker .collection-item[data-used-elsewhere="true"] {
 .blind-stage[data-layout="compact"] .blind-stat b { font-size: 31px; }
 .blind-stage[data-layout="compact"] .blind-stat.money { height: 54px; }
 .blind-stage[data-layout="compact"] .blind-stat.money b { font-size: 38px; }
+.blind-stage[data-layout="compact"] .blind-stat.money .blind-money-prefix,
+.blind-stage[data-layout="compact"] .blind-stat.money input.blind-money-input { font-size: 26px; }
+.blind-stage[data-layout="compact"] .blind-stat.money button.blind-money-save { width: 28px; height: 28px; }
 .blind-stage[data-layout="compact"] .blind-menu-link {
   left: 22px;
   bottom: 6px;
@@ -1123,7 +1144,7 @@ dialog.balatro-modal-dialog::backdrop {
 .run-hand-list[data-compact-rows="true"] {
   gap: 3px;
 }
-.balatro-modal-panel button.run-hand-row {
+.balatro-modal-panel .run-hand-row {
   display: grid;
   grid-template-columns: 74px minmax(0, 1fr) 140px 74px;
   align-items: center;
@@ -1137,25 +1158,27 @@ dialog.balatro-modal-dialog::backdrop {
   background: #8f9fa4;
   box-shadow: 0 2px #56666b;
   color: #ffffff;
+}
+.balatro-modal-panel .run-hand-row[data-editable="true"] {
   cursor: pointer;
 }
-.run-hand-list[data-compact-rows="true"] button.run-hand-row {
+.run-hand-list[data-compact-rows="true"] .run-hand-row {
   height: 29px;
 }
-.balatro-modal-panel button.run-hand-row:hover:not(:disabled) {
+.balatro-modal-panel .run-hand-row[data-editable="true"]:hover {
   background: #9eadb2;
-  box-shadow: 0 2px #56666b;
 }
-.balatro-modal-panel button.run-hand-row[aria-expanded="true"] {
+.balatro-modal-panel .run-hand-row[data-editing] {
   outline: 2px solid #ffe08a;
   background: #9eadb2;
 }
-.balatro-modal-panel button.run-hand-row:disabled {
-  opacity: 1;
-  cursor: default;
-}
-.run-hand-level {
+.balatro-modal-panel button.run-hand-level {
+  width: 100%;
   height: 27px;
+  min-height: 0;
+  padding: 0 4px;
+  margin: 0;
+  border: 0;
   display: grid;
   place-items: center;
   border-radius: 7px;
@@ -1163,14 +1186,28 @@ dialog.balatro-modal-dialog::backdrop {
   box-shadow: inset 0 -2px #cad4d6;
   color: #243438;
   font: 19px/1 'Balatro Pixel', monospace;
+  cursor: pointer;
 }
-.run-hand-list[data-compact-rows="true"] .run-hand-level {
+.balatro-modal-panel button.run-hand-level:hover:not(:disabled) {
+  background: #ffffff;
+  box-shadow: inset 0 0 0 2px #f6bf43, inset 0 -2px #cad4d6;
+  color: #162428;
+}
+.balatro-modal-panel button.run-hand-level:disabled {
+  opacity: 1;
+  cursor: default;
+}
+.run-hand-list[data-compact-rows="true"] button.run-hand-level,
+.run-hand-list[data-compact-rows="true"] .run-hand-level-form {
   height: 22px;
   font-size: 17px;
 }
-.run-hand-level[data-leveled="true"] {
+.balatro-modal-panel button.run-hand-level[data-leveled="true"] {
   background: #def4ff;
   color: #143647;
+}
+.balatro-modal-panel button.run-hand-level[data-leveled="true"]:hover:not(:disabled) {
+  background: #eefaff;
 }
 .run-hand-name {
   font: 20px/1 'Balatro Pixel', monospace;
@@ -1233,10 +1270,13 @@ dialog.balatro-modal-dialog::backdrop {
   color: #ffffff;
   text-shadow: 0 2px #4a5a5f;
 }
-.run-hand-count {
+.balatro-modal-panel button.run-hand-count {
   min-width: 42px;
   height: 26px;
+  min-height: 0;
   padding: 0 6px;
+  margin: 0;
+  border: 0;
   display: grid;
   place-items: center;
   border-radius: 6px;
@@ -1245,111 +1285,102 @@ dialog.balatro-modal-dialog::backdrop {
   color: #f69d28;
   font: normal 19px/1 'Balatro Pixel', monospace;
   text-shadow: 0 2px #192428;
+  cursor: pointer;
 }
-.run-hand-list[data-compact-rows="true"] .run-hand-count {
+.balatro-modal-panel button.run-hand-count:hover:not(:disabled) {
+  background: #3f555b;
+  box-shadow: inset 0 0 0 2px #f6bf43, inset 0 2px #202d31;
+  color: #ffbd52;
+}
+.balatro-modal-panel button.run-hand-count:disabled {
+  opacity: 1;
+  cursor: default;
+}
+.run-hand-list[data-compact-rows="true"] button.run-hand-count,
+.run-hand-list[data-compact-rows="true"] .run-hand-count-form {
   height: 21px;
   font-size: 17px;
 }
-.run-hand-secret-bar {
-  display: flex;
-  justify-content: center;
-  gap: 6px;
-  padding-top: 1px;
-}
-.balatro-modal-panel button.run-hand-secret-btn {
-  min-height: 0;
-  height: 23px;
-  padding: 0 9px;
-  border: 1px solid #597278;
-  border-radius: 6px;
-  background: #233439;
-  box-shadow: none;
-  color: #bdd0d4;
-  font: 14px/1 'Balatro Pixel', monospace;
-  cursor: pointer;
-}
-.balatro-modal-panel button.run-hand-secret-btn:hover:not(:disabled) {
-  background: #2f454b;
-  color: #ffffff;
-}
-.run-hand-editor {
-  position: absolute;
-  left: 12px;
-  right: 12px;
-  bottom: 4px;
-  z-index: 20;
-  padding: 11px 14px;
-  border: 3px solid #bccad0;
-  border-radius: 11px;
-  background: #213338fa;
-  box-shadow: 0 10px 28px #061216dd;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.run-hand-editor-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-}
-.run-hand-editor-head strong {
-  font: 21px/1 'Balatro Pixel', monospace;
-  color: #ffffff;
-}
-.run-hand-editor-head span {
-  font: 15px/1 'Balatro Pixel', monospace;
-  color: #a9c4ca;
-}
-.run-hand-editor-fields {
-  display: grid;
-  grid-template-columns: 1.3fr repeat(3, minmax(0, 1fr));
-  gap: 8px;
-}
-.run-hand-editor-fields label {
+.run-hand-inline-form {
   margin: 0;
+  padding: 0 4px;
+  border: 2px solid #f6bf43;
   display: flex;
-  flex-direction: column;
-  gap: 4px;
-  font: 15px/1 'Balatro Pixel', monospace;
-  color: #dce8ea;
-}
-.run-hand-editor-fields input {
-  min-height: 32px;
-  height: 32px;
-  width: 100%;
-  padding: 3px 7px;
-  border: 2px solid #6b868a;
-  border-radius: 6px;
-  background: #142327;
-  color: #fff8e7;
-  font: 18px/1 'Balatro Pixel', monospace;
-}
-.run-hand-level-stepper {
-  display: grid;
-  grid-template-columns: 30px minmax(0, 1fr) 30px;
-  gap: 4px;
   align-items: center;
+  justify-content: center;
+  gap: 1px;
 }
-.balatro-modal-panel button.balatro-mini-btn {
-  min-height: 0;
-  width: 30px;
-  height: 32px;
-  padding: 0;
-  border: 2px solid #5c787e;
+.run-hand-level-form {
+  width: 100%;
+  height: 27px;
+  border-radius: 7px;
+  background: #ffffff;
+  color: #162428;
+}
+.run-hand-count-form {
+  width: 48px;
+  min-width: 48px;
+  height: 26px;
   border-radius: 6px;
-  background: #2b3f45;
-  color: #ffffff;
-  font: 20px/1 'Balatro Pixel', monospace;
-  cursor: pointer;
+  background: #1b2a2e;
+  color: #f69d28;
 }
-.balatro-modal-panel button.balatro-mini-btn:hover:not(:disabled) {
-  background: #3c565d;
+.run-hand-inline-form:has(input[aria-invalid="true"]) {
+  border-color: #ff5b52;
 }
-.run-hand-editor-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
+.run-hand-inline-form:has(input:focus-visible) {
+  outline: 2px solid #ffe08a;
+  outline-offset: 1px;
+}
+.run-hand-inline-prefix {
+  flex: none;
+  font: 15px/1 'Balatro Pixel', monospace;
+  color: #395056;
+  user-select: none;
+}
+.run-hand-list[data-compact-rows="true"] .run-hand-inline-prefix {
+  font-size: 13px;
+}
+.balatro-modal-panel input.run-hand-inline-input {
+  flex: 1 1 0;
+  width: 0;
+  min-width: 0;
+  height: 100%;
+  min-height: 0;
+  padding: 0 1px;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  color: inherit;
+  font: 18px/1 'Balatro Pixel', monospace;
+  text-align: center;
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+.run-hand-level-form input.run-hand-inline-input {
+  text-align: left;
+}
+.run-hand-list[data-compact-rows="true"] input.run-hand-inline-input {
+  font-size: 16px;
+}
+.balatro-modal-panel input.run-hand-inline-input::-webkit-inner-spin-button,
+.balatro-modal-panel input.run-hand-inline-input::-webkit-outer-spin-button {
+  appearance: none;
+  margin: 0;
+}
+.balatro-modal-panel input.run-hand-inline-input:focus-visible {
+  outline: none;
+}
+@supports not selector(:has(*)) {
+  .balatro-modal-panel input.run-hand-inline-input:focus-visible {
+    outline: 2px solid #ffe08a;
+  }
+}
+.run-hand-inline-error {
+  text-align: center;
+  min-height: 0;
 }
 
 /* Tab 2: Blinds */
@@ -1721,26 +1752,6 @@ dialog.balatro-modal-dialog::backdrop {
 
 /* ================= OWNED INVENTORY TRAYS, SHOP TOOLS & MODALS ================= */
 .blind-speech button.blind-compare:hover:not(:disabled) {
-  color: #17363b;
-  background: #dce4d4;
-}
-.blind-shop-tools {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: center;
-  gap: 2px 10px;
-  margin-top: 4px;
-}
-.blind-shop-tools[hidden] {
-  display: none;
-}
-.blind-speech .blind-shop-tools button.blind-shop-tool {
-  margin: 0;
-  padding: 2px 4px;
-  font-size: 14px;
-}
-.blind-speech .blind-shop-tools button.blind-shop-tool:hover:not(:disabled) {
   color: #17363b;
   background: #dce4d4;
 }

@@ -9,8 +9,7 @@ import {BOOSTER_CATALOG} from '../catalog/booster-catalog.js';
 import {engineArt,jokerArt} from './collection.js';
 import {inspectShopDecision} from '../advisor/decision.js';
 import {buildShopAdviceSummary} from './shop-advice-summary.js';
-import {currentShopPlan,openShopPlan} from './shop-plan-view.js';
-import {observedRerollQuote} from '../rules/reroll-quote.js';
+import {currentShopPlan} from './shop-plan-view.js';
 import {openShopJokerPicker,previewShopJoker} from './shop-joker-picker.js';
 import {normalizeShopSnapshot} from '../rules/shop-offer-prices.js';
 import {quoteShopPrice} from '../rules/shop-pricing.js';
@@ -408,49 +407,9 @@ export function mountGameShop(stage:HTMLElement,options:GameShopOptions){
   for(let i=snapshot.jokers.length+(snapshot.others?.length??0);i<cardSlots;i++)cardShelf.append(tile('joker'));
   for(const offer of snapshot.vouchers)voucherShelf.append(tile('voucher',offer));if(!snapshot.vouchers.length)voucherShelf.append(tile('voucher'));
   for(const offer of snapshot.packs)packShelf.append(tile('pack',offer));for(let i=snapshot.packs.length;i<2;i++)packShelf.append(tile('pack'));
-  const origin=current.schemaVersion==='0.2'&&current.phase==='shop'?value(current.phaseData.origin):undefined;voucherCaption.textContent=(origin?'ANTE '+origin.ante+' · ':'')+'VALE';
+  const origin=current.schemaVersion==='0.2'&&current.phase==='shop'?value(current.phaseData.origin):undefined;
+  const voucherAnte=value(current.observed.nextBlind)?.ante??(origin?origin.kind==='boss'?origin.ante+1:origin.ante:undefined);
+  voucherCaption.textContent=(voucherAnte?'ANTE '+voucherAnte+' · ':'')+'VALE';
  }
- function openPlan(trigger?:HTMLElement){
-  if(!state||state.phase!=='shop')return;
-  openShopPlan({
-   state:()=>state!,
-   quote:()=>observedRerollQuote(state!),
-   observeQuote:options.observeQuote,
-   changed:()=>{rendered='';if(state)refresh(state,writable,false);},
-  },trigger);
- }
- function openAdviceDetail(trigger?:HTMLElement,current?:{title:string;reason:string}){
-  if(!state||state.phase!=='shop'||document.getElementById('game-shop-advice-dialog'))return;
-  const plan=currentShopPlan(state);
-  const decision=inspectShopDecision(state,snapshot,plan?{shopPlan:plan}:{});
-  const summary=decision.ok?buildShopAdviceSummary(decision.value):null;
-  const dialog=el('dialog','','game-shop-editor shop-advice-dialog');dialog.id='game-shop-advice-dialog';dialog.setAttribute('closedby','any');
-  const heading=el('div','','game-shop-editor-heading'),title=el('h2',current?.title??summary?.title??'Detalle de tienda');title.id='game-shop-advice-title';
-  dialog.setAttribute('aria-labelledby',title.id);
-  const close=el('button','Cerrar','game-shop-editor-close');close.type='button';close.onclick=()=>dialog.close();
-  heading.append(title,close);
-  const body=el('div','','shop-advice-body');body.id='game-shop-advice-summary';
-  if(current?.reason)body.append(el('p',current.reason));
-  if(summary){
-   if(!current){
-    body.append(el('p',summary.title));
-    if(summary.planReason)body.append(el('p',summary.planReason));
-    if(summary.benefit)body.append(el('p','Ventaja: '+summary.benefit));
-    if(summary.sacrifice)body.append(el('p','Sacrificio: '+summary.sacrifice));
-   }
-   if(summary.pending)body.append(el('p',summary.pending,'game-shop-editor-note'));
-   if(summary.scope)body.append(el('p',summary.scope,'game-shop-editor-note'));
-  }else if(!decision.ok){
-   body.append(el('p',decision.errors.map(e=>e.message).join(' '),'game-shop-editor-error'));
-  }
-  const actions=el('div','','game-shop-editor-actions');
-  const planBtn=el('button','Orientar compra');planBtn.type='button';planBtn.onclick=()=>{dialog.close();openPlan(trigger);};
-  const closeBtn=el('button','Cerrar');closeBtn.type='button';closeBtn.onclick=()=>dialog.close();
-  actions.append(planBtn,closeBtn);
-  dialog.append(heading,body,actions);document.body.append(dialog);
-  dialog.addEventListener('click',event=>{if(event.target===dialog){const r=dialog.getBoundingClientRect();if(event.clientX<r.left||event.clientX>r.right||event.clientY<r.top||event.clientY>r.bottom)dialog.close();}});
-  dialog.addEventListener('close',()=>{dialog.remove();if(trigger?.isConnected)trigger.focus({preventScroll:true});},{once:true});
-  dialog.showModal();
- }
- return {refresh,cancelAdvice,paintAdvice,focus:()=>next.focus({preventScroll:true}),advice:()=>advice,openPlan,openAdviceDetail};
+ return {refresh,cancelAdvice,paintAdvice,focus:()=>next.focus({preventScroll:true}),advice:()=>advice};
 }

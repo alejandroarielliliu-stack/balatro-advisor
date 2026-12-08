@@ -30,7 +30,7 @@ export interface BlindModalSnapshot {
 export interface RunInfoDialogOptions {
  initialTab?:RunInfoTabId|undefined;
  snapshot():BlindModalSnapshot;
- updateHand(handId:HandId,base:{level:number;chips:number;mult:number},runCount:number|null,binding:ObservationBinding):string|null;
+ updateHand(handId:HandId,base:{level:number;chips:number;mult:number}|null,runCount:number|null,binding:ObservationBinding):string|null;
  setVouchers(voucherIds:string[],binding:ObservationBinding):string|null;
  pickBoss(trigger:HTMLElement,onDone:()=>void):void;
  pickTag(kind:'small'|'big',trigger:HTMLElement,onDone:()=>void):void;
@@ -40,9 +40,10 @@ export interface BlindOptionsDialogOptions {
  snapshot():BlindModalSnapshot;
  getMotion():MotionPreference;
  setMotion(preference:MotionPreference):string|null;
- openCollection():void;
- openCustomizeDeck():void;
+ openCollection(onClose?:()=>void):void;
+ openCustomizeDeck(onClose?:()=>void):void;
  undoLatest():string|null;
+ initialFocusId?:string|undefined;
 }
 
 const SVG_NS='http://www.w3.org/2000/svg';
@@ -266,8 +267,15 @@ export function openRunInfoDialog(options:RunInfoDialogOptions):void {
  dialog.append(stage);
 
  const initialHash=location.hash;
+ type HandEditField='level'|'count';
+ type PendingPanelAction=
+  |{kind:'hand';handId:HandId;field:HandEditField}
+  |{kind:'tab';tab:RunInfoTabId}
+  |{kind:'close'};
  let activeTab:RunInfoTabId=options.initialTab??'hands';
- let editingHand:HandId|null=null;
+ let editingHand:{handId:HandId;field:HandEditField}|null=null;
+ let pendingPanelAction:PendingPanelAction|null=null;
+ let handEditClosing=false;
  let editingVouchers=false;
  let selectedVoucherId:string|null=null;
  let errorMessage='';
@@ -285,12 +293,37 @@ export function openRunInfoDialog(options:RunInfoDialogOptions):void {
  function switchTab(nextTab:RunInfoTabId,focusTab=false):void {
   activeTab=nextTab;
   editingHand=null;
+  pendingPanelAction=null;
   editingVouchers=false;
   errorMessage='';
   render();
   if(focusTab){
    const spec=tabSpecs.find(item=>item.id===nextTab);
    if(spec)panel.querySelector<HTMLElement>('#'+spec.buttonId)?.focus({preventScroll:true});
+  }
+ }
+
+ function startHandEdit(handId:HandId,field:HandEditField):void {
+  handEditClosing=true;
+  editingHand={handId,field};
+  errorMessage='';
+  render();
+  handEditClosing=false;
+  const input=panel.querySelector<HTMLInputElement>(field==='level'?'#run-hand-level-input':'#run-hand-count-input');
+  if(input){input.focus({preventScroll:true});input.select();}
+ }
+
+ function cancelHandEdit(restoreFocus:boolean):void {
+  const prev=editingHand;
+  handEditClosing=true;
+  editingHand=null;
+  pendingPanelAction=null;
+  errorMessage='';
+  render();
+  handEditClosing=false;
+  if(restoreFocus&&prev){
+   const sel=prev.field==='level'?`[data-hand-level="${prev.handId}"]`:`[data-hand-count="${prev.handId}"]`;
+   panel.querySelector<HTMLElement>(sel)?.focus({preventScroll:true});
   }
  }
 
@@ -313,191 +346,206 @@ export function openRunInfoDialog(options:RunInfoDialogOptions):void {
   const list=el('div','','run-hand-list');
   if(handsToShow.length>9)list.dataset.compactRows='true';
 
+  const err=el('p',errorMessage,'balatro-modal-error run-hand-inline-error');
+  err.id='run-hand-inline-error';
+  err.setAttribute('role','alert');
+
+  const runFollowUp=(followUp:PendingPanelAction|null)=>{
+   if(!followUp)return;
+   if(followUp.kind==='close'){dialog.close();return;}
+   if(followUp.kind==='tab'){switchTab(followUp.tab,false);return;}
+   if(followUp.kind==='hand'){startHandEdit(followUp.handId,followUp.field);}
+  };
+
   for(const handId of handsToShow){
    const baseVal=value(bases[handId]);
    const [defaultChips,defaultMult]=HAND_BASES[handId];
+   const [deltaChips,deltaMult]=HAND_LEVEL_DELTAS[handId];
+   const initialLevel=baseVal?.level??1;
    const levelText=baseVal?`niv.${baseVal.level}`:'niv.?';
    const chipsText=baseVal?baseVal.chips.toLocaleString('es'):defaultChips.toLocaleString('es');
    const multText=baseVal?baseVal.mult.toLocaleString('es'):defaultMult.toLocaleString('es');
    const recordedCount=value(ctx?.handCounts?.[handId]);
+   const initialCount=recordedCount??0;
    const countText=recordedCount!==undefined?String(recordedCount):zeroRunHands?'0':'0';
+   const isEditingLevel=canEdit&&editingHand?.handId===handId&&editingHand.field==='level';
+   const isEditingCount=canEdit&&editingHand?.handId===handId&&editingHand.field==='count';
 
-   const row=el('button','','run-hand-row');
-   row.type='button';
+   const row=el('div','','run-hand-row');
    row.dataset.handRow=handId;
-   row.disabled=!canEdit;
-   if(editingHand===handId)row.setAttribute('aria-expanded','true');
-   row.title=canEdit?`Editar nivel o jugadas de ${HAND_LABELS[handId]}`:HAND_LABELS[handId];
-   row.setAttribute('aria-label',`${HAND_LABELS[handId]}: ${levelText}, ${chipsText} por ${multText}, jugada ${countText} veces`);
+   row.dataset.editable=String(canEdit);
+   if(isEditingLevel||isEditingCount)row.dataset.editing=isEditingLevel?'level':'count';
 
-   const lvl=el('span',levelText,'run-hand-level');
-   if(baseVal&&baseVal.level>1)lvl.dataset.leveled='true';
    const name=el('span',HAND_LABELS[handId],'run-hand-name');
-
    const score=el('span','','run-hand-score');
-   score.append(
-    el('b',chipsText,'run-hand-chips'),
-    el('i','X','run-hand-x'),
-    el('b',multText,'run-hand-mult'),
-   );
+   const chipsBadge=el('b',chipsText,'run-hand-chips');
+   const multBadge=el('b',multText,'run-hand-mult');
+   score.append(chipsBadge,el('i','X','run-hand-x'),multBadge);
 
-   const plays=el('span','','run-hand-plays');
-   plays.append(el('i','#','run-hand-hash'),el('b',countText,'run-hand-count'));
-
-   row.append(lvl,name,score,plays);
-   row.onclick=()=>{
-    if(!canEdit)return;
-    errorMessage='';
-    editingHand=editingHand===handId?null:handId;
-    render();
-    panel.querySelector<HTMLElement>('#run-hand-level-input')?.focus({preventScroll:true});
-   };
-   list.append(row);
-  }
-  wrap.append(list);
-
-  // Subtle control to level/reveal a secret hand if unlocked in-game:
-  if(canEdit&&handsToShow.length<12){
-   const secretRow=el('div','','run-hand-secret-bar');
-   for(const secret of SECRET_HAND_ORDER){
-    if(handsToShow.includes(secret))continue;
-    const btn=el('button',`+ ${HAND_LABELS[secret]}`,'run-hand-secret-btn');
-    btn.type='button';
-    btn.dataset.secretHand=secret;
-    btn.onclick=()=>{
-     errorMessage='';
-     editingHand=secret;
-     render();
-     panel.querySelector<HTMLElement>('#run-hand-level-input')?.focus({preventScroll:true});
-    };
-    secretRow.append(btn);
-   }
-   wrap.append(secretRow);
-  }
-
-  if(editingHand&&canEdit){
-   const targetHand=editingHand;
-   const currentBase=value(bases[targetHand]);
-   const [baseChips,baseMult]=HAND_BASES[targetHand];
-   const [deltaChips,deltaMult]=HAND_LEVEL_DELTAS[targetHand];
-   const initialLevel=currentBase?.level??1;
-   const initialChips=currentBase?.chips??baseChips;
-   const initialMult=currentBase?.mult??baseMult;
-   const currentCount=value(ctx?.handCounts?.[targetHand]);
-
-   const form=el('form','','run-hand-editor');
-   form.id='run-hand-editor';
-   form.setAttribute('aria-label',`Editar ${HAND_LABELS[targetHand]}`);
-
-   const header=el('div','','run-hand-editor-head');
-   header.append(
-    el('strong',HAND_LABELS[targetHand]),
-    el('span',`${PLANET_LABELS[targetHand]} (+${deltaChips} fichas, +${deltaMult} multi / niv.)`),
-   );
-
-   const fields=el('div','','run-hand-editor-fields');
-   const makeNumberField=(id:string,labelText:string,val:string,min='0')=>{
-    const label=el('label','');
-    label.htmlFor=id;
-    label.append(el('span',labelText));
-    const input=el('input');
-    input.id=id;
+   const makeInlineEditor=(field:HandEditField)=>{
+    const form=el('form','',`run-hand-inline-form run-hand-${field}-form`);
+    form.noValidate=true;
+    const inputId=field==='level'?'run-hand-level-input':'run-hand-count-input';
+    const label=el('label',field==='level'?`Nivel de ${HAND_LABELS[handId]}`:`Veces jugada ${HAND_LABELS[handId]}`,'visually-hidden');
+    label.htmlFor=inputId;
+    const input=el('input','','run-hand-inline-input');
+    input.id=inputId;
+    input.name=field;
     input.type='number';
     input.inputMode='numeric';
     input.step='1';
-    input.min=min;
-    input.value=val;
-    label.append(input);
-    return {label,input};
-   };
-
-   const levelField=makeNumberField('run-hand-level-input','Nivel',String(initialLevel),'1');
-   const chipsField=makeNumberField('run-hand-chips-input','Fichas',String(initialChips),'0');
-   const multField=makeNumberField('run-hand-mult-input','Multi',String(initialMult),'1');
-   const countField=makeNumberField('run-hand-count-input','Jugadas (#)',String(currentCount??0),'0');
-
-   const syncFormulaFromLevel=()=>{
-    const lvlNum=Number(levelField.input.value);
-    if(!Number.isSafeInteger(lvlNum)||lvlNum<1)return;
-    chipsField.input.value=String(Math.max(0,baseChips+(lvlNum-1)*deltaChips));
-    multField.input.value=String(Math.max(1,baseMult+(lvlNum-1)*deltaMult));
-   };
-   levelField.input.addEventListener('input',syncFormulaFromLevel);
-
-   const stepWrap=el('div','','run-hand-level-stepper');
-   const minus=el('button','−','balatro-mini-btn');
-   minus.type='button';
-   minus.setAttribute('aria-label','Bajar nivel');
-   minus.onclick=()=>{
-    const next=Math.max(1,(Number(levelField.input.value)||1)-1);
-    levelField.input.value=String(next);
-    syncFormulaFromLevel();
-   };
-   const plus=el('button','+','balatro-mini-btn');
-   plus.type='button';
-   plus.setAttribute('aria-label','Subir nivel');
-   plus.onclick=()=>{
-    const next=Math.min(999,(Number(levelField.input.value)||1)+1);
-    levelField.input.value=String(next);
-    syncFormulaFromLevel();
-   };
-   stepWrap.append(minus,levelField.input,plus);
-   levelField.label.append(stepWrap);
-
-   fields.append(levelField.label,chipsField.label,multField.label,countField.label);
-
-   const err=el('p',errorMessage,'balatro-modal-error');
-   err.setAttribute('role','alert');
-
-   const actions=el('div','','run-hand-editor-actions');
-   const save=el('button','Guardar','balatro-modal-btn tone-green');
-   save.type='submit';
-   save.id='run-hand-save';
-   const cancel=el('button','Cancelar','balatro-modal-btn tone-slate');
-   cancel.type='button';
-   cancel.id='run-hand-cancel';
-   cancel.onclick=()=>{
-    const prev=targetHand;
-    editingHand=null;
-    errorMessage='';
-    render();
-    panel.querySelector<HTMLElement>(`[data-hand-row="${prev}"]`)?.focus({preventScroll:true});
-   };
-   actions.append(save,cancel);
-
-   form.onsubmit=event=>{
-    event.preventDefault();
-    const lvlNum=Number(levelField.input.value);
-    const chipsNum=Number(chipsField.input.value);
-    const multNum=Number(multField.input.value);
-    const rawCount=countField.input.value.trim();
-    const countNum=rawCount===''?null:Number(rawCount);
-    if(!Number.isSafeInteger(lvlNum)||lvlNum<1||!Number.isSafeInteger(chipsNum)||chipsNum<0||!Number.isSafeInteger(multNum)||multNum<1||(countNum!==null&&(!Number.isSafeInteger(countNum)||countNum<0))){
-     errorMessage='Introduce números enteros válidos para nivel, fichas, multi y jugadas.';
-     render();
-     return;
+    input.min=field==='level'?'1':'0';
+    input.required=true;
+    input.enterKeyHint='done';
+    input.autocomplete='off';
+    input.value=String(field==='level'?initialLevel:initialCount);
+    if(field==='level'){
+     const prefix=el('span','niv.','run-hand-inline-prefix');
+     prefix.setAttribute('aria-hidden','true');
+     form.append(label,prefix,input);
+    }else{
+     form.append(label,input);
     }
-    const problem=options.updateHand(
-     targetHand,
-     {level:lvlNum,chips:chipsNum,mult:multNum},
-     countNum,
-     {runId:state.runId,revision:state.revision},
-    );
-    if(problem){
-     errorMessage=problem;
-     render();
-     return;
-    }
-    editingHand=null;
-    errorMessage='';
-    render();
-    panel.querySelector<HTMLElement>(`[data-hand-row="${targetHand}"]`)?.focus({preventScroll:true});
+
+    input.addEventListener('input',()=>{
+     input.removeAttribute('aria-invalid');
+     input.removeAttribute('aria-describedby');
+     if(errorMessage){errorMessage='';err.textContent='';}
+     if(field==='level'){
+      const lvlNum=Number(input.value.trim());
+      if(!input.validity.badInput&&Number.isSafeInteger(lvlNum)&&lvlNum>=1){
+       const nextChips=defaultChips+(lvlNum-1)*deltaChips;
+       const nextMult=defaultMult+(lvlNum-1)*deltaMult;
+       if(Number.isSafeInteger(nextChips)&&Number.isSafeInteger(nextMult)){
+        chipsBadge.textContent=nextChips.toLocaleString('es');
+        multBadge.textContent=nextMult.toLocaleString('es');
+       }
+      }
+     }
+    });
+
+    input.addEventListener('keydown',event=>{
+     if(event.key==='Escape'&&!event.isComposing){
+      event.preventDefault();
+      event.stopPropagation();
+      cancelHandEdit(true);
+     }
+    });
+
+    const commit=(mode:'submit'|'blur')=>{
+     if(handEditClosing||!editingHand||editingHand.handId!==handId||editingHand.field!==field)return;
+     const followUp=mode==='blur'?pendingPanelAction:null;
+     pendingPanelAction=null;
+     const raw=input.value.trim();
+     const fail=(msg:string)=>{
+      errorMessage=msg;
+      err.textContent=msg;
+      input.setAttribute('aria-invalid','true');
+      input.setAttribute('aria-describedby',err.id);
+      if(mode==='submit')input.focus({preventScroll:true});
+     };
+     if(input.validity.badInput){fail('Introduce un número entero válido.');return;}
+     if(!raw){
+      if(mode==='blur'){
+       cancelHandEdit(false);
+       runFollowUp(followUp);
+       return;
+      }
+      fail(field==='level'?'Introduce un nivel entero desde 1.':'Introduce las veces jugadas desde 0.');
+      return;
+     }
+     const n=Number(raw);
+     if(field==='level'){
+      if(!Number.isSafeInteger(n)||n<1){fail('El nivel debe ser un entero desde 1.');return;}
+      const nextChips=defaultChips+(n-1)*deltaChips;
+      const nextMult=defaultMult+(n-1)*deltaMult;
+      if(!Number.isSafeInteger(nextChips)||!Number.isSafeInteger(nextMult)){fail('El nivel supera el rango admitido.');return;}
+      if(baseVal!==undefined&&n===baseVal.level){
+       handEditClosing=true;editingHand=null;errorMessage='';render();handEditClosing=false;
+       if(mode==='submit')panel.querySelector<HTMLElement>(`[data-hand-level="${handId}"]`)?.focus({preventScroll:true});
+       else runFollowUp(followUp);
+       return;
+      }
+      const problem=options.updateHand(handId,{level:n,chips:nextChips,mult:nextMult},null,{runId:state.runId,revision:state.revision});
+      if(problem){fail(problem);return;}
+     }else{
+      if(!Number.isSafeInteger(n)||n<0){fail('Las jugadas deben ser un entero desde 0.');return;}
+      if(n===initialCount&&(recordedCount!==undefined||n===0)){
+       handEditClosing=true;editingHand=null;errorMessage='';render();handEditClosing=false;
+       if(mode==='submit')panel.querySelector<HTMLElement>(`[data-hand-count="${handId}"]`)?.focus({preventScroll:true});
+       else runFollowUp(followUp);
+       return;
+      }
+      const problem=options.updateHand(handId,null,n,{runId:state.runId,revision:state.revision});
+      if(problem){fail(problem);return;}
+     }
+     handEditClosing=true;editingHand=null;errorMessage='';render();handEditClosing=false;
+     if(mode==='submit'){
+      const sel=field==='level'?`[data-hand-level="${handId}"]`:`[data-hand-count="${handId}"]`;
+      panel.querySelector<HTMLElement>(sel)?.focus({preventScroll:true});
+     }else{
+      runFollowUp(followUp);
+     }
+    };
+
+    form.addEventListener('submit',event=>{event.preventDefault();commit('submit');});
+    form.addEventListener('focusout',event=>{
+     if(handEditClosing)return;
+     const nextTarget=event.relatedTarget as HTMLElement|null;
+     if(nextTarget&&form.contains(nextTarget))return;
+     commit('blur');
+    });
+    return form;
    };
 
-   form.append(header,fields,err,actions);
-   wrap.append(form);
+   let levelCell:HTMLElement;
+   if(isEditingLevel){
+    levelCell=makeInlineEditor('level');
+   }else{
+    const lvl=el('button',levelText,'run-hand-level');
+    lvl.type='button';
+    lvl.dataset.handLevel=handId;
+    lvl.disabled=!canEdit;
+    if(baseVal&&baseVal.level>1)lvl.dataset.leveled='true';
+    lvl.title=canEdit?`Editar nivel de ${HAND_LABELS[handId]} (${PLANET_LABELS[handId]}: +${deltaChips} fichas, +${deltaMult} multi / niv.)`:`${HAND_LABELS[handId]} · ${levelText}`;
+    lvl.setAttribute('aria-label',`${levelText} · ${HAND_LABELS[handId]}${canEdit?' · Editar nivel':''}`);
+    lvl.onclick=event=>{
+     event.stopPropagation();
+     if(!canEdit)return;
+     startHandEdit(handId,'level');
+    };
+    levelCell=lvl;
+   }
+
+   const plays=el('span','','run-hand-plays');
+   plays.append(el('i','#','run-hand-hash'));
+   if(isEditingCount){
+    plays.append(makeInlineEditor('count'));
+   }else{
+    const countBtn=el('button',countText,'run-hand-count');
+    countBtn.type='button';
+    countBtn.dataset.handCount=handId;
+    countBtn.disabled=!canEdit;
+    countBtn.title=canEdit?`Editar veces jugada ${HAND_LABELS[handId]}`:`${HAND_LABELS[handId]} · jugada ${countText} veces`;
+    countBtn.setAttribute('aria-label',`${countText} · Veces jugada ${HAND_LABELS[handId]}${canEdit?' · Editar':''}`);
+    countBtn.onclick=event=>{
+     event.stopPropagation();
+     if(!canEdit)return;
+     startHandEdit(handId,'count');
+    };
+    plays.append(countBtn);
+   }
+
+   row.append(levelCell,name,score,plays);
+   row.onclick=event=>{
+    if(!canEdit)return;
+    const target=event.target as HTMLElement|null;
+    if(target?.closest('.run-hand-inline-form,button'))return;
+    startHandEdit(handId,target?.closest('.run-hand-plays')?'count':'level');
+   };
+   list.append(row);
   }
-
+  wrap.append(list,err);
   return wrap;
  }
 
@@ -819,9 +867,29 @@ export function openRunInfoDialog(options:RunInfoDialogOptions):void {
   panel.replaceChildren(tablist,body,close);
  }
 
+ panel.addEventListener('pointerdown',event=>{
+  if(!editingHand)return;
+  const target=event.target as HTMLElement|null;
+  if(!target||target.closest('.run-hand-inline-form'))return;
+  if(target.closest('#run-info-close')){pendingPanelAction={kind:'close'};return;}
+  const tabEl=target.closest<HTMLElement>('[data-run-info-tab]');
+  if(tabEl?.dataset.runInfoTab){pendingPanelAction={kind:'tab',tab:tabEl.dataset.runInfoTab as RunInfoTabId};return;}
+  const countEl=target.closest<HTMLElement>('[data-hand-count]');
+  if(countEl?.dataset.handCount){pendingPanelAction={kind:'hand',handId:countEl.dataset.handCount as HandId,field:'count'};return;}
+  const levelEl=target.closest<HTMLElement>('[data-hand-level]');
+  if(levelEl?.dataset.handLevel){pendingPanelAction={kind:'hand',handId:levelEl.dataset.handLevel as HandId,field:'level'};return;}
+  const rowEl=target.closest<HTMLElement>('[data-hand-row]');
+  if(rowEl?.dataset.handRow){
+   pendingPanelAction={kind:'hand',handId:rowEl.dataset.handRow as HandId,field:target.closest('.run-hand-plays')?'count':'level'};
+  }
+ });
+
  attachDialogBackdropDismiss(dialog,stage,()=>{
-  if(editingHand||editingVouchers){
-   editingHand=null;
+  if(editingHand){
+   cancelHandEdit(true);
+   return true;
+  }
+  if(editingVouchers){
    editingVouchers=false;
    errorMessage='';
    render();
@@ -831,9 +899,13 @@ export function openRunInfoDialog(options:RunInfoDialogOptions):void {
  });
 
  dialog.addEventListener('cancel',event=>{
-  if(editingHand||editingVouchers){
+  if(editingHand){
    event.preventDefault();
-   editingHand=null;
+   cancelHandEdit(true);
+   return;
+  }
+  if(editingVouchers){
+   event.preventDefault();
    editingVouchers=false;
    errorMessage='';
    render();
@@ -875,13 +947,20 @@ export function openBlindOptionsDialog(options:BlindOptionsDialogOptions):void {
  const initialHash=location.hash;
  let view:OptionsViewMode='menu';
  let statusNote='';
+ let closingForChildOrNav=false;
 
  const resize=()=>{
   const [w,h]=view==='menu'?[380,432]:[560,468];
   stage.style.setProperty('--balatro-modal-scale',String(computeModalScale(w,h)));
  };
 
+ const reopenMenu=(focusId:string)=>{
+  if(location.hash!==initialHash)return;
+  openBlindOptionsDialog({...options,initialFocusId:focusId});
+ };
+
  const navigateTo=(hash:string)=>{
+  closingForChildOrNav=true;
   dialog.close();
   location.hash=hash;
  };
@@ -916,15 +995,20 @@ export function openBlindOptionsDialog(options:BlindOptionsDialogOptions):void {
    {
     id:'blind-options-collection',
     label:'Colección',
-    run:()=>{dialog.close();options.openCollection();},
+    run:()=>{
+     closingForChildOrNav=true;
+     dialog.close();
+     options.openCollection(()=>reopenMenu('blind-options-collection'));
+    },
    },
    {
     id:'blind-options-deck',
     label:'Personalizar mazo',
     disabled:!options.snapshot().state,
     run:()=>{
+     closingForChildOrNav=true;
      dialog.close();
-     options.openCustomizeDeck();
+     options.openCustomizeDeck(()=>reopenMenu('blind-options-deck'));
     },
    },
   ];
@@ -1167,11 +1251,14 @@ export function openBlindOptionsDialog(options:BlindOptionsDialogOptions):void {
   window.removeEventListener('hashchange',onRoute);
   window.removeEventListener('resize',resize);
   dialog.remove();
+  if(!closingForChildOrNav&&location.hash===initialHash){
+   document.getElementById('blind-options')?.focus({preventScroll:true});
+  }
  },{once:true});
 
  render();
  (document.getElementById('app-shell')??document.body).append(dialog);
  resize();
  dialog.showModal();
- panel.querySelector<HTMLElement>('#blind-options-close')?.focus({preventScroll:true});
+ panel.querySelector<HTMLElement>('#'+(options.initialFocusId??'blind-options-close'))?.focus({preventScroll:true});
 }

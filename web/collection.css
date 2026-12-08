@@ -97,10 +97,12 @@ dialog.collection-overlay::backdrop { background: #334b4f8a; backdrop-filter: no
 .collection-panel[data-category="spectral"] .collection-item { grid-column: span 2; }
 .collection-panel[data-category="spectral"] .collection-item:first-child { grid-column: 2 / span 2; }
 .collection-panel[data-category="spectral"] .collection-item:nth-child(5) { grid-column: 1 / span 2; }
-.collection-panel[data-category="voucher"] { width: 470px; height: 444px; }
-.collection-panel[data-category="voucher"] .collection-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); column-gap: 7px; }
-.collection-panel[data-category="voucher"] .collection-item:nth-child(2n+1) { transform: rotate(-6deg); z-index: 1; }
-.collection-panel[data-category="voucher"] .collection-item:nth-child(2n) { transform: rotate(6deg); margin-left: -18px; }
+.collection-panel[data-category="voucher"] { width: 896px; height: 444px; }
+.collection-panel[data-category="voucher"] .collection-grid { grid-template-columns: repeat(8, minmax(0, 1fr)); column-gap: 0; }
+.collection-panel[data-category="voucher"] .collection-item:nth-child(2n+1) { justify-self: end; margin-right: 1px; transform: rotate(-6deg); z-index: 1; }
+.collection-panel[data-category="voucher"] .collection-item:nth-child(2n) { justify-self: start; margin-left: 1px; transform: rotate(6deg); }
+.collection-panel[data-category="voucher"] .collection-item:hover:not(:disabled),
+.collection-panel[data-category="voucher"] .collection-item:focus-visible { transform: translateY(-4px) rotate(0); z-index: 3; }
 .collection-panel[data-category="pack"] { width: 566px; height: 520px; }
 .collection-panel[data-category="pack"] .collection-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 13px; }
 .collection-panel[data-category="pack"] .collection-item, .collection-panel[data-category="pack"] .collection-item-art { width: 101px; height: 160px; --collection-art-width: 101px; }

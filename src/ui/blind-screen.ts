@@ -52,8 +52,9 @@ export interface BlindScreenOptions {
  select(binding:ObservationBinding):string|null;
  skip(binding:ObservationBinding,tag?:string,orbitalHand?:HandId,observations?:SkipObservations):string|null;
  cashout(submission:RoundCashoutSubmission,binding:ObservationBinding):string|null;
+ updateMoney(amount:number,binding:ObservationBinding):string|null;
  changeDeckCard(operation:CardOperation,binding:ObservationBinding):string|null;
- updateHand(handId:HandId,base:{level:number;chips:number;mult:number},runCount:number|null,binding:ObservationBinding):string|null;
+ updateHand(handId:HandId,base:{level:number;chips:number;mult:number}|null,runCount:number|null,binding:ObservationBinding):string|null;
  setVouchers(voucherIds:string[],binding:ObservationBinding):string|null;
  updateOwnedJoker(instanceId:string,patch:OwnedJokerPatch,binding:ObservationBinding):string|null;
  moveOwnedJoker(instanceId:string,delta:-1|1,binding:ObservationBinding):string|null;
@@ -66,7 +67,7 @@ export interface BlindScreenOptions {
  confirmTarot(action:TarotAction):string|null;
  historyMove(kind:'undo'|'redo'):string|null;
  shop:Parameters<typeof mountGameShop>[1];
- openCollection(trigger:HTMLElement):void;
+ openCollection(trigger:HTMLElement,onClose?:()=>void):void;
  compareBlind():void;
  lost():void;
 }
@@ -81,10 +82,6 @@ export function mountBlindScreen(options:BlindScreenOptions){
  const side=el('aside','','blind-sidebar'),advisor=el('section','','blind-advisor'),avatar=el('div','','blind-advisor-avatar'),bubble=el('div','','blind-speech');
  avatar.append(jokerArt('j_joker','Comodín asesor'));const title=el('strong'),reason=el('p');title.setAttribute('aria-live','polite');bubble.append(title,reason);advisor.append(avatar,bubble);
  const compare=el('button','Ver motivos','blind-compare');compare.type='button';compare.id='blind-compare';compare.hidden=true;compare.onclick=options.compareBlind;bubble.append(compare);
- const shopTools=el('div','','blind-shop-tools');shopTools.hidden=true;
- const shopPlanBtn=el('button','Orientar compra','blind-compare blind-shop-tool');shopPlanBtn.type='button';shopPlanBtn.id='game-shop-plan';shopPlanBtn.setAttribute('aria-haspopup','dialog');
- const shopDetailBtn=el('button','Ver detalle','blind-compare blind-shop-tool');shopDetailBtn.type='button';shopDetailBtn.id='game-shop-advice-detail';shopDetailBtn.setAttribute('aria-haspopup','dialog');
- shopTools.append(shopPlanBtn,shopDetailBtn);bubble.append(shopTools);
  let packAdvice:string|null=null,packHeading='',packInstructions='';
  const paintPackAdvice=()=>{
   if(host.dataset.mode!=='pack')return;
@@ -112,12 +109,21 @@ export function mountBlindScreen(options:BlindScreenOptions){
    applyMotion();
    return note;
   },
-  openCollection:()=>options.openCollection(settings),
-  openCustomizeDeck:()=>openBlindDeckDialog({snapshot:options.snapshot,changeCard:options.changeDeckCard}),
+  openCollection:onClose=>options.openCollection(settings,onClose),
+  openCustomizeDeck:onClose=>openBlindDeckDialog({snapshot:options.snapshot,changeCard:options.changeDeckCard,...(onClose?{onClose}:{})}),
   undoLatest:()=>options.historyMove('undo'),
  });
  const stats=el('div','','blind-hud');const stat=(label:string,id:string,tone='')=>{const box=el('div','','blind-stat '+tone);box.append(el('span',label));const n=el('b');n.id=id;box.append(n);return {box,n};};
- const hands=stat('Manos','blind-hands','hands'),discards=stat('Descartes','blind-discards','discards'),money=stat('','blind-money','money'),ante=stat('Ante','blind-ante','ante'),round=stat('Ronda','blind-round');
+ const hands=stat('Manos','blind-hands','hands'),discards=stat('Descartes','blind-discards','discards'),ante=stat('Ante','blind-ante','ante'),round=stat('Ronda','blind-round');
+ const moneyBox=el('div','','blind-stat money');
+ const moneyBtn=el('button','','blind-money-trigger');moneyBtn.id='blind-money-edit';moneyBtn.type='button';
+ const moneyValue=el('b');moneyValue.id='blind-money';moneyBtn.append(moneyValue);
+ const moneyForm=el('form','','blind-money-form');moneyForm.id='blind-money-form';moneyForm.noValidate=true;moneyForm.hidden=true;
+ const moneyLabel=el('label','Dinero actual ($)','visually-hidden');moneyLabel.htmlFor='blind-money-input';
+ const moneyPrefix=el('span','$','blind-money-prefix');moneyPrefix.setAttribute('aria-hidden','true');
+ const moneyInput=el('input','','blind-money-input');moneyInput.id='blind-money-input';moneyInput.name='money';moneyInput.type='number';moneyInput.step='1';moneyInput.required=true;moneyInput.enterKeyHint='done';moneyInput.autocomplete='off';
+ const moneySave=el('button','✓','blind-money-save');moneySave.id='blind-money-save';moneySave.type='submit';moneySave.title='Guardar saldo';moneySave.setAttribute('aria-label','Guardar saldo');
+ moneyForm.append(moneyLabel,moneyPrefix,moneyInput,moneySave);moneyBox.append(moneyBtn,moneyForm);
  const historyControl=(kind:'undo'|'redo',icon:string,label:string)=>{
   const control=el('button',icon,'blind-history-control');control.id='blind-'+kind;control.type='button';control.disabled=true;
   control.title=label;control.setAttribute('aria-label',label);
@@ -125,7 +131,7 @@ export function mountBlindScreen(options:BlindScreenOptions){
   return control;
  };
  const undo=historyControl('undo','↶','Deshacer'),redo=historyControl('redo','↷','Rehacer');
- stats.append(hands.box,discards.box,money.box,ante.box,round.box,undo,redo);side.append(advisor,info,settings,stats);
+ stats.append(hands.box,discards.box,moneyBox,ante.box,round.box,undo,redo);side.append(advisor,info,settings,stats);
  const tray=el('div','','blind-joker-tray');tray.id='blind-jokers';tray.setAttribute('role','group');tray.setAttribute('aria-label','Comodines');const jokerCount=el('span','','blind-tray-count');tray.append(jokerCount);
  const consumables=el('div','','blind-consumable-tray');consumables.id='blind-consumables';consumables.setAttribute('role','group');consumables.setAttribute('aria-label','Consumibles');const consumableCount=el('span','','blind-tray-count');consumables.append(consumableCount);
  const cards=el('div','','blind-cards'),deck=el('button','','blind-deck');deck.type='button';deck.id='blind-deck';deck.setAttribute('aria-haspopup','dialog');deck.setAttribute('aria-label','Ver y editar mazo actual');const deckCount=el('span');deck.append(deckCount);
@@ -134,8 +140,92 @@ export function mountBlindScreen(options:BlindScreenOptions){
  const error=el('p','','blind-screen-error');error.id='blind-screen-error';error.setAttribute('role','alert');
  const menu=el('a','Menú','blind-menu-link');menu.href='#menu';stage.append(side,tray,consumables,cards,deck,tagTray,error,menu);
  const cashout=mountRoundCashout(stage,{submit:options.cashout,lost:options.lost}),cashoutPanel=stage.querySelector<HTMLElement>('#round-cashout')!;cashoutPanel.hidden=true;
+ let editingMoney=false,savingMoneyEdit=false,cancellingMoneyEdit=false;
+ let moneyEditBinding:ObservationBinding|null=null,moneyInitialValue:number|undefined=undefined;
+ const closeMoneyEditor=(restoreFocus:boolean)=>{
+  if(!editingMoney)return;
+  cancellingMoneyEdit=true;
+  editingMoney=false;moneyEditBinding=null;moneyInitialValue=undefined;
+  delete moneyBox.dataset.editing;
+  moneyForm.hidden=true;moneyBtn.hidden=false;
+  moneyInput.removeAttribute('aria-invalid');moneyInput.removeAttribute('aria-describedby');
+  if(restoreFocus&&!moneyBtn.disabled)moneyBtn.focus({preventScroll:true});
+  cancellingMoneyEdit=false;
+ };
+ const openMoneyEditor=()=>{
+  const snap=options.snapshot(),st=snap.state;
+  if(!snap.writable||snap.dirty||!st||st.phase==='finished'||st.phase==='unknown')return;
+  editingMoney=true;cancellingMoneyEdit=false;
+  moneyEditBinding={runId:st.runId,revision:st.revision};
+  moneyInitialValue=value(st.observed.money);
+  moneyBox.dataset.editing='true';
+  moneyBtn.hidden=true;moneyForm.hidden=false;
+  moneyInput.disabled=false;moneySave.disabled=false;
+  moneyInput.removeAttribute('aria-invalid');moneyInput.removeAttribute('aria-describedby');
+  moneyInput.value=moneyInitialValue===undefined?'':String(moneyInitialValue);
+  error.textContent='';
+  moneyInput.focus({preventScroll:true});
+  moneyInput.select();
+ };
+ const commitMoneyEdit=(mode:'submit'|'blur')=>{
+  if(!editingMoney||!moneyEditBinding||savingMoneyEdit)return;
+  const raw=moneyInput.value.trim();
+  if(moneyInput.validity.badInput){
+   moneyInput.setAttribute('aria-invalid','true');moneyInput.setAttribute('aria-describedby',error.id);
+   error.textContent='Introduce un saldo en dólares enteros.';
+   if(mode==='submit')moneyInput.focus({preventScroll:true});
+   return;
+  }
+  if(!raw){
+   if(mode==='blur'){closeMoneyEditor(false);return;}
+   moneyInput.setAttribute('aria-invalid','true');moneyInput.setAttribute('aria-describedby',error.id);
+   error.textContent='Introduce un saldo en dólares enteros.';
+   moneyInput.focus({preventScroll:true});
+   return;
+  }
+  const nextMoney=Number(raw);
+  if(!Number.isSafeInteger(nextMoney)){
+   moneyInput.setAttribute('aria-invalid','true');moneyInput.setAttribute('aria-describedby',error.id);
+   error.textContent='Introduce un saldo en dólares enteros.';
+   if(mode==='submit')moneyInput.focus({preventScroll:true});
+   return;
+  }
+  if(nextMoney===moneyInitialValue){closeMoneyEditor(mode==='submit');return;}
+  const editBinding={...moneyEditBinding};
+  savingMoneyEdit=true;cashout.expectLocalMoneyEdit(editBinding);
+  let problem:string|null=null;
+  try{problem=options.updateMoney(nextMoney,editBinding);}
+  finally{cashout.clearExpectedLocalMoneyEdit();savingMoneyEdit=false;}
+  if(problem){
+   moneyInput.setAttribute('aria-invalid','true');moneyInput.setAttribute('aria-describedby',error.id);
+   error.textContent=problem;
+   if(mode==='submit')moneyInput.focus({preventScroll:true});
+   return;
+  }
+  closeMoneyEditor(mode==='submit');
+ };
+ moneyBtn.onclick=openMoneyEditor;
+ moneySave.addEventListener('pointerdown',event=>event.preventDefault());
+ moneyInput.addEventListener('input',()=>{
+  moneyInput.removeAttribute('aria-invalid');moneyInput.removeAttribute('aria-describedby');
+  if(error.textContent)error.textContent='';
+ });
+ moneyInput.addEventListener('keydown',event=>{
+  if(event.key==='Escape'&&!event.isComposing){
+   event.preventDefault();event.stopPropagation();
+   error.textContent='';
+   closeMoneyEditor(true);
+  }
+ });
+ moneyForm.addEventListener('submit',event=>{event.preventDefault();commitMoneyEdit('submit');});
+ moneyForm.addEventListener('focusout',event=>{
+  if(cancellingMoneyEdit||savingMoneyEdit||!editingMoney)return;
+  const nextTarget=event.relatedTarget as HTMLElement|null;
+  if(nextTarget&&moneyForm.contains(nextTarget))return;
+  if(nextTarget&&(nextTarget===undo||nextTarget===redo)){closeMoneyEditor(false);return;}
+  commitMoneyEdit('blur');
+ });
  const shop=mountGameShop(stage,options.shop),shopPanel=stage.querySelector<HTMLElement>('#game-shop')!;shopPanel.hidden=true;
- shopPlanBtn.onclick=()=>shop.openPlan(shopPlanBtn);
  const packScene=el('div','','blind-pack-scene');packScene.id='blind-pack-scene';packScene.hidden=true;stage.append(packScene);
  const picker=el('dialog','','blind-picker');picker.id='blind-picker';const heading=el('h2'),close=el('button','Volver','blind-picker-back');heading.id='blind-picker-title';heading.tabIndex=-1;picker.setAttribute('aria-labelledby',heading.id);close.type='button';const grid=el('div','','blind-picker-grid'),pickerError=el('p','','error');pickerError.setAttribute('role','alert');picker.append(heading,grid,pickerError,close);host.append(picker);close.onclick=()=>picker.close();
  picker.addEventListener('click',e=>{if(e.target===picker){const r=picker.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)picker.close();}});
@@ -291,7 +381,6 @@ export function mountBlindScreen(options:BlindScreenOptions){
   else {title.textContent='Espera antes de gastar';reason.textContent=view.status==='unavailable'
    ?view.reason
    :result?.diagnosis.reason??'Revisa las ofertas registradas antes de comprar.';}
-  shopDetailBtn.onclick=()=>shop.openAdviceDetail(shopDetailBtn,recommendation?{title:title.textContent,reason:reason.textContent}:undefined);
   bubble.scrollTop=0;
  }
  function refresh(){
@@ -303,7 +392,7 @@ export function mountBlindScreen(options:BlindScreenOptions){
   if(state?.phase!=='shop')shop.cancelAdvice();
   const answers=state?currentBlindAnswers(state):undefined;
   const token=JSON.stringify([snapshot,answers,state?currentShopPlan(state):null]);if(token===rendered)return;rendered=token;
-  compare.hidden=true;shopTools.hidden=true;
+  compare.hidden=true;
   error.textContent='';if(!state){refreshAdvice();title.textContent='Elige una baraja';reason.textContent='Inicia la partida desde el menú.';cards.replaceChildren();return;}
   const settling=state.phase==='in_round'||state.phase==='cashout',shopping=state.phase==='shop',selecting=state.phase==='blind_select',packing=state.phase==='open_pack',previousMode=host.dataset.mode,animate=settling&&previousMode==='select',enteringShop=shopping&&previousMode==='cashout'&&!motion.matches,enteringBlinds=selecting&&previousMode==='shop'&&!motion.matches;
   const pack=state.schemaVersion==='0.2'&&state.phase==='open_pack'?state.phaseData.context:undefined;
@@ -330,7 +419,6 @@ export function mountBlindScreen(options:BlindScreenOptions){
   const current=value(state.observed.nextBlind),origin=state.schemaVersion==='0.2'&&state.phase==='shop'?value(state.phaseData.origin):value(pack?.shopOrigin),anteValue=origin?.ante??current?.ante,deckId=value(state.observed.deckId)??'',stakeId=value(state.observed.stakeId)??'',writable=snapshot.writable&&!snapshot.dirty;
   const history=historyTargets(snapshot.history);undo.disabled=!writable||!history.undo;redo.disabled=!writable||!history.redo;
   compare.hidden=!selecting||!current||current.kind==='boss';
-  shopTools.hidden=!shopping;
   refreshAdvice();
   if(settling){title.textContent='Cobro';reason.textContent='Introduce cuánto ganaste.';}
   if(packing){
@@ -340,7 +428,14 @@ export function mountBlindScreen(options:BlindScreenOptions){
    paintPackAdvice();
   }
   bubble.dataset.basis='heuristic';
-  hands.n.textContent=String(state.phase==='in_round'?value(state.phaseData.handsRemaining)??'—':settling?'—':value(state.observed.resources.handsPerRound)??'—');discards.n.textContent=String(state.phase==='in_round'?value(state.phaseData.discardsRemaining)??'—':settling?'—':value(state.observed.resources.discardsPerRound)??'—');money.n.textContent=value(state.observed.money)===undefined?'$—':'$'+value(state.observed.money);money.box.title=settling?'Último saldo registrado. Introduce el saldo actual al cobrar.':'';ante.n.textContent=(anteValue??'—')+'/8';
+  hands.n.textContent=String(state.phase==='in_round'?value(state.phaseData.handsRemaining)??'—':settling?'—':value(state.observed.resources.handsPerRound)??'—');discards.n.textContent=String(state.phase==='in_round'?value(state.phaseData.discardsRemaining)??'—':settling?'—':value(state.observed.resources.discardsPerRound)??'—');
+  const currentMoney=value(state.observed.money),moneyText=currentMoney===undefined?'$—':currentMoney<0?'-$'+Math.abs(currentMoney):'$'+currentMoney;
+  const canEditMoney=writable&&state.phase!=='finished'&&state.phase!=='unknown';
+  moneyValue.textContent=moneyText;moneyBtn.disabled=!canEditMoney;
+  moneyBtn.setAttribute('aria-label',canEditMoney?`${moneyText} · Editar dinero actual`:`${moneyText} · Dinero actual`);
+  moneyBtn.title=canEditMoney?'Haz clic para editar tu dinero actual':'Dinero actual (solo lectura)';
+  if(editingMoney&&!savingMoneyEdit&&(!canEditMoney||moneyEditBinding?.runId!==state.runId||moneyEditBinding?.revision!==state.revision))closeMoneyEditor(false);
+  ante.n.textContent=(anteValue??'—')+'/8';
   const skipped=value(value(state.observed.jokerContext)?.blindsSkipped),roundRef=origin??current;round.n.textContent=roundRef&&skipped!==undefined?String(Math.max(0,(roundRef.ante-1)*3+({small:0,big:1,boss:2}[roundRef.kind])-skipped+(settling||origin?1:0))):'—';round.box.title='Ciegas anteriores menos saltos registrados, incluida la ronda actual al seleccionarla. Desconocido si falta el total de saltos.';
   const owned=value(state.observed.jokers);
   const jokerButtons=(owned??[]).map(joker=>{
@@ -485,6 +580,7 @@ export function mountBlindScreen(options:BlindScreenOptions){
    if(options.snapshot().state?.phase!=='shop')refreshAdvice();
   }else{
    if(picker.open)picker.close();
+   if(editingMoney)closeMoneyEditor(false);
    shop.cancelAdvice();rendered='';
    refreshAdvice();
   }
