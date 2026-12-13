@@ -168,8 +168,9 @@ test('RUN01b escenarios guardados siguen hipótesis separadas y no aportan datos
   assert.deepEqual(result.assumptions,state.assumptions);assert.equal(result.observed.money.status,'unknown');assert.equal(result.recentRounds,undefined);
 });
 
-test('Vale no comprado se mantiene en tiendas del mismo ante y se limpia tras superar una ciega jefe',()=>{
+test('Vale no comprado se mantiene en las 3 tiendas del mismo ante (Pequeña, Grande y Jefe) y cambia en la siguiente Pequeña',()=>{
   let state=success(createNewRun({runId:'ante-voucher-carry',updatedAt:time,deckId:'red',profileConfirmed:true}));
+  // Ante 1 Small Blind -> Shop 1 (Ante 1)
   state=apply(state,{type:'enter_round'}).state;
   state=apply(state,{type:'record_cashout',amount:10,jokerUpdates:[]}).state;
   assert.equal(state.phase,'shop');
@@ -179,6 +180,7 @@ test('Vale no comprado se mantiene en tiendas del mismo ante y se limpia tras su
   assert.equal(state.observed.shop.status,'unknown');
   assert.deepEqual(state.anteVoucher,{ante:1,catalogId:'v_grabber',price:known(10)});
 
+  // Ante 1 Big Blind -> Shop 2 (Ante 1): keeps v_grabber
   state=apply(state,{type:'enter_round'}).state;
   state=apply(state,{type:'record_cashout',amount:4,jokerUpdates:[]}).state;
   assert.equal(state.phase,'shop');assert.equal(state.anteVoucher,undefined);
@@ -191,40 +193,56 @@ test('Vale no comprado se mantiene en tiendas del mismo ante y se limpia tras su
     assert.deepEqual(state.observed.shop.value.ignoredOtherOffers,['Cartas de tienda pendientes de registrar.']);
   }
 
-  // Leaving without buying and clearing the Boss Blind must reset the Ante voucher.
+  // Ante 1 Boss Blind -> Shop 3 (post-Boss shop, still Ante 1): STILL keeps v_grabber!
   state=apply(state,{type:'leave_shop'}).state;
+  assert.deepEqual(state.anteVoucher,{ante:1,catalogId:'v_grabber',price:known(10)});
   state=apply(state,{type:'enter_round'}).state;
   state=apply(state,{type:'record_cashout',amount:5,jokerUpdates:[]}).state;
   assert.equal(state.phase,'shop');
   assert.deepEqual(state.observed.nextBlind.status==='known'&&[state.observed.nextBlind.value.ante,state.observed.nextBlind.value.kind],[2,'small']);
   assert.equal(state.anteVoucher,undefined);
-  assert.equal(state.observed.shop.status,'unknown');
+  assert.equal(state.observed.shop.status,'known');
+  if(state.observed.shop.status==='known'){
+    assert.equal(state.observed.shop.value.voucherOffers?.length,1);
+    assert.equal(state.observed.shop.value.voucherOffers![0]!.catalogId,'v_grabber');
+  }
 
-  // Voucher observed in Ante 2's first shop (after Ante 1 Boss) carries across Small and Big of Ante 2, then resets after Ante 2 Boss.
+  // Leaving the post-Boss shop clears anteVoucher so Ante 2 Small Blind's shop gets a fresh voucher!
+  state=apply(state,{type:'leave_shop'}).state;
+  assert.equal(state.anteVoucher,undefined);
+  state=apply(state,{type:'enter_round'}).state;
+  state=apply(state,{type:'report_result',outcome:'won'}).state;
+  state=apply(state,{type:'collect_cashout',money:25}).state;
+  assert.equal(state.phase,'shop');
+  assert.equal(state.observed.shop.status,'unknown','Ante 2 Small Blind shop starts fresh without the Ante 1 voucher');
+
+  // Voucher observed in Ante 2 Small shop carries across Big and Boss shops of Ante 2, then resets on Ante 3 Small.
   state.observed.shop=known({shopId:'shop-a2-s1',cardOffers:[],voucherOffers:[{offerId:'v-a2-1',catalogId:'v_wasteful',price:known(10)}],ignoredOtherOffers:[]});
   state=apply(state,{type:'leave_shop'}).state;
   assert.deepEqual(state.anteVoucher,{ante:2,catalogId:'v_wasteful',price:known(10)});
   state=apply(state,{type:'enter_round'}).state;
   state=apply(state,{type:'report_result',outcome:'won'}).state;
-  state=apply(state,{type:'collect_cashout',money:25}).state;
+  state=apply(state,{type:'collect_cashout',money:30}).state;
   assert.equal(state.observed.shop.status,'known');
   if(state.observed.shop.status==='known'){
     assert.equal(state.observed.shop.value.voucherOffers?.[0]?.catalogId,'v_wasteful');
     assert.notEqual(state.observed.shop.value.voucherOffers?.[0]?.offerId,'v-a2-1');
   }
-  state=apply(state,{type:'leave_shop'}).state;
-  state=apply(state,{type:'enter_round'}).state;
-  state=apply(state,{type:'report_result',outcome:'won'}).state;
-  state=apply(state,{type:'collect_cashout',money:30}).state;
-  assert.equal(state.observed.shop.status,'known');
-  if(state.observed.shop.status==='known')assert.equal(state.observed.shop.value.voucherOffers?.[0]?.catalogId,'v_wasteful');
 
   state=apply(state,{type:'leave_shop'}).state;
   state=apply(state,{type:'enter_round'}).state;
   state=apply(state,{type:'report_result',outcome:'won'}).state;
-  assert.equal(state.anteVoucher,undefined);
+  assert.deepEqual(state.anteVoucher,{ante:2,catalogId:'v_wasteful',price:known(10)});
   state=apply(state,{type:'collect_cashout',money:36}).state;
-  assert.equal(state.observed.shop.status,'unknown');
+  assert.equal(state.observed.shop.status,'known');
+  if(state.observed.shop.status==='known')assert.equal(state.observed.shop.value.voucherOffers?.[0]?.catalogId,'v_wasteful');
+
+  state=apply(state,{type:'leave_shop'}).state;
+  assert.equal(state.anteVoucher,undefined);
+  state=apply(state,{type:'enter_round'}).state;
+  state=apply(state,{type:'report_result',outcome:'won'}).state;
+  state=apply(state,{type:'collect_cashout',money:40}).state;
+  assert.equal(state.observed.shop.status,'unknown','Ante 3 Small Blind shop starts fresh');
 });
 
 test('Vale comprado, salto al jefe, adquisición manual, descuento y etiquetas respetan la persistencia',()=>{
@@ -243,12 +261,19 @@ test('Vale comprado, salto al jefe, adquisición manual, descuento y etiquetas r
   bought=apply(bought,{type:'record_cashout',amount:4,jokerUpdates:[]}).state;
   assert.equal(bought.observed.shop.status,'unknown');
 
-  // 2. Skipping Big Blind and beating Boss Blind clears the unbought voucher.
+  // 2. Skipping Big Blind and beating Boss Blind still carries Ante 1 voucher into the post-Boss shop, then clears for Ante 2.
   let skipped=apply(shopAfterSmall(),{type:'leave_shop'}).state;
   skipped=apply(skipped,{type:'observe_skip_tag',tag:known('tag_foil')}).state;
   skipped=apply(skipped,{type:'record_skip',tag:'tag_foil'}).state;
   skipped=apply(skipped,{type:'enter_round'}).state;
   skipped=apply(skipped,{type:'record_cashout',amount:5,jokerUpdates:[]}).state;
+  assert.equal(skipped.anteVoucher,undefined);
+  assert.equal(skipped.observed.shop.status,'known');
+  if(skipped.observed.shop.status==='known')assert.equal(skipped.observed.shop.value.voucherOffers?.[0]?.catalogId,'v_grabber');
+  skipped=apply(skipped,{type:'leave_shop'}).state;
+  assert.equal(skipped.anteVoucher,undefined);
+  skipped=apply(skipped,{type:'enter_round'}).state;
+  skipped=apply(skipped,{type:'record_cashout',amount:4,jokerUpdates:[]}).state;
   assert.equal(skipped.anteVoucher,undefined);
   if(skipped.observed.shop.status==='known')assert.equal(skipped.observed.shop.value.voucherOffers,undefined);
 

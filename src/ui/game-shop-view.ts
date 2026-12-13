@@ -410,7 +410,7 @@ export function mountGameShop(stage:HTMLElement,options:GameShopOptions){
   for(const offer of snapshot.vouchers)voucherShelf.append(tile('voucher',offer));if(!snapshot.vouchers.length)voucherShelf.append(tile('voucher'));
   for(const offer of snapshot.packs)packShelf.append(tile('pack',offer));for(let i=snapshot.packs.length;i<2;i++)packShelf.append(tile('pack'));
   const origin=current.schemaVersion==='0.2'&&current.phase==='shop'?value(current.phaseData.origin):undefined;
-  const voucherAnte=value(current.observed.nextBlind)?.ante??(origin?origin.kind==='boss'?origin.ante+1:origin.ante:undefined);
+  const voucherAnte=origin?.ante??value(current.observed.nextBlind)?.ante;
   voucherCaption.textContent=(voucherAnte?'ANTE '+voucherAnte+' · ':'')+'VALE';
  }
  return {refresh,cancelAdvice,paintAdvice,focus:()=>next.focus({preventScroll:true}),advice:()=>advice};

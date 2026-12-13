@@ -358,20 +358,32 @@ try{
  const carryReloadRaw=await raw(cv);await cv.reload();await cv.waitForFunction(()=>location.hash==='#menu');await continueRun(cv);
  assert.equal(await raw(cv),carryReloadRaw,'Reloading a carried-over voucher shop is read-only');
  assert.equal(await cv.locator('[data-game-shop-kind="voucher"][data-game-shop-empty="false"]').count(),1);
- // Leaving without buying and clearing the Boss Blind resets the voucher for Ante 2.
+ // Leaving without buying and clearing the Boss Blind KEEPS Ante 1's voucher in the post-Boss shop.
  await cv.locator('#game-shop-next').click();await cv.waitForFunction(()=>document.querySelector('#blind-screen')?.dataset.mode==='select');
  await cv.locator('#blind-select-boss').click();await cv.locator('#round-cashout').waitFor({state:'visible'});
  await cv.locator('#round-cashout-hands').fill('0');await cv.locator('#round-cashout-submit').click();await shopReady(cv);
+ const bossShop=await record(cv);
+ assert.equal(bossShop.state.anteVoucher,undefined);
+ assert.equal(bossShop.state.observed.shop.status,'known','Post-Boss shop still carries Ante 1 unbought voucher');
+ assert.equal(bossShop.state.observed.shop.value.voucherOffers[0].catalogId,'v_grabber');
+ assert.equal(await cv.locator('[data-game-shop-kind="voucher"][data-game-shop-empty="false"]').count(),1);
+ assert.equal(await cv.locator('[data-game-shop-kind="voucher"][data-game-shop-empty="true"]').count(),0);
+ assert.equal(await cv.locator('.game-shop-voucher-caption').innerText(),'ANTE 1 · VALE');
+ // Leaving the post-Boss shop and clearing Ante 2 Small Blind resets the voucher for Ante 2.
+ await cv.locator('#game-shop-next').click();await cv.waitForFunction(()=>document.querySelector('#blind-screen')?.dataset.mode==='select');
+ assert.equal((await record(cv)).state.anteVoucher,undefined);
+ await cv.locator('#blind-select-small').click();await cv.locator('#round-cashout').waitFor({state:'visible'});
+ await cv.locator('#round-cashout-hands').fill('0');await cv.locator('#round-cashout-submit').click();await shopReady(cv);
  const ante2Shop1=await record(cv);
  assert.equal(ante2Shop1.state.anteVoucher,undefined);
- assert.equal(ante2Shop1.state.observed.shop.status,'unknown','Clearing a Boss Blind does not carry over the previous Ante voucher');
+ assert.equal(ante2Shop1.state.observed.shop.status,'unknown','Ante 2 Small Blind shop resets the voucher for Ante 2');
  assert.equal(await cv.locator('[data-game-shop-kind="voucher"][data-game-shop-empty="true"]').count(),1);
  assert.equal(await cv.locator('[data-game-shop-kind="voucher"][data-game-shop-empty="false"]').count(),0);
  assert.equal(await cv.locator('.game-shop-voucher-caption').innerText(),'ANTE 2 · VALE');
- // An unbought voucher in Ante 2 persists after Small Blind and can be redeemed directly.
+ // An unbought voucher in Ante 2 Small shop persists into Ante 2 Big shop and can be redeemed directly.
  const ante2Voucher=await observe(cv,'voucher','v_wasteful',10);
  await cv.locator('#game-shop-next').click();await cv.waitForFunction(()=>document.querySelector('#blind-screen')?.dataset.mode==='select');
- await cv.locator('#blind-select-small').click();await cv.locator('#round-cashout').waitFor({state:'visible'});
+ await cv.locator('#blind-select-big').click();await cv.locator('#round-cashout').waitFor({state:'visible'});
  await cv.locator('#round-cashout-hands').fill('0');await cv.locator('#round-cashout-submit').click();await shopReady(cv);
  const ante2Shop2=await record(cv),carriedAnte2Id=ante2Shop2.state.observed.shop.value.voucherOffers[0].offerId;
  assert.equal(ante2Shop2.state.observed.shop.value.voucherOffers[0].catalogId,'v_wasteful');
@@ -380,7 +392,7 @@ try{
  const redeemedCarried=await record(cv);
  assert.ok(redeemedCarried.state.observed.outOfScope.value.vouchers.includes('v_wasteful'));
  assert.equal(redeemedCarried.state.observed.resources.discardsPerRound.value,5);
- await carry.context.close();pass('unbought-voucher-persists-across-same-ante-shops-and-resets-after-boss');
+ await carry.context.close();pass('unbought-voucher-persists-across-same-ante-shops-and-resets-on-next-ante');
 
  const prices=await session(desktop,shopFixture(),'reduce',false),rr=prices.page;await continueRun(rr);
  const rrPrice=rr.locator('#game-shop-reroll b');

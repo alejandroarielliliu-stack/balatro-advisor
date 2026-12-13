@@ -179,7 +179,6 @@ function enterShopAfterCashout(state:GameStateV02,proposed:BlindInfo|undefined,l
   state.observed.nextBlind=known(structuredClone(proposed??successor));
   if(state.phaseData.blind.value.kind==='boss'){
     state.observed.visibleBoss=unknown('El jefe del nuevo ante todavía no se registró.');
-    delete state.anteVoucher;
   }
   state.observed.shop=unknown('Registra las ofertas de esta nueva tienda; no se reutilizan las anteriores.');
   const pricingTags=pricingTagsForShop(state);
@@ -202,14 +201,13 @@ function enterShopAfterCashout(state:GameStateV02,proposed:BlindInfo|undefined,l
   return {ok:true,value:next};
 }
 
-/** Re-applies an observed unbought voucher across non-boss shops of the same Ante. */
+/** Re-applies an observed unbought voucher across all shops of the same Ante (Small → Big → Boss). */
 function restoreAnteVoucherForShop(state:GameStateV02):void{
   const saved=state.anteVoucher;
   delete state.anteVoucher;
   if(!saved||state.phase!=='shop')return;
   const origin=state.phaseData.origin.status==='known'?state.phaseData.origin.value:undefined;
-  const upcoming=state.observed.nextBlind.status==='known'?state.observed.nextBlind.value:undefined;
-  if(origin?.kind==='boss'||!upcoming||saved.ante!==upcoming.ante)return;
+  if(!origin||saved.ante!==origin.ante)return;
   const owned=state.observed.outOfScope.status==='known'?state.observed.outOfScope.value.vouchers:undefined;
   if(owned?.includes(saved.catalogId))return;
   const quoted=quoteShopPrice(state,{kind:'voucher',catalogId:saved.catalogId});
@@ -309,7 +307,7 @@ export function applyRunProgress(input:unknown,commandInput:unknown,options:Prog
       state.recentRounds=[...(state.recentRounds??[]),{blind:{ante:blind.value.ante,kind:blind.value.kind},target:blind.value.target.value,score:command.score,handsUsed:command.handsUsed,discardsUsed:command.discardsUsed,inventoryRevision:state.revision}].slice(-100);
     }
     const endsRun=command.outcome==='lost'||blind.value.ante===8&&blind.value.kind==='boss';
-    if(endsRun||blind.value.kind==='boss')delete state.anteVoucher;
+    if(endsRun)delete state.anteVoucher;
     if(endsRun){
       const totals=recordSkipTagRound(state,command.handsUsed,command.discardsRemaining);if(!totals.ok)return totals;
     }
@@ -356,9 +354,11 @@ export function applyRunProgress(input:unknown,commandInput:unknown,options:Prog
   }else if(command.type==='leave_shop'){
     if(state.phase!=='shop')return issue('wrong_phase','Solo puedes salir de una tienda abierta.');
     const upcoming=requireBlind();if(!upcoming.ok)return upcoming;const accepted=acceptBlind(command.nextBlind,upcoming.value);if(!accepted.ok)return accepted;
+    const shopOrigin=state.phaseData.origin.status==='known'?state.phaseData.origin.value:undefined;
     const owned=state.observed.outOfScope.status==='known'?state.observed.outOfScope.value.vouchers:[];
-    const unbought=state.observed.shop.status==='known'?state.observed.shop.value.voucherOffers?.find(offer=>!owned.includes(offer.catalogId)):undefined;
-    if(unbought)state.anteVoucher={ante:accepted.value.ante,catalogId:unbought.catalogId,price:structuredClone(unbought.price)};
+    const unbought=shopOrigin?.kind==='boss'?undefined
+      :state.observed.shop.status==='known'?state.observed.shop.value.voucherOffers?.find(offer=>!owned.includes(offer.catalogId)):undefined;
+    if(unbought)state.anteVoucher={ante:shopOrigin?.ante??accepted.value.ante,catalogId:unbought.catalogId,price:structuredClone(unbought.price)};
     else delete state.anteVoucher;
     state.observed.nextBlind=known(accepted.value);state.observed.shop=unknown('La tienda se cerró; sus ofertas anteriores no siguen disponibles.');
     invalidateDynamic(state,'shop',limitations);

@@ -525,8 +525,8 @@ function renderRecord(){
         const expectedCards=voucherShopSlots(ownedVouchers);
         const shopAnte=(state:GameState):number|undefined=>{
           if(state.schemaVersion!=='0.2'||state.phase!=='shop')return undefined;
-          const next=value(state.observed.nextBlind);if(next)return next.ante;
-          const origin=value(state.phaseData.origin);return origin?origin.kind==='boss'?origin.ante+1:origin.ante:undefined;
+          const origin=value(state.phaseData.origin);if(origin)return origin.ante;
+          return value(state.observed.nextBlind)?.ante;
         };
         const currentAnte=shopAnte(record.state);
         const voucherRedeemedInAnte=currentAnte!==undefined&&activeHistory(record.history).some(entry=>
