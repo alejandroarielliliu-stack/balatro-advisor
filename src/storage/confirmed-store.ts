@@ -61,23 +61,29 @@ function receiptMatches(receipt:Infer<typeof receiptSchema>,state:GameState):boo
 
 /** Synchronous single-writer store. One atomic setItem stores state AND history. */
 export function createConfirmedStore(getStorage:()=>StoragePort){
+  let cachedRaw:string|null=null,cachedRecord:ConfirmedRecord|null=null;
   const read=():Result<{raw:string|null;record:ConfirmedRecord|null}>=>{
     let raw:string|null;try{raw=getStorage().getItem(CONFIRMED_STORAGE_KEY);}catch{return issue('storage_read','No se pudo leer el registro; no se cambió nada.','$storage');}
-    if(raw===null)return {ok:true,value:{raw,record:null}};
+    if(raw===null){cachedRaw=null;cachedRecord=null;return {ok:true,value:{raw,record:null}};}
+    if(raw===cachedRaw&&cachedRecord)return {ok:true,value:{raw,record:structuredClone(cachedRecord)}};
     if(new TextEncoder().encode(raw).byteLength>MAX_RECORD_BYTES)return issue('size','Registro demasiado grande; conservar original.');
     let parsed:unknown;try{parsed=JSON.parse(raw);}catch{return issue('invalid_json','Registro corrupto: no se borra ni sustituye.');}
-    const checked=validateConfirmedRecord(parsed);return checked.ok ? {ok:true,value:{raw,record:checked.value}} : checked;
+    const checked=validateConfirmedRecord(parsed);
+    if(checked.ok){cachedRaw=raw;cachedRecord=structuredClone(checked.value);}
+    return checked.ok ? {ok:true,value:{raw,record:checked.value}} : checked;
   };
   const commit=(record:unknown,expectedRaw:string|null):Result<ConfirmedRecord>=>{
     const checked=validateConfirmedRecord(record);if(!checked.ok)return checked;
-    let conflict=false;
+    let conflict=false,writtenRaw:string|null=null;
     // H1 validates/serializes the state; its storage port wraps that write in the journal envelope.
     const saved=createStateStore(()=>({getItem:()=>null,setItem:(_key,stateJson)=>{
       const storage=getStorage();if(storage.getItem(CONFIRMED_STORAGE_KEY)!==expectedRaw){conflict=true;throw new Error('conflict');}
-      storage.setItem(CONFIRMED_STORAGE_KEY,JSON.stringify({...checked.value,state:JSON.parse(stateJson)}));
+      writtenRaw=JSON.stringify({...checked.value,state:JSON.parse(stateJson)});
+      storage.setItem(CONFIRMED_STORAGE_KEY,writtenRaw);
     }})).save(checked.value.state);
     if(conflict)return issue('stale_revision','El registro cambió durante la operación; vuelve a cargar y recalcular.');
-    return saved.ok ? {ok:true,value:JSON.parse(JSON.stringify(checked.value)) as ConfirmedRecord} : saved;
+    if(saved.ok&&writtenRaw!==null){cachedRaw=writtenRaw;cachedRecord=structuredClone(checked.value);}
+    return saved.ok ? {ok:true,value:structuredClone(checked.value)} : saved;
   };
   const prepare=(r:Infer<typeof undoSchema>|ConfirmRequest|CorrectionRequest|ProgressRequest):Result<{raw:string;record:ConfirmedRecord}>=>{
     if(r.confirmed!==true)return issue('confirmation_required','Confirma expresamente que realizaste la acción o corrección.');

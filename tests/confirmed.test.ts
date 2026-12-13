@@ -5,6 +5,7 @@ import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {createConfirmedStore,analysisBinding,CONFIRMED_STORAGE_KEY,validateConfirmedRecord} from '../src/storage/confirmed-store.js';
 import {createStateStore,STATE_STORAGE_KEY} from '../src/storage/state-store.js';
+import {createNewRun} from '../src/run/start.js';
 import {parseState} from '../src/state/validation.js';
 import {adviseShop} from '../src/advisor/advisor.js';
 import {comparisonDemoScenarios} from '../src/demo-scenarios.js';
@@ -204,5 +205,22 @@ test('SHOP03a recibo admite deuda legal y sigue rechazando discrepancias sin gua
   // Existing Credit Card rule permits debt; the Joker costs $2: $0 − $2 = −$2.
   assert.deepEqual(result.state.observed.money,known(-2));assert.equal(result.history.length,1);
   assert.deepEqual(success(store.load()),result);
+});
+
+test('Un historial largo de partida real (100 entradas con mazo de 52 cartas) no choca con el límite de 100k nodos',()=>{
+  const memory=new MemoryStorage(),store=createConfirmedStore(()=>memory);
+  let state=success(createNewRun({runId:'long-run-nodes',updatedAt:time,deckId:'red',profileConfirmed:true}));
+  let saved=success(store.initialize(state));
+  for(let i=0;i<100;i++){
+    saved=success(store.correct({...header(saved.state,`step-${i}`),patch:{money:known(i+5)},reason:`Cambio ${i}`}));
+  }
+  assert.equal(saved.history.length,100);
+  assert.equal(saved.state.observed.money.status==='known'?saved.state.observed.money.value:null,104);
+  const reloaded=success(store.load())!;
+  assert.equal(reloaded.history.length,100);
+  const undone=success(store.undoLatest({...header(reloaded.state,'undo-last'),targetEntryId:'step-99',reason:'Deshacer último'}));
+  assert.equal(undone.state.observed.money.status==='known'?undone.state.observed.money.value:null,103);
+  assert.equal(undone.history.length,101);
+  success(validateConfirmedRecord(undone));
 });
 

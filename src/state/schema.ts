@@ -102,11 +102,11 @@ export function fact<T>(schema: Schema<T>): Schema<Fact<T>> {
 }
 
 /** Reject values JSON would silently lose/change, getters, cycles and excessive depth. */
-export function checkJsonValue(value: unknown): Issue[] {
+export function checkJsonValue(value: unknown, maxNodes = 100_000): Issue[] {
   const errors: Issue[] = [], ancestors = new Set<object>();
   let visited = 0;
   function walk(entry: unknown, path: string, depth: number): void {
-    if (++visited > 100_000 || depth > 60) {
+    if (++visited > maxNodes || depth > 60) {
       issue(errors, path, 'complexity', 'El documento supera el límite técnico de tamaño o profundidad.');
       return;
     }
@@ -140,7 +140,7 @@ export function checkJsonValue(value: unknown): Issue[] {
         issue(errors, childPath, 'json_value', 'Solo se admiten propiedades de datos enumerables.'); continue;
       }
       walk(descriptor.value, childPath, depth + 1);
-      if (visited > 100_000) break;
+      if (visited > maxNodes) break;
     }
     ancestors.delete(entry);
   }
