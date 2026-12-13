@@ -247,12 +247,12 @@ test('Composición C10: manos extra ofrecen horizonte a Green, sin registrar cre
 
 test('Composición C11: vales documentales no acreditan dinero, manos ni efectos H2 nuevos',()=>{
  const state=compositionFixture(),base=evaluateComposition(state);
- state.observed.outOfScope=known({vouchers:['v_tarot_merchant','v_seed_money'],consumables:[],pendingTags:[],otherModifiers:[]});
+ state.observed.outOfScope=known({vouchers:['v_hieroglyph','v_seed_money'],consumables:[],pendingTags:[],otherModifiers:[]});
  const before=structuredClone(state),report=evaluateComposition(state);
  assert.equal(sectionValue(report,'economy'),70);assert.equal(sectionValue(report,'scoring'),sectionValue(base,'scoring'));
  assert.equal(sectionValue(report,'resources'),100);
- assert.ok(report.limitations.some(s=>/v_tarot_merchant/.test(s)&&/H2/.test(s)));
- assert.ok(report.vouchers.some(v=>v.relatedVouchers.includes('v_tarot_merchant')));
+ assert.ok(report.limitations.some(s=>/v_hieroglyph/.test(s)&&/H2/.test(s)));
+ assert.ok(report.vouchers.some(v=>v.relatedVouchers.includes('v_hieroglyph')));
  assert.deepEqual(state,before);
 });
 

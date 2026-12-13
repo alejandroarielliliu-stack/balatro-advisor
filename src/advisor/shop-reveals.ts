@@ -130,7 +130,9 @@ export function inspectShopReveals(state: GameStateV02, options: ShopRevealOptio
       ? packPayment(state, offer.offerId, payment(state, price, before))
       : {status: 'unsupported', moneyAfter: null, reason: 'El tipo de sobre queda fuera de la apertura y comparación implementadas.'};
     if (charge.status === 'affordable') {
-      charge.reason = 'El precio paga el acceso a las cartas del sobre. El contenido y su aporte a la partida todavía se desconocen.';
+      charge.reason = price === 0
+        ? 'Cuesta $0 y siempre puedes omitirlo gratis si su contenido no te ayuda.'
+        : 'El precio paga el acceso a las cartas del sobre. El contenido y su aporte a la partida todavía se desconocen.';
     }
     choices.push(reveal({
       id: 'pack:' + offer.offerId, offerId: offer.offerId, kind: 'pack',

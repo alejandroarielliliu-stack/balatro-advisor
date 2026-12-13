@@ -23,16 +23,13 @@ body[data-view="blind"] #app-shell{overflow:hidden;background:#246d50}body[data-
 .blind-hud .blind-stat.money button.blind-money-trigger:hover:not(:disabled){background:#425c62;box-shadow:inset 0 0 0 2px #f9c04f88}
 .blind-hud .blind-stat.money button.blind-money-trigger:disabled{opacity:1;cursor:default}
 .blind-hud .blind-stat.money button.blind-money-trigger[hidden],.blind-hud .blind-stat.money .blind-money-form[hidden]{display:none}
-.blind-hud .blind-stat.money .blind-money-form{width:100%;height:100%;display:flex;align-items:center;gap:4px;padding:0 5px 0 7px;margin:0;border:0;background:transparent}
-.blind-stage .blind-stat.money .blind-money-prefix{color:#f9c04f;font:28px/1 'Balatro Pixel',monospace;flex:none;user-select:none}
-.blind-hud .blind-stat.money input.blind-money-input{flex:1 1 0;width:0;min-width:0;height:30px;min-height:0;padding:0 2px;margin:0;border:0;border-bottom:2px solid #f6bf434d;border-radius:0;background:transparent;box-shadow:none;color:#f9c04f;font:28px/1 'Balatro Pixel',monospace;text-align:left;appearance:textfield;-moz-appearance:textfield}
+.blind-hud .blind-stat.money .blind-money-form{width:100%;height:100%;display:flex;align-items:center;gap:4px;padding:0 10px;margin:0;border:0;background:transparent}
+.blind-stage .blind-stat.money .blind-money-prefix{color:#f9c04f;font:30px/1 'Balatro Pixel',monospace;flex:none;user-select:none}
+.blind-hud .blind-stat.money input.blind-money-input{flex:1 1 0;width:0;min-width:0;height:32px;min-height:0;padding:0 2px;margin:0;border:0;border-bottom:2px solid #f6bf434d;border-radius:0;background:transparent;box-shadow:none;color:#f9c04f;font:30px/1 'Balatro Pixel',monospace;text-align:left;appearance:textfield;-moz-appearance:textfield}
 .blind-hud .blind-stat.money input.blind-money-input::-webkit-inner-spin-button,.blind-hud .blind-stat.money input.blind-money-input::-webkit-outer-spin-button{appearance:none;margin:0}
 .blind-hud .blind-stat.money input.blind-money-input:focus-visible{outline:none}
 @supports not selector(:has(*)){.blind-hud .blind-stat.money input.blind-money-input:focus-visible{outline:2px solid #fff8d7;outline-offset:1px}}
 .blind-hud .blind-stat.money input.blind-money-input[aria-invalid="true"]{color:#ff9f8e;border-bottom-color:#ff5b52}
-.blind-hud .blind-stat.money button.blind-money-save{flex:none;width:28px;height:28px;min-height:0;padding:0;margin:0;border:0;border-radius:6px;background:#2fb88b;box-shadow:0 2px #166a50;color:#fffdf5;font:700 17px/1 system-ui,sans-serif;display:grid;place-items:center;cursor:pointer}
-.blind-hud .blind-stat.money button.blind-money-save:hover:not(:disabled){background:#3dca9c}
-.blind-hud .blind-stat.money button.blind-money-save:active:not(:disabled){transform:translateY(1px);box-shadow:0 1px #166a50}
 .blind-hud-button{position:absolute;left:8px;width:78px;height:83px;min-height:0;border:0;border-radius:9px;color:#fff3dc;text-decoration:none;font:23px/1 'Balatro Pixel',monospace;display:grid;place-items:center;text-align:center;white-space:pre-line;box-shadow:0 5px #132c2c;padding:8px;cursor:pointer}.blind-info{bottom:123px;background:#ff4a43}.blind-options{bottom:27px;background:#ffa500}.blind-sidebar button.blind-options:hover:not(:disabled){background:#ffb528}.blind-sidebar button.blind-info:hover:not(:disabled){background:#ff6c55}
 .blind-joker-tray,.blind-consumable-tray{position:absolute;top:20px;height:122px;background:#143e2cb3;box-shadow:inset 0 4px 8px #092c2455,0 1px #76ac7a14;border-radius:9px;display:flex;gap:12px;align-items:center;padding:8px 10px;text-decoration:none;--joker-width:55px}.blind-joker-tray{left:382px;width:448px}.blind-consumable-tray{left:953px;width:168px}.blind-tray-count{position:absolute;bottom:-20px;left:0;font-size:18px}.blind-consumable-tray .blind-tray-count{left:auto;right:0}
 .blind-joker-tray .joker-art{width:55px;height:74px}
@@ -117,9 +114,7 @@ dialog.blind-deck-dialog::backdrop{overflow:hidden;overscroll-behavior:contain;b
 .blind-deck-panel button.balatro-deck-card[aria-pressed="true"]{transform:translateY(-9px) rotate(0deg);z-index:31;outline:3px solid #4df294;outline-offset:1px;filter:drop-shadow(0 8px 12px #061013dd)}
 .blind-deck-panel button.balatro-deck-card[data-drawn="true"]{opacity:.48}
 .balatro-card-bg,.balatro-card-face,.balatro-card-seal{position:absolute;display:block;max-width:none;image-rendering:pixelated;pointer-events:none;user-select:none}
-.balatro-deck-card[data-edition="foil"]::after{content:'';position:absolute;inset:0;pointer-events:none;border-radius:5px;background:repeating-linear-gradient(125deg,#c4ddff 0 4px,#708bb833 5px 10px,#e2e9ff 11px 13px);opacity:.44;mix-blend-mode:screen}
-.blind-deck-panel .balatro-deck-card[data-edition="holographic"]::after{content:'';position:absolute;inset:0;pointer-events:none;border-radius:5px;background:repeating-conic-gradient(from 30deg,#ffa9e1 0 12%,#abddff 20%,#ffe8ad 34%,#b8b5fc 47%);opacity:.48;mix-blend-mode:hard-light}
-.blind-deck-panel .balatro-deck-card[data-edition="polychrome"]::after{content:'';position:absolute;inset:0;pointer-events:none;border-radius:5px;background:linear-gradient(125deg,#e2dd1b,#6dff24 25%,#38efff 45%,#a62bff 68%,#ed217f 90%);opacity:.52;mix-blend-mode:multiply}
+.balatro-card-seal{z-index:3}
 .blind-deck-suit-empty,.blind-deck-empty,.blind-deck-empty-small{margin:0;font:19px/1.1 'Balatro Pixel',monospace;color:#8fa6ac;text-align:center}
 .blind-deck-panel button.blind-deck-close{position:absolute;left:16px;right:16px;bottom:12px;width:calc(100% - 32px);height:40px;min-height:0;padding:0 16px;border:0;border-radius:9px;background:#ff9800;box-shadow:0 5px #a65f00;color:#ffffff;font:25px/1 'Balatro Pixel',monospace;text-shadow:0 2px #874d00;cursor:pointer;z-index:2}
 .blind-deck-panel button.blind-deck-close:hover:not(:disabled){background:#ffad1f}
@@ -603,8 +598,7 @@ dialog.pack-card-picker .collection-item[data-used-elsewhere="true"] {
 .blind-stage[data-layout="compact"] .blind-stat.money { height: 54px; }
 .blind-stage[data-layout="compact"] .blind-stat.money b { font-size: 38px; }
 .blind-stage[data-layout="compact"] .blind-stat.money .blind-money-prefix,
-.blind-stage[data-layout="compact"] .blind-stat.money input.blind-money-input { font-size: 26px; }
-.blind-stage[data-layout="compact"] .blind-stat.money button.blind-money-save { width: 28px; height: 28px; }
+.blind-stage[data-layout="compact"] .blind-stat.money input.blind-money-input { font-size: 28px; }
 .blind-stage[data-layout="compact"] .blind-menu-link {
   left: 22px;
   bottom: 6px;
@@ -1772,10 +1766,6 @@ dialog.balatro-modal-dialog::backdrop {
 .blind-consumable-tray button.blind-owned-consumable:hover:not(:disabled) {
   background: transparent;
   transform: translateY(-4px);
-}
-.blind-joker-tray button.blind-owned-card[data-joker-edition="negative"] .joker-art,
-.owned-joker-art-frame[data-joker-edition="negative"] .joker-art {
-  filter: invert(1);
 }
 .blind-consumable-fallback {
   display: grid;

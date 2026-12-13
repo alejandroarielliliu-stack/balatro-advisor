@@ -3,10 +3,217 @@
 .collection-art>img{position:absolute;display:block;max-width:none;image-rendering:pixelated;pointer-events:none;user-select:none}
 .collection-art[data-art-status="unavailable"]{background:#233d44;border:2px solid #8ba6a3}
 .collection-art[data-art-status="unavailable"]::after{content:'?';position:absolute;inset:0;display:grid;place-items:center;color:#e5e6d6;font:26px/1 'Balatro Pixel',monospace}
-.collection-art[data-edition]::after{content:'';position:absolute;inset:0;pointer-events:none;border-radius:3px;opacity:.35;mix-blend-mode:color-dodge}
-.collection-art[data-edition="base"]::after{display:none}
-.collection-art[data-edition="foil"]::after{background:repeating-linear-gradient(125deg,#c4ddff 0 4px,#708bb833 5px 10px,#e2e9ff 11px 13px);opacity:.48;mix-blend-mode:screen}
-.collection-art[data-edition="holo"]::after{background:repeating-conic-gradient(from 30deg,#ffa9e1 0 12%,#abddff 20%,#ffe8ad 34%,#b8b5fc 47%);opacity:.5;mix-blend-mode:hard-light}
-.collection-art[data-edition="polychrome"]::after{background:linear-gradient(125deg,#e2dd1b,#6dff24 25%,#38efff 45%,#a62bff 68%,#ed217f 90%);opacity:.56;mix-blend-mode:multiply}
-.collection-art[data-edition="negative"]>img{filter:invert(1) hue-rotate(175deg)}
-.collection-art[data-edition="negative"]::after{display:none}
+
+/* ================= BALATRO CARD EDITIONS (Foil, Holographic, Polychrome, Negative) ================= */
+:where(.shop-joker-art){position:relative;isolation:isolate;overflow:hidden;border-radius:6.5% / 4.8%}
+:where(.blind-owned-card,.owned-joker-art-frame){isolation:isolate;overflow:hidden;border-radius:6.5% / 4.8%}
+.collection-art[data-edition]:not([data-art-status="unavailable"]){border-radius:6.5% / 4.8%}
+
+:is(.collection-art,.balatro-deck-card,.pack-playing-face):is([data-edition="foil"],[data-edition="holo"],[data-edition="holographic"],[data-edition="polychrome"],[data-edition="negative"]):not([data-art-status="unavailable"])::before,
+:is(.collection-art,.balatro-deck-card,.pack-playing-face):is([data-edition="foil"],[data-edition="holo"],[data-edition="holographic"],[data-edition="polychrome"],[data-edition="negative"]):not([data-art-status="unavailable"])::after,
+:is(.shop-joker-art,.blind-owned-card,.owned-joker-art-frame):is([data-joker-edition="foil"],[data-joker-edition="holo"],[data-joker-edition="holographic"],[data-joker-edition="polychrome"],[data-joker-edition="negative"])::before,
+:is(.shop-joker-art,.blind-owned-card,.owned-joker-art-frame):is([data-joker-edition="foil"],[data-joker-edition="holo"],[data-joker-edition="holographic"],[data-joker-edition="polychrome"],[data-joker-edition="negative"])::after {
+  content:'';
+  position:absolute;
+  inset:0;
+  pointer-events:none;
+  border-radius:inherit;
+}
+:is(.collection-art,.balatro-deck-card,.pack-playing-face)[data-edition]:not([data-art-status="unavailable"])::before,
+:is(.shop-joker-art,.blind-owned-card,.owned-joker-art-frame)[data-joker-edition]::before { z-index:1; }
+:is(.collection-art,.balatro-deck-card,.pack-playing-face)[data-edition]:not([data-art-status="unavailable"])::after,
+:is(.shop-joker-art,.blind-owned-card,.owned-joker-art-frame)[data-joker-edition]::after { z-index:2; }
+
+/* 1. FOIL (Laminada): cool icy lavender-blue metallic tint + concentric radial foil rings + diagonal specular gleams */
+.collection-art[data-edition="foil"]:not([data-art-status="unavailable"])>img,
+.balatro-deck-card[data-edition="foil"]>:is(.balatro-card-bg,.balatro-card-face),
+:is(.shop-joker-art,.blind-owned-card,.owned-joker-art-frame)[data-joker-edition="foil"]>.joker-art {
+  filter:saturate(1.36) contrast(1.14) brightness(.97);
+}
+:is(.collection-art,.balatro-deck-card,.pack-playing-face)[data-edition="foil"]:not([data-art-status="unavailable"])::before,
+:is(.shop-joker-art,.blind-owned-card,.owned-joker-art-frame)[data-joker-edition="foil"]::before {
+  background:
+    repeating-radial-gradient(ellipse 142% 88% at 62% 48%,
+      rgba(255,255,255,.03) 0 2px,
+      rgba(116,130,236,.32) 2px 4px,
+      rgba(222,228,255,.08) 4px 7px),
+    linear-gradient(128deg,
+      rgba(168,180,255,.92) 0%,
+      rgba(228,234,255,.48) 28%,
+      rgba(154,168,252,.86) 52%,
+      rgba(248,250,255,.22) 76%,
+      rgba(168,182,255,.90) 100%);
+  mix-blend-mode:multiply;
+  opacity:.94;
+}
+:is(.collection-art,.balatro-deck-card,.pack-playing-face)[data-edition="foil"]:not([data-art-status="unavailable"])::after,
+:is(.shop-joker-art,.blind-owned-card,.owned-joker-art-frame)[data-joker-edition="foil"]::after {
+  background:
+    linear-gradient(126deg,
+      transparent 6%,
+      rgba(255,255,255,.46) 18%,
+      rgba(202,216,255,.12) 28%,
+      transparent 40%,
+      transparent 62%,
+      rgba(224,234,255,.42) 74%,
+      rgba(255,255,255,.76) 82%,
+      rgba(196,214,255,.24) 90%,
+      transparent 98%),
+    radial-gradient(ellipse 64% 48% at 78% 76%,rgba(255,255,255,.52),transparent 68%),
+    radial-gradient(ellipse 56% 42% at 20% 22%,rgba(220,232,255,.32),transparent 68%);
+  background-size:145% 145%,100% 100%,100% 100%;
+  mix-blend-mode:screen;
+  opacity:.82;
+  animation:balatro-foil-sheen 6.5s ease-in-out infinite alternate;
+}
+:is(.collection-art,.balatro-deck-card,.pack-playing-face)[data-edition="foil"]:not([data-art-status="unavailable"])::after {
+  box-shadow:inset 0 0 0 1px rgba(176,192,255,.76);
+}
+
+/* 2. HOLOGRAPHIC (Holográfica): pastel pink/cyan/lavender faceted diamond-triangle holographic lattice */
+.collection-art:is([data-edition="holo"],[data-edition="holographic"]):not([data-art-status="unavailable"])>img,
+.balatro-deck-card:is([data-edition="holo"],[data-edition="holographic"])>:is(.balatro-card-bg,.balatro-card-face),
+:is(.shop-joker-art,.blind-owned-card,.owned-joker-art-frame):is([data-joker-edition="holo"],[data-joker-edition="holographic"])>.joker-art {
+  filter:hue-rotate(-14deg) saturate(1.44) contrast(1.14) brightness(1.01);
+}
+:is(.collection-art,.balatro-deck-card,.pack-playing-face):is([data-edition="holo"],[data-edition="holographic"]):not([data-art-status="unavailable"])::before,
+:is(.shop-joker-art,.blind-owned-card,.owned-joker-art-frame):is([data-joker-edition="holo"],[data-joker-edition="holographic"])::before {
+  background:
+    repeating-linear-gradient(60deg,
+      rgba(255,96,204,.34) 0 5px,
+      rgba(86,222,255,.32) 5px 10px,
+      rgba(190,126,255,.30) 10px 15px,
+      rgba(255,255,255,.04) 15px 19px),
+    repeating-linear-gradient(-60deg,
+      rgba(90,226,255,.34) 0 5px,
+      rgba(255,108,198,.32) 5px 10px,
+      rgba(158,146,255,.28) 10px 15px,
+      rgba(255,255,255,.04) 15px 19px),
+    linear-gradient(132deg,
+      rgba(255,152,226,.54) 0%,
+      rgba(136,232,255,.48) 34%,
+      rgba(216,160,255,.52) 66%,
+      rgba(255,156,220,.50) 100%);
+  mix-blend-mode:multiply;
+  opacity:.72;
+}
+:is(.collection-art,.balatro-deck-card,.pack-playing-face):is([data-edition="holo"],[data-edition="holographic"]):not([data-art-status="unavailable"])::after,
+:is(.shop-joker-art,.blind-owned-card,.owned-joker-art-frame):is([data-joker-edition="holo"],[data-joker-edition="holographic"])::after {
+  background:
+    repeating-linear-gradient(60deg,
+      rgba(255,255,255,.62) 0 1px,
+      transparent 1px 18px),
+    repeating-linear-gradient(-60deg,
+      rgba(255,255,255,.56) 0 1px,
+      transparent 1px 18px),
+    repeating-linear-gradient(0deg,
+      rgba(214,244,255,.38) 0 1px,
+      transparent 1px 15px),
+    linear-gradient(124deg,
+      rgba(255,154,232,.26) 0%,
+      rgba(255,255,255,.44) 28%,
+      rgba(116,236,255,.34) 52%,
+      rgba(255,134,218,.30) 76%,
+      rgba(255,255,255,.38) 100%);
+  background-size:100% 100%,100% 100%,100% 100%,150% 150%;
+  mix-blend-mode:screen;
+  opacity:.64;
+  animation:balatro-holo-sheen 7s ease-in-out infinite alternate;
+}
+:is(.collection-art,.balatro-deck-card,.pack-playing-face):is([data-edition="holo"],[data-edition="holographic"]):not([data-art-status="unavailable"])::after {
+  box-shadow:inset 0 0 0 1px rgba(242,184,255,.7);
+}
+
+/* 3. POLYCHROME (Policromática): crisp white card face + hyper-vivid rainbow hue shift on artwork + delicate pastel pearl rim */
+.collection-art[data-edition="polychrome"]:not([data-art-status="unavailable"])>img,
+.balatro-deck-card[data-edition="polychrome"]>:is(.balatro-card-bg,.balatro-card-face),
+:is(.shop-joker-art,.blind-owned-card,.owned-joker-art-frame)[data-joker-edition="polychrome"]>.joker-art {
+  filter:hue-rotate(56deg) saturate(1.95) contrast(1.08) brightness(1.03);
+}
+:is(.collection-art,.balatro-deck-card,.pack-playing-face)[data-edition="polychrome"]:not([data-art-status="unavailable"])::before,
+:is(.shop-joker-art,.blind-owned-card,.owned-joker-art-frame)[data-joker-edition="polychrome"]::before {
+  background:linear-gradient(156deg,
+    #ff7a24 0%,
+    #ffd024 20%,
+    #3ae858 34%,
+    #ff1898 54%,
+    #9f22ff 74%,
+    #1ce0d8 92%,
+    #ff7a24 100%);
+  background-size:100% 135%;
+  background-position:0% 0%;
+  mix-blend-mode:color;
+  opacity:.74;
+  animation:balatro-poly-sheen 7.5s ease-in-out infinite alternate;
+}
+:is(.collection-art,.balatro-deck-card,.pack-playing-face)[data-edition="polychrome"]:not([data-art-status="unavailable"])::after,
+:is(.shop-joker-art,.blind-owned-card,.owned-joker-art-frame)[data-joker-edition="polychrome"]::after {
+  background:
+    radial-gradient(ellipse 84% 44% at 14% 92%,rgba(255,104,202,.30),transparent 58%),
+    radial-gradient(ellipse 80% 44% at 88% 88%,rgba(86,238,196,.26),transparent 58%),
+    radial-gradient(ellipse 72% 38% at 86% 12%,rgba(176,144,255,.20),transparent 54%),
+    radial-gradient(ellipse 66% 32% at 16% 12%,rgba(255,198,128,.12),transparent 52%);
+  mix-blend-mode:multiply;
+  opacity:.74;
+}
+:is(.collection-art,.balatro-deck-card,.pack-playing-face)[data-edition="polychrome"]:not([data-art-status="unavailable"])::after {
+  box-shadow:inset 0 0 0 1px rgba(242,204,242,.38);
+}
+
+/* 4. NEGATIVE (Negativa): Balatro HSL inversion + muted slate-teal lift (79,99,103) + subtle dark iridescent negative_shine */
+.collection-art[data-edition="negative"]:not([data-art-status="unavailable"])>img,
+.balatro-deck-card[data-edition="negative"]>:is(.balatro-card-bg,.balatro-card-face),
+:is(.shop-joker-art,.blind-owned-card,.owned-joker-art-frame)[data-joker-edition="negative"]>.joker-art {
+  filter:invert(.86) hue-rotate(228deg) saturate(1.02) contrast(1.16) brightness(1.12);
+}
+:is(.collection-art,.balatro-deck-card,.pack-playing-face)[data-edition="negative"]:not([data-art-status="unavailable"])::before,
+:is(.shop-joker-art,.blind-owned-card,.owned-joker-art-frame)[data-joker-edition="negative"]::before {
+  background:
+    radial-gradient(ellipse 92% 38% at 50% 4%,rgba(116,136,210,.22),rgba(74,142,166,.12) 48%,transparent 74%),
+    linear-gradient(164deg,
+      rgba(62,92,102,.42) 0%,
+      rgba(48,74,82,.36) 52%,
+      rgba(40,64,72,.38) 100%);
+  mix-blend-mode:screen;
+  opacity:.92;
+}
+:is(.collection-art,.balatro-deck-card,.pack-playing-face)[data-edition="negative"]:not([data-art-status="unavailable"])::after,
+:is(.shop-joker-art,.blind-owned-card,.owned-joker-art-frame)[data-joker-edition="negative"]::after {
+  background:linear-gradient(128deg,
+    rgba(116,162,224,.14) 0%,
+    rgba(148,124,220,.14) 24%,
+    transparent 46%,
+    rgba(88,186,198,.10) 76%,
+    rgba(128,136,204,.14) 100%);
+  background-size:145% 145%;
+  mix-blend-mode:screen;
+  animation:balatro-neg-sheen 8s ease-in-out infinite alternate;
+}
+:is(.collection-art,.balatro-deck-card,.pack-playing-face)[data-edition="negative"]:not([data-art-status="unavailable"])::after {
+  box-shadow:inset 0 0 0 1px rgba(178,200,210,.50);
+}
+
+@keyframes balatro-foil-sheen {
+  from { background-position: 0% 0%, 0 0, 0 0; }
+  to { background-position: 100% 100%, 0 0, 0 0; }
+}
+@keyframes balatro-holo-sheen {
+  from { background-position: 0 0, 0 0, 0 0, 0% 0%; }
+  to { background-position: 0 0, 0 0, 0 0, 100% 100%; }
+}
+@keyframes balatro-poly-sheen {
+  from { background-position: 0% 0%; }
+  to { background-position: 100% 100%; }
+}
+@keyframes balatro-neg-sheen {
+  from { background-position: 0% 0%; }
+  to { background-position: 100% 100%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  :is(.collection-art,.balatro-deck-card,.pack-playing-face)[data-edition]::before,
+  :is(.collection-art,.balatro-deck-card,.pack-playing-face)[data-edition]::after,
+  :is(.shop-joker-art,.blind-owned-card,.owned-joker-art-frame)[data-joker-edition]::before,
+  :is(.shop-joker-art,.blind-owned-card,.owned-joker-art-frame)[data-joker-edition]::after {
+    animation:none;
+  }
+}

@@ -54,7 +54,7 @@ export type ShopRecommendation=
  |{kind:'buy';offerKind:VisiblePurchaseKind;offerId:string;moneyAfter:number;reason:string}
  |{kind:'hold';reason:string}
  |{kind:'compare';title?:string;reason:string}
- |{kind:'pack';offerId:string;reason:string}
+ |{kind:'pack';offerId:string;free?:boolean;reason:string}
  |{kind:'reroll';reason:string}
  |{kind:'plan';title:string;moneyAfter:number|null;partial:boolean;reason:string;visiblePurchase?:{offerId:string;kind:VisiblePurchaseKind}};
 
@@ -209,6 +209,33 @@ function rank(a:RoundRating,b:RoundRating):number {
  return (value(a.candidate.state.observed.money)??0)-(value(b.candidate.state.observed.money)??0);
 }
 
+const FREE_PACK_FAMILY_PRIORITY:Readonly<Record<string,number>>={celestial:0,arcana:1,buffoon:2,spectral:3,standard:4};
+const FREE_PACK_SIZE_PRIORITY:Readonly<Record<string,number>>={mega:0,jumbo:1,normal:2};
+
+/** Any legal $0 booster pack is strictly non-negative because it spends $0 and
+ * can always be skipped for free (Celestial also never dilutes the deck). */
+function freePack(state:GameStateV02):Extract<ShopRecommendation,{kind:'pack'}>|null {
+ const shop=value(state.observed.shop);
+ const mutation={expectedRevision:state.revision,updatedAt:state.updatedAt};
+ const freeOffers=(shop?.packOffers??[]).flatMap((offer,index)=>{
+  if(offer.price.status!=='known'||offer.price.value!==0)return [];
+  const definition=BOOSTER_CATALOG.find(pack=>pack.id===offer.catalogId);
+  if(!definition||!applyPackAction(state,{type:'buy_pack',offerId:offer.offerId},mutation).ok)return [];
+  return [{offer,definition,index}];
+ });
+ if(!freeOffers.length)return null;
+ freeOffers.sort((a,b)=>
+  (FREE_PACK_FAMILY_PRIORITY[a.definition.family]??9)-(FREE_PACK_FAMILY_PRIORITY[b.definition.family]??9)
+  ||(FREE_PACK_SIZE_PRIORITY[a.definition.size]??9)-(FREE_PACK_SIZE_PRIORITY[b.definition.size]??9)
+  ||a.index-b.index
+ );
+ const {offer,definition}=freeOffers[0]!;
+ const reason=definition.family==='celestial'
+  ?'Cuesta $0 y nunca te perjudica: puedes subir una mano sin gastar ni alterar el mazo, u omitirlo gratis.'
+  :'Cuesta $0 y no afecta tu saldo ni interés: puedes ver su contenido y omitirlo gratis si nada mejora tu equipo.';
+ return {kind:'pack',offerId:offer.offerId,free:true,reason};
+}
+
 function conditionalPack(state:GameStateV02):ShopRecommendation|null {
  const shop=value(state.observed.shop);
  const mutation={expectedRevision:state.revision,updatedAt:state.updatedAt};
@@ -221,20 +248,20 @@ function conditionalPack(state:GameStateV02):ShopRecommendation|null {
 }
 
 function recommend(state:GameStateV02,baseline:Evaluated,all:Evaluated[],unresolved:boolean,later:RunDiagnosis['later']):ShopRecommendation {
- if(unresolved)return missingShopInput(state)??{kind:'compare',title:'Espera antes de gastar',reason:'Revisa los datos de las ofertas que quedaron pendientes antes de elegir.'};
+ if(unresolved)return missingShopInput(state)??freePack(state)??{kind:'compare',title:'Espera antes de gastar',reason:'Revisa los datos de las ofertas que quedaron pendientes antes de elegir.'};
  const buys=all.filter(item=>item.candidate.kind!=='hold').sort((a,b)=>rank(b,a));
  const [best,second]=buys;
  const base=baseline.metrics;
  if(!best||rank(best,baseline)<=0){
-  if(!stable(base))return conditionalPack(state)??{kind:'compare',reason:'Las ofertas evaluadas no aportan el refuerzo que pide la próxima ciega.'};
-  if(later&&!stable(later.estimate))return {kind:'compare',reason:'Tienes margen para esta ciega. Con el equipo actual, la posterior todavía pide un refuerzo.'};
-  return {kind:'hold',reason:'Con tu equipo actual ya tienes margen para ganar. Conserva el dinero.'};
+  if(!stable(base))return freePack(state)??conditionalPack(state)??{kind:'compare',reason:'Las ofertas evaluadas no aportan el refuerzo que pide la próxima ciega.'};
+  if(later&&!stable(later.estimate))return freePack(state)??{kind:'compare',reason:'Tienes margen para esta ciega. Con el equipo actual, la posterior todavía pide un refuerzo.'};
+  return freePack(state)??{kind:'hold',reason:'Con tu equipo actual ya tienes margen para ganar. Conserva el dinero.'};
  }
- if(best.candidate.kind==='hold')return {kind:'hold',reason:'Conserva el saldo para otra tienda.'};
+ if(best.candidate.kind==='hold')return freePack(state)??{kind:'hold',reason:'Conserva el saldo para otra tienda.'};
  const metrics=best.metrics;
  if((second&&(!rank(best,second)||needsMore(best,second)))||needsMore(best,baseline))
   return {kind:'compare',reason:'La simulación deja las opciones muy parejas.'};
- if(!survived(metrics))return conditionalPack(state)??{kind:'compare',reason:'La mejor mejora de la tienda todavía queda por debajo de la meta.'};
+ if(!survived(metrics))return freePack(state)??conditionalPack(state)??{kind:'compare',reason:'La mejor mejora de la tienda todavía queda por debajo de la meta.'};
  const reason=survived(metrics)>survived(base)
   ?`Superas la próxima ciega en ${survived(metrics)} de ${metrics.samples} pruebas, frente a ${survived(base)} sin comprar.`
   :safetyGap(metrics,base)>0?'La compra da más margen para ganar la próxima ciega.'
@@ -487,7 +514,7 @@ function availableDirectUses(state:GameStateV02,plans:ShopSequencePlan[],objecti
 /** Keep the purchase advice usable when the next blind can't be simulated. */
 function recommendVisibleShop(state:GameStateV02,plans:ShopSequencePlan[],reveals:ShopReveal[],objective?:ShopPlan):ShopRecommendation {
  const missing=missingShopInput(state),shelf=value(state.observed.shop);
- if(objective?.need==='save')return {kind:'hold',reason:'Pasa a la siguiente ronda y conserva el saldo para otra tienda.'};
+ if(objective?.need==='save')return freePack(state)??{kind:'hold',reason:'Pasa a la siguiente ronda y conserva el saldo para otra tienda.'};
  if(state.observed.money.status==='unknown'||state.observed.jokers.status==='unknown'||!shelf)
   return missing??{kind:'compare',title:'Completa las ofertas',reason:'Registra los artículos visibles para comparar la tienda.'};
 
@@ -529,6 +556,8 @@ function recommendVisibleShop(state:GameStateV02,plans:ShopSequencePlan[],reveal
  }
  if(free.length>1)return {kind:'compare',title:'Toma un comodín gratis',reason:'Puedes elegir '+free.map(option=>option.title).join(' o ')+' sin gastar. Elige el efecto que puedas activar con tu mano.'};
  if(missing)return missing;
+ const freeBooster=freePack(state);
+ if(freeBooster)return freeBooster;
  const freeReroll=reveals.find(reveal=>reveal.kind==='reroll'&&reveal.price===0&&reveal.conditional);
  if(freeReroll)return {kind:'reroll',reason:'Renueva por $0 y registra las cartas nuevas para volver a comparar.'};
  const planets=direct.filter(offer=>offer.hand!==undefined),planet=planets[0];
@@ -625,6 +654,16 @@ export function assessRunWithShopPlans(state:GameState,estimate:EstimateRound=es
  const missing=incomplete?missingShopInput(state):null;
  if(result.shop.kind==='compare'&&missing)result.shop=missing;
  if(result.shop.kind==='plan'&&incomplete)result.shop.reason+=' '+(missing?.reason??'Quedan ofertas o efectos pendientes de registrar.');
+ const freeBooster=freePack(state);
+ const planTitle=result.shop.kind==='plan'?result.shop.title:null;
+ const sellsAstronomer=planTitle!==null&&ranked.some(plan=>
+  planLabels(state,plan.candidate).join(' → ')===planTitle
+  &&plan.candidate.actions.some(action=>action.type==='sell'
+   &&value(state.observed.jokers)?.find(joker=>joker.instanceId===action.instanceId)?.catalogId==='astronomer'));
+ if(freeBooster&&(result.shop.kind==='hold'||result.shop.kind==='compare'&&!missing||sellsAstronomer)){
+  result.shop=freeBooster;
+  result.preferred=null;
+ }
  if(result.shop.kind==='compare'&&!incomplete&&!survived(ranked[0]!.metrics)){
   const option=bestSearch(reveals,objective)??conditionalPack(state);
   if(option)result.shop=option;

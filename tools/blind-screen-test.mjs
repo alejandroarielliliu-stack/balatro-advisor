@@ -271,7 +271,7 @@ try{
  pass('observed-boss-fills-verified-metadata-reload-menu-and-continue-preserve-data');
 
  // Selection records entry directly; the cash-out form does not yet grant a win or money.
- await p.locator('#blind-select-small').click();await p.locator('#round-cashout').waitFor();assert.equal(await p.locator('#confirmation').isVisible(),false);assert.equal((await record(p)).state.phase,'in_round');assert.equal((await record(p)).state.observed.money.value,4);assert.equal(await p.locator('#round-cashout-amount').inputValue(),'');assert.equal(await p.locator('#blind-round').innerText(),'1');
+ await p.locator('#blind-select-small').click();await p.locator('#round-cashout').waitFor();assert.equal(await p.locator('#confirmation').isVisible(),false);assert.equal((await record(p)).state.phase,'in_round');assert.equal((await record(p)).state.observed.money.value,4);assert.equal(await p.locator('#round-cashout-hands').inputValue(),'');assert.equal(await p.locator('#blind-round').innerText(),'1');
  pass('select-opens-cashout-without-granting-a-win-or-income');await main.context.close();
 
  const orbital=await session(),o=orbital.page;await start(o,'checkered');
@@ -419,7 +419,7 @@ try{
  assert.deepEqual(afterRemoval.state.observed.jokerContext.value.tags.value,['tag_foil','tag_rare']);
  assert.equal(afterRemoval.state.observed.jokerContext.value.blindsSkipped.value,2);
  assert.equal(afterRemoval.history.at(-1).kind,'correction');
- await qt.locator('#blind-select-boss').click();await qt.locator('#round-cashout-amount').fill('5');
+ await qt.locator('#blind-select-boss').click();await qt.locator('#round-cashout-hands').fill('0');
  await qt.locator('#round-cashout-submit').click();await qt.locator('#game-shop').waitFor({state:'visible'});
  const shopScene=await scene(qt),beforeCollection=await raw(qt);
  assert.equal(shopScene.mode,'shop');assert.equal(shopScene.boardVisible,true);assert.equal(shopScene.canvasVisible,true);assert.equal(shopScene.menuVisible,false);
@@ -450,15 +450,15 @@ try{
  // Manual/Garbage without round history prompt for observed post-skip balance; Top-up records Common Jokers (or skips immediately when full):
  const specialSkip=await session({width:1280,height:720}),sp=specialSkip.page;
  await start(sp,'red');
- // Play Ante 1 Small with quick Cash Out (no handsPlayed recorded -> skipTagTotals.handsPlayed becomes unknown):
+ // Play Ante 1 Small with quick Cash Out (remaining hands recorded, unused discards stay unknown):
  await sp.locator('#blind-select-small').click();
- await sp.locator('#round-cashout-amount').fill('4');
+ await sp.locator('#round-cashout-hands').fill('1');
  await sp.locator('#round-cashout-submit').click();
  await sp.locator('#game-shop').waitFor({state:'visible'});
  await sp.locator('#game-shop-next').click();
  await sp.waitForFunction(()=>document.querySelector('#blind-screen')?.dataset.mode==='select');
- // Observe Manual (tag_handy) on Big Blind and click Saltar ciega -> asks for observed balance after skip:
- await tag(sp,'big','tag_handy');
+ // Observe Basura (tag_garbage) on Big Blind and click Saltar ciega -> asks for observed balance after skip:
+ await tag(sp,'big','tag_garbage');
  await sp.locator('#blind-skip-big').click();
  await sp.locator('#blind-picker #blind-skip-money').waitFor({state:'visible'});
  await sp.locator('#blind-picker button[type="submit"]').click();
@@ -471,7 +471,7 @@ try{
  assert.equal((await record(sp)).state.observed.nextBlind.value.kind,'boss');
  // Clear Boss Blind and advance to Ante 2 Small Blind to test Recarga (tag_top_up):
  await sp.locator('#blind-select-boss').click();
- await sp.locator('#round-cashout-amount').fill('5');
+ await sp.locator('#round-cashout-hands').fill('0');
  await sp.locator('#round-cashout-submit').click();
  await sp.locator('#game-shop').waitFor({state:'visible'});
  await sp.locator('#game-shop-next').click();
@@ -611,19 +611,32 @@ try{
  await mp.locator('#menu-play').click();await mp.locator('#setup-tab-continue').click();await mp.locator('#setup-play').click();
  await mp.waitForFunction(()=>document.body.dataset.view==='blind');
  assert.equal(await mp.locator('#blind-money').innerText(),'$—');
+ assert.equal(await mp.locator('#blind-money-save').count(),0,'Green checkmark button is removed');
  await mp.locator('#blind-money-edit').click();
- await mp.locator('#blind-money-save').click();
+ await mp.locator('#blind-money-input').press('Enter');
  assert.equal(await mp.locator('#blind-money-input').getAttribute('aria-invalid'),'true');
  assert.equal(await raw(mp),unknownMoneySave,'Invalid empty submit does not write storage');
  await mp.locator('#blind-money-input').fill('2.5');
- await mp.locator('#blind-money-save').click();
+ await mp.locator('#blind-money-input').press('Enter');
  assert.equal(await mp.locator('#blind-money-input').getAttribute('aria-invalid'),'true');
+ await mp.locator('#blind-money-input').fill('88');
+ await mp.locator('#blind-money-input').blur();
+ await mp.locator('#blind-money-form').waitFor({state:'hidden'});
+ assert.equal(await raw(mp),unknownMoneySave,'Blur without Enter discards the edit and keeps the previous balance');
+ assert.equal(await mp.locator('#blind-money').innerText(),'$—');
+ await mp.locator('#blind-money-edit').click();
  await mp.locator('#blind-money-input').fill('19');
  await mp.locator('#blind-money-input').press('Enter');
  await mp.locator('#blind-money-form').waitFor({state:'hidden'});
  assert.equal(await mp.locator('#blind-money').innerText(),'$19');
  assert.equal((await record(mp)).state.observed.money.value,19);
  const afterMoney19=await raw(mp);
+ await mp.locator('#blind-money-edit').click();
+ await mp.locator('#blind-money-input').fill('77');
+ await mp.locator('#blind-money-input').blur();
+ await mp.locator('#blind-money-form').waitFor({state:'hidden'});
+ assert.equal(await raw(mp),afterMoney19,'Leaving input without Enter keeps $19 unchanged');
+ assert.equal(await mp.locator('#blind-money').innerText(),'$19');
  await mp.locator('#blind-money-edit').click();
  await mp.locator('#blind-money-input').press('Enter');
  await mp.locator('#blind-money-form').waitFor({state:'hidden'});

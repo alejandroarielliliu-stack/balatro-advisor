@@ -162,3 +162,64 @@ test('Known immediate Tarot income gives concrete fallback advice without a blin
  assert.equal(assessed.shop.moneyAfter,24);
  assert.match(assessed.shop.reason,/ganas \$9 netos/);
 });
+
+test('Free ($0) booster packs beat holding, prioritizing Celestial over Standard, while paid packs still hold',()=>{
+ const s=setup([card('A','S',500)],28);
+ s.observed.shop=known({
+  ...stock,
+  voucherOffers:[voucher('v_overstock_norm')],
+  packOffers:[
+   {offerId:'std-mega',catalogId:'standard-mega',price:known(0),couponed:true},
+   {offerId:'cel-norm',catalogId:'celestial-normal',price:known(0),couponed:true},
+  ],
+ });
+ const first=assessRunWithShopPlans(s);
+ assert.equal(first.diagnosis.next?.winsWithSpareHand,32);
+ assert.equal(first.shop?.kind,'pack');
+ assert.equal(first.shop.offerId,'cel-norm','Prioritizes risk-free Celestial Pack over Standard Pack when both are $0');
+ assert.equal(first.shop.free,true);
+ assert.match(first.shop.reason,/\$0/);
+ assert.equal(assessRun(s).shop?.kind,'pack');
+
+ // After opening Celestial Pack, the remaining $0 Mega Standard Pack is still recommended before leaving.
+ s.observed.shop=known({
+  ...stock,
+  voucherOffers:[voucher('v_overstock_norm')],
+  packOffers:[{offerId:'std-mega',catalogId:'standard-mega',price:known(0),couponed:true}],
+ });
+ const second=assessRunWithShopPlans(s);
+ assert.equal(second.shop?.kind,'pack');
+ assert.equal(second.shop.offerId,'std-mega');
+ assert.equal(second.shop.free,true);
+
+ // Astronomer makes Celestial Pack $0 without Coupon Tag.
+ const astro=setup([card('A','S',500)],28);
+ astro.observed.jokers=known([freshJokerInstance('astronomer','astro-1','base',astro)]);
+ astro.observed.shop=known({
+  ...stock,
+  packOffers:[{offerId:'cel-astro',catalogId:'celestial-normal',price:known(0)}],
+ });
+ const astroRes=assessRunWithShopPlans(astro);
+ assert.equal(astroRes.shop?.kind,'pack');
+ assert.equal(astroRes.shop.offerId,'cel-astro');
+ assert.equal(astroRes.shop.free,true);
+
+ // Fallback path (unsupported boss) also recommends a $0 Celestial Pack over holding.
+ const unsupported=setup(standardDeck(),28);
+ unsupported.observed.nextBlind=known({ante:1,kind:'boss',bossId:known('the_club'),target:known(600),reward:known(5)});
+ unsupported.observed.shop=known({
+  ...stock,
+  packOffers:[{offerId:'cel-free',catalogId:'celestial-normal',price:known(0),couponed:true}],
+ });
+ const fallback=assessRunWithShopPlans(unsupported);
+ assert.equal(fallback.shop?.kind,'pack');
+ assert.equal(fallback.shop.offerId,'cel-free');
+ assert.equal(fallback.shop.free,true);
+
+ // Paid packs with a strong build still recommend holding.
+ s.observed.shop=known({
+  ...stock,
+  packOffers:[{offerId:'cel-paid',catalogId:'celestial-normal',price:known(4)}],
+ });
+ assert.equal(assessRunWithShopPlans(s).shop?.kind,'hold');
+});

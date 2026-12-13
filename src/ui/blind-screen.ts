@@ -122,8 +122,7 @@ export function mountBlindScreen(options:BlindScreenOptions){
  const moneyLabel=el('label','Dinero actual ($)','visually-hidden');moneyLabel.htmlFor='blind-money-input';
  const moneyPrefix=el('span','$','blind-money-prefix');moneyPrefix.setAttribute('aria-hidden','true');
  const moneyInput=el('input','','blind-money-input');moneyInput.id='blind-money-input';moneyInput.name='money';moneyInput.type='number';moneyInput.step='1';moneyInput.required=true;moneyInput.enterKeyHint='done';moneyInput.autocomplete='off';
- const moneySave=el('button','✓','blind-money-save');moneySave.id='blind-money-save';moneySave.type='submit';moneySave.title='Guardar saldo';moneySave.setAttribute('aria-label','Guardar saldo');
- moneyForm.append(moneyLabel,moneyPrefix,moneyInput,moneySave);moneyBox.append(moneyBtn,moneyForm);
+ moneyForm.append(moneyLabel,moneyPrefix,moneyInput);moneyBox.append(moneyBtn,moneyForm);
  const historyControl=(kind:'undo'|'redo',icon:string,label:string)=>{
   const control=el('button',icon,'blind-history-control');control.id='blind-'+kind;control.type='button';control.disabled=true;
   control.title=label;control.setAttribute('aria-label',label);
@@ -160,24 +159,17 @@ export function mountBlindScreen(options:BlindScreenOptions){
   moneyInitialValue=value(st.observed.money);
   moneyBox.dataset.editing='true';
   moneyBtn.hidden=true;moneyForm.hidden=false;
-  moneyInput.disabled=false;moneySave.disabled=false;
+  moneyInput.disabled=false;
   moneyInput.removeAttribute('aria-invalid');moneyInput.removeAttribute('aria-describedby');
   moneyInput.value=moneyInitialValue===undefined?'':String(moneyInitialValue);
   error.textContent='';
   moneyInput.focus({preventScroll:true});
   moneyInput.select();
  };
- const commitMoneyEdit=(mode:'submit'|'blur')=>{
+ const commitMoneyEdit=()=>{
   if(!editingMoney||!moneyEditBinding||savingMoneyEdit)return;
   const raw=moneyInput.value.trim();
-  if(moneyInput.validity.badInput){
-   moneyInput.setAttribute('aria-invalid','true');moneyInput.setAttribute('aria-describedby',error.id);
-   error.textContent='Introduce un saldo en dólares enteros.';
-   if(mode==='submit')moneyInput.focus({preventScroll:true});
-   return;
-  }
-  if(!raw){
-   if(mode==='blur'){closeMoneyEditor(false);return;}
+  if(moneyInput.validity.badInput||!raw){
    moneyInput.setAttribute('aria-invalid','true');moneyInput.setAttribute('aria-describedby',error.id);
    error.textContent='Introduce un saldo en dólares enteros.';
    moneyInput.focus({preventScroll:true});
@@ -187,10 +179,10 @@ export function mountBlindScreen(options:BlindScreenOptions){
   if(!Number.isSafeInteger(nextMoney)){
    moneyInput.setAttribute('aria-invalid','true');moneyInput.setAttribute('aria-describedby',error.id);
    error.textContent='Introduce un saldo en dólares enteros.';
-   if(mode==='submit')moneyInput.focus({preventScroll:true});
+   moneyInput.focus({preventScroll:true});
    return;
   }
-  if(nextMoney===moneyInitialValue){closeMoneyEditor(mode==='submit');return;}
+  if(nextMoney===moneyInitialValue){closeMoneyEditor(true);return;}
   const editBinding={...moneyEditBinding};
   savingMoneyEdit=true;cashout.expectLocalMoneyEdit(editBinding);
   let problem:string|null=null;
@@ -199,31 +191,36 @@ export function mountBlindScreen(options:BlindScreenOptions){
   if(problem){
    moneyInput.setAttribute('aria-invalid','true');moneyInput.setAttribute('aria-describedby',error.id);
    error.textContent=problem;
-   if(mode==='submit')moneyInput.focus({preventScroll:true});
+   moneyInput.focus({preventScroll:true});
    return;
   }
-  closeMoneyEditor(mode==='submit');
+  closeMoneyEditor(true);
  };
  moneyBtn.onclick=openMoneyEditor;
- moneySave.addEventListener('pointerdown',event=>event.preventDefault());
  moneyInput.addEventListener('input',()=>{
   moneyInput.removeAttribute('aria-invalid');moneyInput.removeAttribute('aria-describedby');
   if(error.textContent)error.textContent='';
  });
  moneyInput.addEventListener('keydown',event=>{
-  if(event.key==='Escape'&&!event.isComposing){
+  if(event.isComposing)return;
+  if(event.key==='Enter'){
+   event.preventDefault();
+   commitMoneyEdit();
+   return;
+  }
+  if(event.key==='Escape'){
    event.preventDefault();event.stopPropagation();
    error.textContent='';
    closeMoneyEditor(true);
   }
  });
- moneyForm.addEventListener('submit',event=>{event.preventDefault();commitMoneyEdit('submit');});
+ moneyForm.addEventListener('submit',event=>{event.preventDefault();commitMoneyEdit();});
  moneyForm.addEventListener('focusout',event=>{
   if(cancellingMoneyEdit||savingMoneyEdit||!editingMoney)return;
   const nextTarget=event.relatedTarget as HTMLElement|null;
   if(nextTarget&&moneyForm.contains(nextTarget))return;
-  if(nextTarget&&(nextTarget===undo||nextTarget===redo)){closeMoneyEditor(false);return;}
-  commitMoneyEdit('blur');
+  error.textContent='';
+  closeMoneyEditor(false);
  });
  const shop=mountGameShop(stage,options.shop),shopPanel=stage.querySelector<HTMLElement>('#game-shop')!;shopPanel.hidden=true;
  const packScene=el('div','','blind-pack-scene');packScene.id='blind-pack-scene';packScene.hidden=true;stage.append(packScene);
@@ -369,7 +366,8 @@ export function mountBlindScreen(options:BlindScreenOptions){
   }
   else if(recommendation?.kind==='pack'){
    const offer=shelf?.packOffers?.find(item=>item.offerId===recommendation.offerId);
-   title.textContent='Considera '+(BOOSTER_CATALOG.find(pack=>pack.id===offer?.catalogId)?.name??'el sobre');
+   const name=BOOSTER_CATALOG.find(pack=>pack.id===offer?.catalogId)?.name??'el sobre';
+   title.textContent=(recommendation.free?'Abre ':'Considera ')+name;
    reason.textContent=recommendation.reason;
   }
   else if(manual&&choice?.id==='hold'){title.textContent='Ahorra';reason.textContent=advice?.planReason??'Conserva el dinero para otra tienda.';}
@@ -420,7 +418,7 @@ export function mountBlindScreen(options:BlindScreenOptions){
   const history=historyTargets(snapshot.history);undo.disabled=!writable||!history.undo;redo.disabled=!writable||!history.redo;
   compare.hidden=!selecting||!current||current.kind==='boss';
   refreshAdvice();
-  if(settling){title.textContent='Cobro';reason.textContent='Introduce cuánto ganaste.';}
+  if(settling){title.textContent='Cobro';reason.textContent='Introduce las manos restantes para calcular el cobro.';}
   if(packing){
    delete bubble.dataset.runPriority;bubble.dataset.diagnosisState='idle';
    packHeading=packDefinition?.name??'Sobre abierto';

@@ -95,7 +95,7 @@ test('DEC02 omitted saved competitors survive only for the same shop and represe
 test('DEC02 unknown-only advice abstains and unmodeled voucher/closed pack keep a partial known comparison',()=>{
  const state=fixture(),unknown=pair();unknown.jokers=[];unknown.others=[{offerId:'unknown',kind:'tarot',name:'Observed Tarot',price:3}];
  const a=evaluateShopContext(state,unknown);assert.equal(a.recommendation.status,'abstain');assert.deepEqual(a.comparisons,[]);assert.deepEqual(a.recommendation.pendingOfferIds,['unknown']);
- const shop=pair();shop.vouchers=[{offerId:'voucher',catalogId:'v_overstock_norm',price:10}];shop.packs=[{offerId:'pack',family:'arcana',size:'normal',price:4}];
+ const shop=pair();shop.vouchers=[{offerId:'voucher',catalogId:'v_hieroglyph',price:10}];shop.packs=[{offerId:'pack',family:'arcana',size:'normal',price:4}];
  const r=evaluateShopContext(state,shop);assert.deepEqual(r.recommendation.offerIds,['joker']);assert.equal(r.recommendation.scope,'evaluated-options');
  for(const id of ['voucher','pack']){assert.ok(r.recommendation.pendingOfferIds?.includes(id));assert.ok(r.options.find(o=>o.id===id)!.limitations.length>0);}
  assert.equal(r.options.find(o=>o.id==='pack')?.coverage,'unknown');assert.match(r.options.find(o=>o.id==='pack')!.limitations.join(' '),/No se simula contenido/);

@@ -66,7 +66,7 @@ try{
  assert.equal(await writes(h),1);
  await h.locator('#blind-select-small').click();await h.locator('#round-cashout').waitFor();
  const reloadGold=h.locator('#round-cashout-reload');if(await reloadGold.isVisible())await reloadGold.click();
- await h.locator('#round-cashout-amount').fill('0');await h.locator('#round-cashout-submit').click();await h.locator('#game-shop').waitFor();
+ await h.locator('#round-cashout-hands').fill('0');await h.locator('#round-cashout-submit').click();await h.locator('#game-shop').waitFor();
  await h.locator('#game-shop-next').click();await h.waitForFunction(()=>document.querySelector('#blind-screen')?.dataset.mode==='select');
  const advancedGold=await current(h);
  assert.equal(advancedGold.state.observed.stakeId.value,'gold');
@@ -83,7 +83,7 @@ try{
   await a.locator('#blind-select-'+kind).click();await a.locator('#round-cashout').waitFor();
   assert.deepEqual(await tagQueue(),[],'Selecting a blind does not report a win');
   const refresh=a.locator('#round-cashout-reload');if(await refresh.isVisible())await refresh.click();
-  await a.locator('#round-cashout-amount').fill('5');await a.locator('#round-cashout-submit').click();await a.locator('#game-shop').waitFor();
+  await a.locator('#round-cashout-hands').fill('1');await a.locator('#round-cashout-submit').click();await a.locator('#game-shop').waitFor();
   assert.deepEqual(await tagQueue(),kind==='boss'?['tag_double']:[]);
   await a.locator('#game-shop-next').click();await a.waitForFunction(()=>document.querySelector('#blind-screen')?.dataset.mode==='select');
  }
@@ -152,7 +152,7 @@ try{
   await m.mouse.up();assert.notEqual(await m.locator('#setup-deck-dots input:checked').inputValue(),before,'Drag uses logical horizontal direction even when rotated');assert.equal(await raw(m),null);assert.equal(await writes(m),0);await m.screenshot({path:`${dir}/setup-${viewport.width}x${viewport.height}.png`});await mobile.context.close();
  }
  pass('landscape-and-rotated-mobile-fit-controls-and-normalize-drag',{physicalAndroid:false});
- const shot=await session({viewport:{width:1920,height:1200},touch:false}),s=shot.page;await setup(s);await deck(s,'blue');await s.locator('#setup-decks .deck-art[data-art-status=loaded]').waitFor();await s.locator('#setup-stakes .stake-art[data-art-status=loaded]').waitFor();const size=await s.locator('.run-setup-panel').boundingBox();assert.ok(Math.abs(size.width-960)<2&&Math.abs(size.height-960)<2,'Desktop panel matches the reference');await s.screenshot({path:dir+'/desktop.png'});await s.locator('#setup-seeded').check();await s.locator('#setup-seed').fill('BALATRO');await s.screenshot({path:dir+'/desktop-seeded.png'});await start(s);await s.locator('#blind-select-small').click();await s.locator('#round-cashout-amount').fill('5');await s.locator('#round-cashout-submit').click();await s.locator('#game-shop').waitFor();await s.locator('.blind-menu-link').click();await setup(s);await s.locator('#setup-tab-continue').click();assert.deepEqual(await s.locator('.setup-save-stats dd').allTextContents(),['1','1','$9','—']);await s.screenshot({path:dir+'/desktop-continue.png'});await shot.context.close();
+ const shot=await session({viewport:{width:1920,height:1200},touch:false}),s=shot.page;await setup(s);await deck(s,'blue');await s.locator('#setup-decks .deck-art[data-art-status=loaded]').waitFor();await s.locator('#setup-stakes .stake-art[data-art-status=loaded]').waitFor();const size=await s.locator('.run-setup-panel').boundingBox();assert.ok(Math.abs(size.width-960)<2&&Math.abs(size.height-960)<2,'Desktop panel matches the reference');await s.screenshot({path:dir+'/desktop.png'});await s.locator('#setup-seeded').check();await s.locator('#setup-seed').fill('BALATRO');await s.screenshot({path:dir+'/desktop-seeded.png'});await start(s);await s.locator('#blind-select-small').click();await s.locator('#round-cashout-hands').fill('2');await s.locator('#round-cashout-submit').click();await s.locator('#game-shop').waitFor();await s.locator('.blind-menu-link').click();await setup(s);await s.locator('#setup-tab-continue').click();assert.deepEqual(await s.locator('.setup-save-stats dd').allTextContents(),['1','1','$9','—']);await s.screenshot({path:dir+'/desktop-continue.png'});await shot.context.close();
  assert.deepEqual(report.pageErrors,[]);report.status='passed';await writeFile(dir+'/report.json',JSON.stringify(report,null,2));console.log(`PASS run setup: ${report.cases.length} groups`);
 }catch(error){report.status='failed';report.error=error.stack||String(error);await writeFile(dir+'/report.json',JSON.stringify(report,null,2));if(lastPage&&!lastPage.isClosed())await lastPage.screenshot({path:dir+'/failed.png'}).catch(()=>{});throw error;}
 finally{await browser?.close();server?.kill();}

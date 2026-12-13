@@ -108,7 +108,7 @@ try{
   await p.locator('[data-add-joker-id="joker"]').click();
   await p.locator('#owned-joker-add-submit').click();await p.locator('#owned-joker-add-dialog').waitFor({state:'hidden'});
   await p.locator('#blind-select-small').click();await p.locator('#round-cashout').waitFor({state:'visible'});
-  await p.locator('#round-cashout-amount').fill('4');await p.locator('#round-cashout-submit').click();
+  await p.locator('#round-cashout-hands').fill('1');await p.locator('#round-cashout-submit').click();
   await p.locator('#game-shop').waitFor({state:'visible'});
   await p.locator('[data-game-shop-kind="joker"][data-game-shop-empty="true"]').first().click();
   await p.locator('#shop-direct-picker [data-collection-category="joker"]').click();

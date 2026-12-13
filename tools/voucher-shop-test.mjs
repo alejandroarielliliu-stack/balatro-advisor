@@ -221,7 +221,7 @@ try{
  const rejectedCases=[
   {name:'historical-wrong-price',catalogId:'v_grabber',historicalPrice:7,money:40,jokerAfter:38,pattern:/precio|base|cobertura/i},
   {name:'historical-unknown-price',catalogId:'v_grabber',historicalPrice:null,money:40,jokerAfter:38,pattern:/precio|dato|desconocid/i},
-  {name:'unsupported-voucher',catalogId:'v_overstock_norm',money:40,jokerAfter:38,pattern:/implementad|cobertura|compatible/i},
+  {name:'unsupported-voucher',catalogId:'v_hieroglyph',money:40,jokerAfter:38,pattern:/implementad|cobertura|compatible/i},
   {name:'missing-prerequisite',catalogId:'v_nacho_tong',money:40,jokerAfter:38,pattern:/requer|requisito|primero|Agarrador|Grabber/i},
   {name:'insufficient-money',catalogId:'v_grabber',money:9,jokerAfter:7,pattern:/insuficiente|dinero|saldo/i}
  ];

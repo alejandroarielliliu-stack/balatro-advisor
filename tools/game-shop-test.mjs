@@ -179,7 +179,7 @@ try{
  await referenceBox('.blind-joker-tray',505,100,876,228);
  await referenceBox('.blind-card-small',520,362,326,838);
  const initialAdvisor=await advisorBounds(p);await enterCashout(p);assert.deepEqual(await advisorBounds(p),initialAdvisor,'Selecting a blind does not move or replace the advisor');
- const beforeCashout=await record(p),stationary=await shellBounds(p);await p.locator('#round-cashout-amount').fill('3');await p.locator('#round-cashout-submit').click();await shopReady(p);
+ const beforeCashout=await record(p),stationary=await shellBounds(p);await p.locator('#round-cashout-hands').fill('0');await p.locator('#round-cashout-submit').click();await shopReady(p);
  const entered=await record(p);assert.equal(entered.state.phase,'shop');assert.equal(entered.state.observed.money.value,7);assert.equal(entered.state.revision,beforeCashout.state.revision+1);assert.equal(entered.history.length,beforeCashout.history.length+1);assert.equal(entered.history.at(-1).progress.command.type,'record_cashout');
  assert.deepEqual(await shellBounds(p),stationary,'Opening the shop retains sidebar, tray and deck positions');assert.equal(await p.locator('#round-cashout').isVisible(),false);assert.equal(await p.locator('#game-shop').evaluate(element=>getComputedStyle(element).animationName),'none','Reduced motion opens the shop without the rise animation');
  assert.deepEqual(await advisorBounds(p),initialAdvisor,'The advisor keeps the same position and dimensions in selection, cashout and shop');
@@ -346,7 +346,7 @@ try{
  assert.equal(afterLeaveShop1.state.observed.shop.status,'unknown');
  assert.equal(afterLeaveShop1.state.anteVoucher.catalogId,'v_grabber');
  await cv.locator('#blind-select-big').click();await cv.locator('#round-cashout').waitFor({state:'visible'});
- await cv.locator('#round-cashout-amount').fill('4');await cv.locator('#round-cashout-submit').click();await shopReady(cv);
+ await cv.locator('#round-cashout-hands').fill('0');await cv.locator('#round-cashout-submit').click();await shopReady(cv);
  const bigShop=await record(cv);
  assert.equal(bigShop.state.anteVoucher,undefined);
  assert.equal(bigShop.state.observed.shop.value.voucherOffers.length,1);
@@ -361,7 +361,7 @@ try{
  // Leaving without buying and clearing the Boss Blind resets the voucher for Ante 2.
  await cv.locator('#game-shop-next').click();await cv.waitForFunction(()=>document.querySelector('#blind-screen')?.dataset.mode==='select');
  await cv.locator('#blind-select-boss').click();await cv.locator('#round-cashout').waitFor({state:'visible'});
- await cv.locator('#round-cashout-amount').fill('5');await cv.locator('#round-cashout-submit').click();await shopReady(cv);
+ await cv.locator('#round-cashout-hands').fill('0');await cv.locator('#round-cashout-submit').click();await shopReady(cv);
  const ante2Shop1=await record(cv);
  assert.equal(ante2Shop1.state.anteVoucher,undefined);
  assert.equal(ante2Shop1.state.observed.shop.status,'unknown','Clearing a Boss Blind does not carry over the previous Ante voucher');
@@ -372,7 +372,7 @@ try{
  const ante2Voucher=await observe(cv,'voucher','v_wasteful',10);
  await cv.locator('#game-shop-next').click();await cv.waitForFunction(()=>document.querySelector('#blind-screen')?.dataset.mode==='select');
  await cv.locator('#blind-select-small').click();await cv.locator('#round-cashout').waitFor({state:'visible'});
- await cv.locator('#round-cashout-amount').fill('3');await cv.locator('#round-cashout-submit').click();await shopReady(cv);
+ await cv.locator('#round-cashout-hands').fill('0');await cv.locator('#round-cashout-submit').click();await shopReady(cv);
  const ante2Shop2=await record(cv),carriedAnte2Id=ante2Shop2.state.observed.shop.value.voucherOffers[0].offerId;
  assert.equal(ante2Shop2.state.observed.shop.value.voucherOffers[0].catalogId,'v_wasteful');
  assert.notEqual(carriedAnte2Id,ante2Voucher);
@@ -468,7 +468,7 @@ try{
  // Real post-cashout shop with unknown consumables (—/2) clears ignoredOtherOffers once all 5 slots are filled:
  const fullNatural=await session(desktop,null,'reduce',false),fn=fullNatural.page;
  await start(fn);await enterCashout(fn);
- await fn.locator('#round-cashout-amount').fill('6');await fn.locator('#round-cashout-submit').click();await shopReady(fn);
+ await fn.locator('#round-cashout-hands').fill('3');await fn.locator('#round-cashout-submit').click();await shopReady(fn);
  await observe(fn,'joker','blueprint',10);
  await observe(fn,'joker','blueprint',10);
  await observe(fn,'voucher','v_reroll_surplus',10);
@@ -538,6 +538,39 @@ try{
  assert.equal(await ss.locator('[data-offer-preference]').count(),0);
  assert.equal(await raw(ss),freshAdviceRaw);
  await safeShop.context.close();pass('late-shop-response-does-not-replace-the-newer-recommendation');
+
+ // Free ($0) Celestial Pack + Mega Standard Pack (e.g. Coupon Tag) with a strong 32/32 team:
+ // must recommend opening the free Celestial Pack instead of holding.
+ const freePackSaved=JSON.parse(survivalShopFixture('A',500));
+ for(const st of [freePackSaved.state,freePackSaved.initialState]){
+  st.observed.money=known(28);
+  st.observed.shop=known({
+   shopId:'free-pack-shop',cardOffers:[],ignoredOtherOffers:[],
+   voucherOffers:[{offerId:'v-overstock',catalogId:'v_overstock_norm',price:known(10)}],
+   packOffers:[
+    {offerId:'p-std-mega',catalogId:'standard-mega',price:known(0),couponed:true},
+    {offerId:'p-cel-norm',catalogId:'celestial-normal',price:known(0),couponed:true},
+   ],
+  });
+ }
+ const freePackSession=await session(desktop,JSON.stringify(freePackSaved),'reduce',false),fp=freePackSession.page;
+ await continueRun(fp);
+ await preferredOffer(fp,'p-cel-norm');
+ await shopAdviceReady(fp);
+ assert.equal(await fp.locator('[data-offer-preference]').count(),1,'Only the free Celestial Pack receives the green highlight');
+ assert.equal(await fp.locator('#game-shop-next').getAttribute('data-advised-action'),null,'Siguiente ronda is not highlighted while a free pack remains');
+ assert.match(await fp.locator('.blind-speech strong').innerText(),/^Abre Paquete celestial$/i);
+ assert.match(await fp.locator('.blind-speech p').innerText(),/\$0/);
+ await fp.screenshot({path:dir+'/desktop-free-celestial-pack.png'});
+ // Redeeming Overstock ($10) works directly and immediately opens a 3rd shop card slot.
+ await beginPurchase(fp,'v-overstock');
+ await confirmPurchase(fp);
+ await shopReady(fp);
+ const afterOverstock=await record(fp);
+ assert.equal(afterOverstock.state.observed.money.value,18,'Overstock spends $10');
+ assert.ok(afterOverstock.state.observed.outOfScope.value.vouchers.includes('v_overstock_norm'));
+ assert.equal(await fp.locator('[data-game-shop-kind="joker"][data-game-shop-empty="true"]').count(),3,'Redeeming Overstock expands the shop card shelf to 3 slots');
+ await freePackSession.context.close();pass('free-celestial-pack-recommended-over-holding-and-standard-pack');
 
  // Three triggers from Hanging Chad make the sole king worth 65 Chips:
  // Joker reaches 325, and Photograph reaches 520.
@@ -914,7 +947,7 @@ try{
  const animated=await session(undefined,null,'no-preference'),a=animated.page;await start(a);await enterCashout(a);
  await a.locator('.blind-cards,#round-cashout').evaluateAll(async elements=>Promise.all(elements.flatMap(element=>element.getAnimations()).map(animation=>animation.finished.catch(()=>{}))));const beforeMotion=await shellBounds(a);
  await a.evaluate(()=>{window.__gameShopMotion=[];document.addEventListener('animationstart',event=>{if(!['round-cashout','game-shop'].includes(event.target.id))return;const animation=event.target.getAnimations().find(item=>item.animationName===event.animationName);if(!animation)return;animation.pause();window.__gameShopMotion.push(event.target.id);});});
- await a.locator('#round-cashout-amount').fill('3');await a.locator('#round-cashout-submit').click();await shopReady(a);await a.waitForFunction(()=>window.__gameShopMotion.includes('round-cashout')&&window.__gameShopMotion.includes('game-shop'));
+ await a.locator('#round-cashout-hands').fill('0');await a.locator('#round-cashout-submit').click();await shopReady(a);await a.waitForFunction(()=>window.__gameShopMotion.includes('round-cashout')&&window.__gameShopMotion.includes('game-shop'));
  const directions=await a.locator('#round-cashout,#game-shop').evaluateAll(elements=>elements.map(element=>{const animation=element.getAnimations()[0],duration=Number(animation.effect.getTiming().duration);animation.currentTime=duration*.25;const first=new DOMMatrix(getComputedStyle(element).transform).m42;animation.currentTime=duration*.75;const last=new DOMMatrix(getComputedStyle(element).transform).m42;return {id:element.id,first,last};}));
  assert.ok(directions.find(item=>item.id==='round-cashout').last>directions.find(item=>item.id==='round-cashout').first,'Cashout moves down');assert.ok(directions.find(item=>item.id==='game-shop').last<directions.find(item=>item.id==='game-shop').first,'Shop rises');assert.deepEqual(await shellBounds(a),beforeMotion,'Only panels move; sidebar, trays and deck remain fixed');await a.screenshot({path:dir+'/transition.png'});
  await a.locator('#round-cashout,#game-shop').evaluateAll(elements=>elements.forEach(element=>element.getAnimations().forEach(animation=>animation.finish())));await a.locator('#round-cashout').waitFor({state:'hidden'});assert.equal(await a.locator('#game-shop').isVisible(),true);

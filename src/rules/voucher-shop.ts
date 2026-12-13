@@ -77,6 +77,9 @@ export function applyVoucherPurchase(input:unknown,action:VoucherPurchaseAction,
   if(REROLL_VOUCHERS.some(id=>id===offer.catalogId))applyRerollVoucher(state);
   owned.push(offer.catalogId);
   if(offer.catalogId==='v_clearance_sale'||offer.catalogId==='v_liquidation')repriceShopOffers(state);
+  if(offer.catalogId==='v_crystal_ball'&&state.observed.jokerContext?.status==='known'&&state.observed.jokerContext.value.consumableSlots?.status==='known'){
+   state.observed.jokerContext.value.consumableSlots=valueFact(safe(state.observed.jokerContext.value.consumableSlots.value+1));
+  }
   if(roundField)state.observed.resources[roundField]=valueFact(safe(roundBefore+1));
   else if(effect.jokerSlots){
    // inventory already verified the old deck/voucher/negative-edition total.

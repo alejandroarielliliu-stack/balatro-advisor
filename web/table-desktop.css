@@ -44,8 +44,7 @@
 .blind-stage[data-layout="desktop"] .blind-stat b { font-size: 31px; }
 .blind-stage[data-layout="desktop"] .blind-stat.money b { font-size: 37px; }
 .blind-stage[data-layout="desktop"] .blind-stat.money .blind-money-prefix,
-.blind-stage[data-layout="desktop"] .blind-stat.money input.blind-money-input { font-size: 25px; }
-.blind-stage[data-layout="desktop"] .blind-stat.money button.blind-money-save { width: 26px; height: 26px; }
+.blind-stage[data-layout="desktop"] .blind-stat.money input.blind-money-input { font-size: 28px; }
 .blind-stage[data-layout="desktop"] .blind-hud-button {
   left: 10px;
   width: 67px;

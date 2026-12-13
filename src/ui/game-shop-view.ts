@@ -178,20 +178,22 @@ export function mountGameShop(stage:HTMLElement,options:GameShopOptions){
  }
  function paintAdvice(recommendation:ShopRecommendation|null,pending=false,allowManualFallback=false){
   section.setAttribute('aria-busy',String(pending));
-  const provisionalOffer=recommendation?.kind==='pack'?{offerId:recommendation.offerId,kind:'pack'}
+  const provisionalOffer=recommendation?.kind==='pack'&&!recommendation.free?{offerId:recommendation.offerId,kind:'pack'}
    :recommendation?.kind==='plan'?recommendation.visiblePurchase:undefined;
   for(const button of section.querySelectorAll<HTMLButtonElement>('[data-game-shop-offer]')){
-   const selected=recommendation?.kind==='buy'&&recommendation.offerId===button.dataset.gameShopOffer
-    &&recommendation.offerKind===button.dataset.gameShopKind;
+   const selected=(recommendation?.kind==='buy'&&recommendation.offerId===button.dataset.gameShopOffer
+    &&recommendation.offerKind===button.dataset.gameShopKind)
+    ||(recommendation?.kind==='pack'&&recommendation.free===true&&recommendation.offerId===button.dataset.gameShopOffer
+     &&button.dataset.gameShopKind==='pack');
    const conditional=provisionalOffer?.offerId===button.dataset.gameShopOffer
     &&provisionalOffer?.kind===button.dataset.gameShopKind;
    button.title=button.dataset.offerDescription??button.dataset.offerName??'';
    button.removeAttribute('data-offer-preference');
    button.removeAttribute('aria-description');
-   if(selected&&recommendation?.kind==='buy'){
+   if(selected&&recommendation){
     button.dataset.offerPreference='compared';
     button.title=recommendation.reason;
-    button.setAttribute('aria-description','Compra recomendada. '+recommendation.reason);
+    button.setAttribute('aria-description',(recommendation.kind==='pack'?'Sobre gratis recomendado. ':'Compra recomendada. ')+recommendation.reason);
    }else if(conditional&&recommendation){
     button.dataset.offerPreference='conditional';
     button.title=recommendation.reason;

@@ -14,10 +14,10 @@ const fixture=()=>success(parseState(readFileSync(new URL('../../examples/shop-p
 const withVouchers=(ids:string[])=>{const s=fixture();s.observed.outOfScope=known({vouchers:ids,consumables:[],pendingTags:[],otherModifiers:[]});return s;};
 const cards=['AS','AH','KS','KH','QS','QH','JS','JH','10S','10H','9S','9H'];
 test('Vales documentales se pueden transcribir sin activar reglas H2, con requisitos y IDs válidos',()=>{
- assert.equal(cataloguedVouchers(['v_tarot_merchant']),true);
+ assert.equal(cataloguedVouchers(['v_hieroglyph']),true);
  assert.equal(cataloguedVouchers(['v_telescope','v_observatory']),true);
- for(const ids of [['v_observatory'],['unknown'],['v_tarot_merchant','v_tarot_merchant']])assert.equal(cataloguedVouchers(ids),false);
- assert.equal(supportedVouchers(['v_tarot_merchant']),false);
+ for(const ids of [['v_observatory'],['unknown'],['v_hieroglyph','v_hieroglyph']])assert.equal(cataloguedVouchers(ids),false);
+ assert.equal(supportedVouchers(['v_hieroglyph']),false);
  const state=withVouchers(['v_telescope','v_observatory']),before=structuredClone(state);
  assert.equal(parseState(JSON.stringify(state)).ok,true);
  assert.equal(applyShopAction(state,{type:'hold'},{expectedRevision:state.revision,updatedAt:state.updatedAt}).ok,false);
