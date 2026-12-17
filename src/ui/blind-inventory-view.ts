@@ -14,6 +14,7 @@ import type {CollectionEntry} from './collection-data.js';
 import {consumableLabel} from './consumable-labels.js';
 import {createJokerPickerGallery,jokerPickerCatalogId} from './joker-picker-gallery.js';
 import {tarotCardButton} from './tarot-view.js';
+import {setBalatroEntityText} from './balatro-text.js';
 
 type Binding=Pick<GameState,'runId'|'revision'>;
 type OwnedConsumable=Extract<NonNullable<Extract<GameState['observed']['jokerContext'],{status:'known'}>['value']['consumables']>,{status:'known'}>['value'][number];
@@ -41,6 +42,8 @@ export interface AddOwnedJokerDialogOptions {
 
 export interface OwnedConsumablesDialogOptions {
  initialInstanceId?:string|undefined;
+ initialTargetTarotId?:string|undefined;
+ openCatalogDirectly?:boolean|undefined;
  snapshot():{state:GameState|null;writable:boolean;dirty:boolean};
  changeConsumables(operations:ConsumableOperation[],binding:Binding):string|null;
  sellConsumable(instanceId:string,binding:Binding):string|null;
@@ -422,10 +425,10 @@ export function openOwnedConsumablesDialog(options:OwnedConsumablesDialogOptions
 
  const initialHash=location.hash;
  let editingId:string|null=null;
- let targetTarotId:string|null=null;
+ let targetTarotId:string|null=options.initialTargetTarotId??null;
  let selectedTargetCards=new Set<string>();
  let kind:OwnedConsumable['kind']='tarot';
- let catalogBinding:Binding|undefined;
+ let catalogBinding:Binding|undefined=options.openCatalogDirectly?{runId:initial.runId,revision:initial.revision}:undefined;
  let chosen:CollectionEntry|undefined;
  let stagedBinding:Binding|undefined;
  let staged:OwnedConsumable[]=[];
@@ -502,7 +505,9 @@ export function openOwnedConsumablesDialog(options:OwnedConsumablesDialogOptions
    portrait.append(art);
    const form=el('form','','owned-consumable-add');
    form.id='owned-consumable-add-form';
-   form.append(el('p',entry.description,'owned-consumable-description'));
+   const descEl=el('p','','owned-consumable-description');
+   setBalatroEntityText(descEl,entry.id,entry.description,{surface:'dark'});
+   form.append(descEl);
    const fields=el('div','','owned-consumable-add-fields');
    const edition=el('select');
    edition.id='owned-consumable-edition-select';
@@ -609,8 +614,6 @@ export function openOwnedConsumablesDialog(options:OwnedConsumablesDialogOptions
     if(!heldIds){
      const handProblem=options.confirmTarot({type:'observe_round_hand',cardIds:picked});
      if(handProblem){errorMessage=handProblem;render();return;}
-     document.getElementById('confirmation')?.addEventListener('close',()=>{if(dialog.open)render();},{once:true});
-     return;
     }
     const problem=options.confirmTarot({type:'use_tarot',instanceId:tarot.instanceId,targetCardIds:picked});
     if(problem){errorMessage=problem;render();return;}

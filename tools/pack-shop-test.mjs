@@ -258,12 +258,15 @@ try{
  await spectralPicker.locator('#pack-card-next').click();
  await spectralPicker.locator('[data-pack-card-choice="c_hex"]').click();
  await spectralPicker.waitFor({state:'hidden'});
- await observe(e);
+ await e.locator('#pack-observe').click();
+ assert.equal(await e.locator('#confirmation').isVisible(),false,'T13: Active #pack observe commits directly without confirmation');
  saved=await record(e);content=saved.state.phaseData.context.contents.value;
  assert.deepEqual(content.map(card=>[card.kind,card.catalogId]),[['spectral','c_aura'],['spectral','c_hex']]);
  assert.deepEqual(saved.state.observed.deck,spectralFixture.state.observed.deck);
  assert.equal(await e.locator(`[data-pack-choose="${content[0].entryId}"]`).isDisabled(),true);
- await skip(e);saved=await record(e);assert.equal(saved.state.phase,'shop');assert.equal(saved.state.observed.money.value,16);
+ await e.locator('#pack-skip').click();
+ assert.equal(await e.locator('#confirmation').isVisible(),false,'T13: Active #pack skip commits directly without confirmation');
+ saved=await record(e);assert.equal(saved.state.phase,'shop');assert.equal(saved.state.observed.money.value,16);
  pass('spectral-observes-a-batched-hand-and-leaves-effects-pending',{cards:8,money:16,phase:'shop'},{cards:handIds.length,money:16,phase:'shop'});await spectral.context.close();
 
  // 11. Illegal pack branches are explicit and preserve the complete record.

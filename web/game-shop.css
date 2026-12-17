@@ -11,20 +11,20 @@
 .game-shop-voucher-well{grid-column:1/3;grid-row:2;width:267px;border-color:#3b5054;background:#182d31;padding:5px 5px 3px 24px}
 .game-shop-pack-well{grid-column:1/3;grid-row:2;margin-left:273px;background:#32494f;border-color:#3d5357;padding:5px 1px 3px}
 .game-shop-shelf{min-width:100%;width:max-content;height:100%;display:flex;align-items:center;justify-content:space-evenly;gap:11px;padding:8px 2px 4px}
-.game-shop-offer{position:relative;display:flex;align-items:center;justify-content:center;width:108px;height:142px;flex:0 0 auto;border:0;border-radius:7px;background:transparent;box-shadow:none;padding:0;color:#f1f1dc;font-family:'Balatro Pixel',monospace;cursor:pointer}
+.game-shop-offer{position:relative;display:flex;align-items:center;justify-content:center;width:91px;height:122px;flex:0 0 auto;border:0;border-radius:7px;background:transparent;box-shadow:none;padding:0;color:#f1f1dc;font-family:'Balatro Pixel',monospace;cursor:pointer}
 .game-shop-offer:not(.game-shop-empty):hover{background:transparent}.game-shop-offer:focus-visible{outline:3px solid #ffd375;outline-offset:2px}
-.game-shop-offer-art{display:block;width:91px;height:122px;filter:drop-shadow(2px 3px #162c2f88)}
+.game-shop-offer-art{display:block;position:relative;width:91px;height:122px;filter:drop-shadow(2px 3px #162c2f88)}
 .game-shop-offer-art .joker-art{display:block;width:142px;height:190px;transform:scale(.641);transform-origin:top left}
 .game-shop-offer-art .voucher-art,.game-shop-offer-art .booster-art{transform:scale(1.82);transform-origin:top left}
-.game-shop-price-tag{position:absolute;left:50%;top:-7px;transform:translateX(-50%);z-index:1;min-width:50px;max-width:110px;padding:4px 7px 3px;background:#273b40;border:3px solid #1b2d31;border-radius:9px;color:#f5c44e;text-shadow:1px 2px #263131;font:26px/1 'Balatro Pixel',monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.game-shop-pack-well .game-shop-offer{height:159px;width:109px}.game-shop-pack-well .game-shop-offer-art{width:94px;height:133px}.game-shop-pack-well .game-shop-offer-art .booster-art{transform:scale(1.88)}
+.game-shop-price-tag{position:absolute;left:50%;top:-14px;transform:translateX(-50%);z-index:3;min-width:50px;max-width:110px;padding:4px 7px 3px;background:#273b40;border:3px solid #1b2d31;border-radius:9px;color:#f5c44e;text-shadow:1px 2px #263131;font:26px/1 'Balatro Pixel',monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.game-shop-pack-well .game-shop-offer{height:133px;width:94px}.game-shop-pack-well .game-shop-offer-art{width:94px;height:133px}.game-shop-pack-well .game-shop-offer-art .booster-art{transform:scale(1.88)}
 .game-shop-extra { position:relative; flex:0 0 auto; --extra-offer-lift:27px; }
 .game-shop-extra>.game-shop-offer { transition:transform .16s ease; }
 .game-shop-extra.is-selected { z-index:2; }
 .game-shop-extra.is-selected>.game-shop-offer { transform:translateY(calc(-1 * var(--extra-offer-lift))); }
 .game-shop-extra-actions {
   position:absolute; top:calc(100% - var(--extra-offer-lift) + 1px); left:50%; transform:translateX(-50%);
-  display:flex; align-items:center; gap:4px; width:max-content;
+  z-index:6; display:flex; align-items:center; gap:4px; width:max-content;
 }
 .game-shop-extra-actions button {
   display:grid; place-items:center; min-height:26px; padding:0 6px; border:0; border-radius:4px;
@@ -35,7 +35,7 @@
 .game-shop-extra-actions .game-shop-extra-tool { width:18px; padding:0; background:#354a4d; font:14px/1 system-ui,sans-serif; }
 .game-shop-extra-tool:hover:enabled { background:#557073; }
 .game-shop-extra-actions button:focus-visible { outline:2px solid #ffd375; outline-offset:2px; }
-.game-shop-extra-actions button:disabled { background:#3c4648; color:#bcc5bf; box-shadow:none; cursor:default; }
+.game-shop-extra-actions button:disabled { background:#2f4045; color:#c8d2cc; border:1px solid #596f73; box-shadow:0 2px #142225; opacity:1; cursor:default; }
 @media(prefers-reduced-motion:reduce) { .game-shop-extra>.game-shop-offer { transition:none; } }
 .game-shop-voucher-well:not(:has(.game-shop-shelf>:nth-child(3))),
 .game-shop-pack-well:not(:has(.game-shop-shelf>:nth-child(3))) { overflow:visible; }
@@ -87,6 +87,7 @@
     width: 86px;
     height: 115px;
   }
+  .game-shop-direct-art { --collection-art-width: 86px; }
   .game-shop-offer-art .joker-art { transform: scale(.606); }
   .game-shop-offer-art .voucher-art { transform: scale(1.72); }
   .game-shop-pack-well .game-shop-offer, .game-shop-pack-well .game-shop-offer-art {
@@ -131,24 +132,25 @@
   .game-shop-reroll > b { font-size: 30px; }
   .game-shop-voucher-well { width: 43%; padding: 4px 4px 2px 22px; }
   .game-shop-pack-well { margin-left: calc(43% + 8px); }
-  .game-shop-pack-well .game-shop-offer { width: 102px; height: 150px; }
+  .game-shop-pack-well .game-shop-offer { width: 89px; height: 126px; }
   .game-shop-pack-well .game-shop-offer-art { width: 89px; height: 126px; }
   .game-shop-pack-well .game-shop-offer-art .booster-art { transform: scale(1.78); }
+  .game-shop-direct-art { --collection-art-width: 91px; }
 }
 .game-shop-offer[data-offer-preference] {
   --offer-edge: #4df294;
   outline: 3px solid var(--offer-edge);
-  outline-offset: 3px;
-  border-radius: 9px;
-  box-shadow: 0 0 0 2px #102a22, 0 0 14px #4df29466;
+  outline-offset: 2px;
+  border-radius: 7px;
+  box-shadow: 0 0 14px #4df29466;
 }
 .game-shop-offer[data-offer-preference="conditional"] {
-  outline-style: dashed;
+  outline-style: solid;
+  --offer-edge: #4df294dd;
+  box-shadow: 0 0 11px #4df29455;
 }
 .game-shop-offer[data-offer-preference] .game-shop-offer-art {
-  filter: drop-shadow(2px 0 var(--offer-edge)) drop-shadow(-2px 0 var(--offer-edge))
-    drop-shadow(0 2px var(--offer-edge)) drop-shadow(0 -2px var(--offer-edge))
-    drop-shadow(2px 3px #162c2f88);
+  filter: drop-shadow(2px 3px #162c2f88);
 }
 .game-shop-controls button[data-advised-action] {outline:3px solid #4df294;outline-offset:3px}
 @media (forced-colors: active) {

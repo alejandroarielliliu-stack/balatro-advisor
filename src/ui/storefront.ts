@@ -19,6 +19,7 @@ import type {ShopAlternativesReport} from '../advisor/shop-alternatives.js';
 import {mountShopComparison} from './shop-comparison-view.js';
 import {currentShopPlan,openShopPlan} from './shop-plan-view.js';
 import {observedRerollQuote} from '../rules/reroll-quote.js';
+import {setBalatroEntityText,setJokerBalatroText} from './balatro-text.js';
 
 const el=<K extends keyof HTMLElementTagNameMap>(tag:K,text='',cl='')=>{const e=document.createElement(tag);e.textContent=text;e.className=cl;return e;};
 const known=<T>(value:T)=>({status:'known' as const,source:'manual' as const,value});
@@ -223,7 +224,7 @@ export function mountCandidates(host:HTMLElement,preview:PreviewRenderer,replace
    }
    price.update(calculatedAmount,calculatedCoupon?'La etiqueta deja esta oferta gratis.':quote.reason);
   };
-  const updateDescription=()=>{const v=VOUCHER_CATALOG.find(v=>v.id===select.value),p=BOOSTER_CATALOG.find(p=>p.id===select.value);description.textContent=kind==='voucher'?v?.description??'':kind==='pack'&&p?`${p.offered} cartas · elige ${p.choose}. Contenido desconocido antes de abrir.`:'Efecto sin valoración automática en esta entrega.';};
+  const updateDescription=()=>{const v=VOUCHER_CATALOG.find(v=>v.id===select.value),p=BOOSTER_CATALOG.find(p=>p.id===select.value);if(kind==='voucher'&&v)setBalatroEntityText(description,v.id,v.description,{inline:true,surface:'dark'});else if(kind==='pack'&&p)setBalatroEntityText(description,p.id,`${p.offered} cartas · elige ${p.choose}.`,{inline:true,surface:'dark'});else description.textContent='Efecto sin valoración automática en esta entrega.';};
   editor.append(el('p',kind!=='other'?'Guardar la oferta no compra el artículo. Confirma solo lo que hiciste en Balatro.':'Solo consulta en esta sesión; no registra compras de estos artículos.','muted'));
   const error=el('p','','error');error.id='store-item-error';error.setAttribute('role','status');
   const save=el('button',old?'Guardar oferta':'Registrar oferta',old?'secondary':'');save.id='store-item-save';save.type='button';
@@ -233,7 +234,7 @@ export function mountCandidates(host:HTMLElement,preview:PreviewRenderer,replace
    updatePrice();if(kind==='other')return;refreshAdvice();
    const probe=(kind==='pack'?decision?.packActions:decision?.voucherActions)?.find(v=>v.optionId===offerId);
    const oldId=old&&('catalogId'in old?old.catalogId:'family'in old?old.family+'-'+old.size:undefined);
-   const saved=!!old&&select.value===oldId&&calculatedAmount===old.price;
+   const saved=!!old&&select.value===oldId&&(calculatedAmount===old.price||old.price!==null);
    const reason=!saved?'Guarda la oferta antes de confirmar la compra.':context?.status?.()??(!(kind==='pack'?context?.confirmPack:context?.confirmVoucher)?'La confirmación no está disponible.':probe?.confirmation!=='explicit_confirmation_required'?(probe?.errors.map(e=>e.message).join(' ')||'Revisa los datos de esta oferta.'):null);
    localDisabled(confirmed,!!reason);confirmationNote.textContent=reason??'Compra provisional por inspección del ejecutable; falta contraste en partida.';
    consequences.replaceChildren();if(probe?.consequences&&saved)consequences.append(renderImmediateConsequences(probe.consequences));context?.controlsChanged?.();
@@ -268,7 +269,7 @@ export function mountCandidates(host:HTMLElement,preview:PreviewRenderer,replace
   for(const c of candidates){const card=el('article','','candidate-card');card.dataset.candidate=c.joker.id;card.dataset.offerId=c.offerId;const hero=el('div','','candidate-hero'),info=el('div','','candidate-info'),cost=el('small',`$${c.price??'?'}`,'store-joker-price');info.append(el('h4',c.joker.names.es),cost);hero.append(jokerArt(c.joker.id,c.joker.names.es),info);
    const select=el('select');select.setAttribute('aria-label','Reemplazo para '+c.joker.names.es);const empty=el('option','Comprar sin vender');empty.value='';select.append(empty);for(const r of replacements()){const o=el('option','Vender '+r.name);o.value=r.id;select.append(o);}if(host.isConnected&&!replacements().some(r=>r.id===c.sellId))c.sellId='';select.value=c.sellId;
    const remove=write(el('button','×','candidate-remove'));remove.type='button';remove.setAttribute('aria-label','Quitar candidato');remove.title='Quitar oferta';remove.onclick=()=>{observe(()=>candidates.splice(candidates.indexOf(c),1));render(true);};
-   const details=el('dialog','','candidate-dialog');details.setAttribute('aria-label',c.joker.names.es);const close=el('button','Cerrar','secondary');close.type='button';close.onclick=()=>details.close();const head=el('div','','section-title');head.append(el('h2',c.joker.names.es),close);const detailHero=el('div','','candidate-detail-hero'),detailArt=el('span','','candidate-detail-art');detailArt.append(jokerArt(c.joker.id,c.joker.names.es));detailHero.append(detailArt,el('p',c.joker.localization.es.description));
+   const details=el('dialog','','candidate-dialog');details.setAttribute('aria-label',c.joker.names.es);const close=el('button','Cerrar','secondary');close.type='button';close.onclick=()=>details.close();const head=el('div','','section-title');head.append(el('h2',c.joker.names.es),close);const detailHero=el('div','','candidate-detail-hero'),detailArt=el('span','','candidate-detail-art'),desc=el('p');setJokerBalatroText(desc,c.joker,'es',{surface:'dark'});detailArt.append(jokerArt(c.joker.id,c.joker.names.es));detailHero.append(detailArt,desc);
    const price=calculatedPrice('store-price-'+c.offerId),edition=el('select');edition.dataset.write='';edition.id='store-edition-'+c.offerId;edition.setAttribute('aria-label','Edición de la oferta');for(const [id,label] of [['base','Base'],['foil','Laminada'],['holographic','Holográfica'],['polychrome','Policroma'],['negative','Negativa'],['unknown','Desconocida']]){const o=el('option',label);o.value=id!;edition.append(o);}edition.value=c.edition;const resultHost=el('div');
    const confirmed=write(el('button',c.sellId?'Vendí y compré':'Compré'));confirmed.type='button';confirmed.dataset.shopConfirm=c.offerId;const confirmNote=el('small','','muted');confirmNote.id='shop-confirm-note-'+c.offerId;confirmNote.setAttribute('role','status');confirmed.setAttribute('aria-describedby',confirmNote.id);
    const refreshConfirm=()=>{confirmed.textContent=c.sellId?'Vendí y compré':'Compré';const reason=context?.status?.();localDisabled(confirmed,!context?.confirm||!!reason);confirmNote.textContent=reason??'Registra solo si ya lo hiciste en el juego.';context?.controlsChanged?.();};

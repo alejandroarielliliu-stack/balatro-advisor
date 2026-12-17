@@ -7,6 +7,9 @@ import {jokerArt,loadJokerCatalog as catalog,resizeCollectionStage} from './coll
 import {COLLECTION_EDITIONS,collectionArt} from './collection-data.js';
 import {createJokerPickerGallery,jokerPickerCatalogId} from './joker-picker-gallery.js';
 import {jokerStickerArt} from './joker-sticker-art.js';
+import {formatObservedCounterMarkup,renderBalatroText,renderJokerBalatroText} from './balatro-text.js';
+import {showBalatroTooltip} from './balatro-tooltip.js';
+import type {BalatroTooltipBadge} from './balatro-tooltip.js';
 
 export interface ShopJokerDraft {
  offerId:string;catalogId:string;price:number|null;edition:string;stickers:string[];
@@ -30,16 +33,41 @@ const button=(text:string,className:string,click:()=>void)=>{
 };
 const specsFor=(id:string):Record<string,CounterSpec>=>id==='green_joker'?{greenMult:{label:'Mult actual',initial:0,min:0}}:counterSpecs(id);
 
-function jokerInfo(joker:JokerReference,offer:ShopJokerDraft){
- const info=element('div','','shop-joker-info'),name=element('h2',joker.names.es),description=element('p',joker.localization.es.description.replace(/\((?:Actualmente|Currently)[^)]*\)/gi,'').replace('cualquierpaquete','cualquier paquete').trim(),'shop-joker-description');
+function jokerCounterMarkup(offer:ShopJokerDraft):string[] {
  const defaults=offer.catalogId==='green_joker'?{greenMult:{status:'known' as const,source:'manual' as const,value:0}}:initialCounters(offer.catalogId);
- const counters={...defaults,...offer.counters},values=Object.entries(specsFor(offer.catalogId)).flatMap(([key,spec])=>{
+ const counters={...defaults,...offer.counters};
+ return Object.entries(specsFor(offer.catalogId)).flatMap(([key,spec])=>{
   const fact=counters[key];if(fact?.status!=='known')return [];
-  if(key==='x100')return [`Actualmente ×${(fact.value/100).toLocaleString('es')} Mult`];
-  if(key==='mult'||key==='greenMult')return [`Actualmente +${fact.value} Mult`];
-  return [`${spec.label}: ${fact.value}`];
+  return [formatObservedCounterMarkup(key,spec.label,fact.value)];
  });
- if(values.length)description.append(element('span','('+values.join(' · ')+')','shop-joker-current'));
+}
+
+function jokerBadges(joker:JokerReference,offer:ShopJokerDraft):BalatroTooltipBadge[] {
+ const badges:BalatroTooltipBadge[]=[];
+ const rarityTone=`rarity${Math.max(1,Math.min(4,joker.rarity))}` as BalatroTooltipBadge['tone'];
+ badges.push({label:rarityNames[joker.rarity]??'',tone:rarityTone,rarity:joker.rarity});
+ if(offer.edition&&offer.edition!=='base'&&offer.edition!=='unknown'&&editions[offer.edition]){
+  badges.push({label:editions[offer.edition]!,tone:'edition'});
+ }
+ for(const st of offer.stickers){
+  if((st==='eternal'||st==='perishable'||st==='rental')&&stickerNames[st]){
+   badges.push({label:stickerNames[st]!,tone:st});
+  }
+ }
+ return badges;
+}
+
+function jokerInfo(joker:JokerReference,offer:ShopJokerDraft){
+ const info=element('div','','shop-joker-info'),name=element('h2',joker.names.es),description=element('p','','shop-joker-description');
+ description.dataset.balatroSurface='light';
+ description.append(renderJokerBalatroText(joker,'es',{stripCurrentLine:true,surface:'light'}));
+ const counterLines=jokerCounterMarkup(offer);
+ if(counterLines.length){
+  const current=element('span','','shop-joker-current');
+  current.dataset.balatroSurface='light';
+  current.append(renderBalatroText(counterLines,undefined,{inline:true,surface:'light'}));
+  description.append(current);
+ }
  const rarity=element('span',rarityNames[joker.rarity]??'','shop-joker-rarity');rarity.dataset.rarity=String(joker.rarity);
  info.append(name,description,rarity);return info;
 }
@@ -48,24 +76,47 @@ function jokerInfo(joker:JokerReference,offer:ShopJokerDraft){
 let stopActivePreview:(()=>void)|undefined;
 export function previewShopJoker(offer:ShopJokerDraft,trigger:HTMLElement):()=>void {
  stopActivePreview?.();
- let active=true,preview:HTMLElement|undefined;
+ let active=true,stopTooltip:(()=>void)|undefined;
  void catalog().then(data=>{
   if(!active||!trigger.isConnected||document.getElementById('shop-joker-inline'))return;
   const joker=data.jokers.find(item=>jokerPickerCatalogId(item)===offer.catalogId);if(!joker)return;
-  preview=jokerInfo(joker,offer);preview.classList.add('shop-joker-preview');preview.id='shop-joker-preview';preview.setAttribute('role','tooltip');
-  trigger.setAttribute('aria-describedby',preview.id);trigger.parentElement?.append(preview);
+  const body=document.createDocumentFragment();
+  body.append(renderJokerBalatroText(joker,'es',{stripCurrentLine:true,surface:'light'}));
+  const counterLines=jokerCounterMarkup(offer);
+  if(counterLines.length){
+   const current=element('span','','shop-joker-current');
+   current.dataset.balatroSurface='light';
+   current.append(renderBalatroText(counterLines,undefined,{inline:true,surface:'light'}));
+   body.append(current);
+  }
+  stopTooltip=showBalatroTooltip(trigger,{
+   id:'shop-joker-preview',
+   title:joker.names.es,
+   body,
+   badges:jokerBadges(joker,offer),
+   className:'shop-joker-info shop-joker-preview',
+   kind:'joker',
+   preferredSide:'left',
+  });
  }).catch(()=>{/* A failed preview never blocks selecting or recording an offer. */});
- const stop=()=>{active=false;preview?.remove();trigger.removeAttribute('aria-describedby');if(stopActivePreview===stop)stopActivePreview=undefined;};
+ const stop=()=>{active=false;stopTooltip?.();stopTooltip=undefined;if(stopActivePreview===stop)stopActivePreview=undefined;};
  stopActivePreview=stop;return stop;
 }
 
 /** Gallery choices record base offers; existing offers are edited on their shelf. */
+let cleanupActiveInline:((restoreFocus:boolean)=>void)|undefined;
 export function openShopJokerPicker(options:ShopJokerPickerOptions,trigger?:HTMLElement):void {
  stopActivePreview?.();
  const inline=!!options.offer&&!!trigger;
  if(!inline&&document.getElementById('shop-joker-picker'))return;
  const previous=document.getElementById('shop-joker-inline') as HTMLDialogElement|null;
- const same=previous?.open&&previous.dataset.offerId===options.offer?.offerId;previous?.close();if(inline&&same)return;
+ const same=previous?.open&&previous.dataset.offerId===options.offer?.offerId;
+ if(previous){
+  if(previous.open)previous.close();
+  cleanupActiveInline?.(Boolean(inline&&same));
+  previous.remove();
+ }
+ if(inline&&same)return;
  const dialog=element('dialog','',inline?'shop-joker-inline':'shop-joker-picker');dialog.id=inline?'shop-joker-inline':'shop-joker-picker';
  if(options.offer)dialog.dataset.offerId=options.offer.offerId;
  dialog.setAttribute('aria-label','Comodines de la tienda');
@@ -248,15 +299,22 @@ export function openShopJokerPicker(options:ShopJokerPickerOptions,trigger?:HTML
  }
  dialog.addEventListener('cancel',event=>{if(modifier){event.preventDefault();modifier=null;renderDetail();}});
  dialog.addEventListener('click',event=>{if(dialog.dataset.mode==='detail'&&(event.target===dialog||event.target===stage||event.target===panel))dialog.close();});
- dialog.addEventListener('close',()=>{
+ let cleanedUp=false;
+ const cleanup=(restoreFocus:boolean)=>{
+  if(cleanedUp)return;
+  cleanedUp=true;
+  if(cleanupActiveInline===inlineCleanup)cleanupActiveInline=undefined;
   modifierPicker?.close();
   window.removeEventListener('resize',resize);window.removeEventListener('hashchange',onRoute);document.removeEventListener('pointerdown',outside);document.removeEventListener('keydown',escape);dialog.remove();
   const wrapper=trigger?.closest('.game-shop-joker');if(!wrapper?.querySelector('dialog[open]'))wrapper?.classList.remove('is-selected');
-  if(location.hash!==initialHash)return;
+  if(!restoreFocus||location.hash!==initialHash)return;
   const fallback=document.querySelector<HTMLElement>(`[data-game-shop-offer="${CSS.escape(draft.offerId)}"]`)??document.querySelector<HTMLElement>('[data-game-shop-kind="joker"][data-game-shop-empty="true"]');
   const target=trigger?.isConnected?trigger:fallback;
   if(target?.getClientRects().length)target.focus({preventScroll:true});
- },{once:true});
+ };
+ const inlineCleanup=(restoreFocus:boolean)=>cleanup(restoreFocus);
+ if(inline)cleanupActiveInline=inlineCleanup;
+ dialog.addEventListener('close',()=>cleanup(true),{once:true});
  const outside=(event:PointerEvent)=>{if(inline&&!modifierPicker?.open&&!dialog.contains(event.target as Node)&&!trigger?.contains(event.target as Node))dialog.close();};
  const escape=(event:KeyboardEvent)=>{if(inline&&event.key==='Escape'&&!modifierPicker?.open){event.preventDefault();if(modifier){modifier=null;renderDetail();}else dialog.close();}};
  if(inline){trigger!.parentElement!.append(dialog);trigger!.closest('.game-shop-joker')?.classList.add('is-selected');dialog.show();document.addEventListener('pointerdown',outside);document.addEventListener('keydown',escape);}

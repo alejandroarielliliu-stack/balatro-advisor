@@ -117,8 +117,39 @@ test('RUN01b Egg/Gift, historial, objetivos y debuffs antiguos no sobreviven com
   const result=apply(apply(state,{type:'enter_round'}).state,{type:'report_result',outcome:'won'}).state;
   assert.equal(result.observed.deck.status,'unknown');assert.equal(result.observed.jokers.status,'known');if(result.observed.jokers.status==='known')assert.equal(result.observed.jokers.value[1]!.sellValue.status,'unknown');
   assert.equal(result.observed.jokerContext?.status,'known');if(result.observed.jokerContext?.status==='known'){
-    assert.equal(result.observed.jokerContext.value.handCounts?.pair?.status,'unknown');assert.equal(result.observed.jokerContext.value.consumables?.status,'unknown');assert.deepEqual(result.observed.jokerContext.value.blindsSkipped,known(2));assert.deepEqual(result.observed.jokerContext.value.startingDeckSize,known(52));
+    assert.deepEqual(result.observed.jokerContext.value.handCounts?.pair,known(4));assert.equal(result.observed.jokerContext.value.roundHandCounts?.pair?.status,'unknown');assert.equal(result.observed.jokerContext.value.consumables?.status,'unknown');assert.deepEqual(result.observed.jokerContext.value.blindsSkipped,known(2));assert.deepEqual(result.observed.jokerContext.value.startingDeckSize,known(52));
   }
+});
+
+test('T09 vale de tienda persiste en el mismo ante, se invalida al vencer al jefe y no persiste vale extra de etiqueta',()=>{
+  let s=success(createNewRun({runId:'t09-vouchers',updatedAt:time,deckId:'red',profileConfirmed:true}));
+  s=apply(s,{type:'enter_round'}).state;
+  s=apply(s,{type:'record_cashout',amount:4,jokerUpdates:[]}).state; // Shop after Ante 1 Small (Ante 1 voucher cycle)
+  s.observed.shop=known({shopId:'shop-a1-small',cardOffers:[],voucherOffers:[{offerId:'v-a1',catalogId:'v_grabber',price:known(10)}],ignoredOtherOffers:[]});
+  s=apply(s,{type:'leave_shop'}).state;
+  assert.equal(s.anteVoucher?.ante,1);assert.equal(s.anteVoucher?.catalogId,'v_grabber');
+  // Ante 1 Big -> shop restores Ante 1 unbought voucher
+  s=apply(s,{type:'enter_round'}).state;
+  s=apply(s,{type:'record_cashout',amount:5,jokerUpdates:[]}).state;
+  assert.equal(s.observed.shop.status,'known');
+  if(s.observed.shop.status==='known')assert.equal(s.observed.shop.value.voucherOffers?.[0]?.catalogId,'v_grabber');
+  // Add a Voucher Tag bonus voucher in this shop; leaving must keep only the base Ante voucher
+  if(s.observed.shop.status==='known')s.observed.shop.value.voucherOffers?.push({offerId:'tag-voucher:bonus',catalogId:'v_seed_money',price:known(10)});
+  s=apply(s,{type:'leave_shop'}).state;
+  assert.equal(s.anteVoucher?.catalogId,'v_grabber');
+  // Defeating Ante 1 Boss immediately invalidates Ante 1 voucher (post-Boss shop is Ante 2 cycle!)
+  s=apply(s,{type:'enter_round'}).state;
+  s=apply(s,{type:'record_cashout',amount:6,jokerUpdates:[]}).state;
+  assert.equal(s.anteVoucher,undefined);
+  assert.equal(s.observed.shop.status,'unknown','Post-Boss shop does NOT carry Ante 1 unbought voucher');
+  // Observing Ante 2's voucher in the post-Boss shop carries it into Ante 2 Small shop!
+  s.observed.shop=known({shopId:'shop-a2-postboss',cardOffers:[],voucherOffers:[{offerId:'v-a2',catalogId:'v_wasteful',price:known(10)}],ignoredOtherOffers:[]});
+  s=apply(s,{type:'leave_shop'}).state;
+  assert.equal(s.anteVoucher?.ante,2);assert.equal(s.anteVoucher?.catalogId,'v_wasteful');
+  s=apply(s,{type:'enter_round'}).state;
+  s=apply(s,{type:'record_cashout',amount:4,jokerUpdates:[]}).state;
+  assert.equal(s.observed.shop.status,'known');
+  if(s.observed.shop.status==='known')assert.equal(s.observed.shop.value.voucherOffers?.[0]?.catalogId,'v_wasteful');
 });
 
 test('RUN01b saldo de cobro sustituye al anterior, incluso negativo; importe de cobro no se inventa',()=>{
@@ -168,7 +199,7 @@ test('RUN01b escenarios guardados siguen hipótesis separadas y no aportan datos
   assert.deepEqual(result.assumptions,state.assumptions);assert.equal(result.observed.money.status,'unknown');assert.equal(result.recentRounds,undefined);
 });
 
-test('Vale no comprado se mantiene en las 3 tiendas del mismo ante (Pequeña, Grande y Jefe) y cambia en la siguiente Pequeña',()=>{
+test('Vale no comprado se mantiene en el mismo ante y se invalida al derrotar al jefe',()=>{
   let state=success(createNewRun({runId:'ante-voucher-carry',updatedAt:time,deckId:'red',profileConfirmed:true}));
   // Ante 1 Small Blind -> Shop 1 (Ante 1)
   state=apply(state,{type:'enter_round'}).state;
@@ -193,7 +224,7 @@ test('Vale no comprado se mantiene en las 3 tiendas del mismo ante (Pequeña, Gr
     assert.deepEqual(state.observed.shop.value.ignoredOtherOffers,['Cartas de tienda pendientes de registrar.']);
   }
 
-  // Ante 1 Boss Blind -> Shop 3 (post-Boss shop, still Ante 1): STILL keeps v_grabber!
+  // Ante 1 Boss Blind -> Shop 3 (post-Boss shop = start of Ante 2 voucher cycle): invalidates v_grabber!
   state=apply(state,{type:'leave_shop'}).state;
   assert.deepEqual(state.anteVoucher,{ante:1,catalogId:'v_grabber',price:known(10)});
   state=apply(state,{type:'enter_round'}).state;
@@ -201,48 +232,38 @@ test('Vale no comprado se mantiene en las 3 tiendas del mismo ante (Pequeña, Gr
   assert.equal(state.phase,'shop');
   assert.deepEqual(state.observed.nextBlind.status==='known'&&[state.observed.nextBlind.value.ante,state.observed.nextBlind.value.kind],[2,'small']);
   assert.equal(state.anteVoucher,undefined);
-  assert.equal(state.observed.shop.status,'known');
-  if(state.observed.shop.status==='known'){
-    assert.equal(state.observed.shop.value.voucherOffers?.length,1);
-    assert.equal(state.observed.shop.value.voucherOffers![0]!.catalogId,'v_grabber');
-  }
+  assert.equal(state.observed.shop.status,'unknown','Defeating Ante 1 Boss invalidates Ante 1 voucher');
 
-  // Leaving the post-Boss shop clears anteVoucher so Ante 2 Small Blind's shop gets a fresh voucher!
-  state=apply(state,{type:'leave_shop'}).state;
-  assert.equal(state.anteVoucher,undefined);
-  state=apply(state,{type:'enter_round'}).state;
-  state=apply(state,{type:'report_result',outcome:'won'}).state;
-  state=apply(state,{type:'collect_cashout',money:25}).state;
-  assert.equal(state.phase,'shop');
-  assert.equal(state.observed.shop.status,'unknown','Ante 2 Small Blind shop starts fresh without the Ante 1 voucher');
-
-  // Voucher observed in Ante 2 Small shop carries across Big and Boss shops of Ante 2, then resets on Ante 3 Small.
+  // Voucher observed in post-Boss shop (Ante 2 cycle) carries across Ante 2 Small and Ante 2 Big shops, then invalidates on Ante 2 Boss!
   state.observed.shop=known({shopId:'shop-a2-s1',cardOffers:[],voucherOffers:[{offerId:'v-a2-1',catalogId:'v_wasteful',price:known(10)}],ignoredOtherOffers:[]});
   state=apply(state,{type:'leave_shop'}).state;
   assert.deepEqual(state.anteVoucher,{ante:2,catalogId:'v_wasteful',price:known(10)});
   state=apply(state,{type:'enter_round'}).state;
   state=apply(state,{type:'report_result',outcome:'won'}).state;
-  state=apply(state,{type:'collect_cashout',money:30}).state;
-  assert.equal(state.observed.shop.status,'known');
+  state=apply(state,{type:'collect_cashout',money:25}).state;
+  assert.equal(state.phase,'shop');
+  assert.equal(state.observed.shop.status,'known','Ante 2 Small shop carries Ante 2 voucher');
   if(state.observed.shop.status==='known'){
     assert.equal(state.observed.shop.value.voucherOffers?.[0]?.catalogId,'v_wasteful');
     assert.notEqual(state.observed.shop.value.voucherOffers?.[0]?.offerId,'v-a2-1');
   }
 
   state=apply(state,{type:'leave_shop'}).state;
+  assert.deepEqual(state.anteVoucher,{ante:2,catalogId:'v_wasteful',price:known(10)});
   state=apply(state,{type:'enter_round'}).state;
   state=apply(state,{type:'report_result',outcome:'won'}).state;
-  assert.deepEqual(state.anteVoucher,{ante:2,catalogId:'v_wasteful',price:known(10)});
-  state=apply(state,{type:'collect_cashout',money:36}).state;
-  assert.equal(state.observed.shop.status,'known');
+  state=apply(state,{type:'collect_cashout',money:30}).state;
+  assert.equal(state.observed.shop.status,'known','Ante 2 Big shop keeps Ante 2 voucher');
   if(state.observed.shop.status==='known')assert.equal(state.observed.shop.value.voucherOffers?.[0]?.catalogId,'v_wasteful');
 
+  // Defeating Ante 2 Boss immediately invalidates Ante 2 voucher for Ante 3!
   state=apply(state,{type:'leave_shop'}).state;
-  assert.equal(state.anteVoucher,undefined);
+  assert.deepEqual(state.anteVoucher,{ante:2,catalogId:'v_wasteful',price:known(10)});
   state=apply(state,{type:'enter_round'}).state;
   state=apply(state,{type:'report_result',outcome:'won'}).state;
-  state=apply(state,{type:'collect_cashout',money:40}).state;
-  assert.equal(state.observed.shop.status,'unknown','Ante 3 Small Blind shop starts fresh');
+  assert.equal(state.anteVoucher,undefined,'Defeating Ante 2 Boss clears anteVoucher immediately');
+  state=apply(state,{type:'collect_cashout',money:36}).state;
+  assert.equal(state.observed.shop.status,'unknown','Post-Ante-2-Boss shop starts fresh for Ante 3');
 });
 
 test('Vale comprado, salto al jefe, adquisición manual, descuento y etiquetas respetan la persistencia',()=>{
@@ -261,7 +282,7 @@ test('Vale comprado, salto al jefe, adquisición manual, descuento y etiquetas r
   bought=apply(bought,{type:'record_cashout',amount:4,jokerUpdates:[]}).state;
   assert.equal(bought.observed.shop.status,'unknown');
 
-  // 2. Skipping Big Blind and beating Boss Blind still carries Ante 1 voucher into the post-Boss shop, then clears for Ante 2.
+  // 2. Skipping Big Blind and beating Boss Blind invalidates Ante 1 voucher immediately after Boss.
   let skipped=apply(shopAfterSmall(),{type:'leave_shop'}).state;
   skipped=apply(skipped,{type:'observe_skip_tag',tag:known('tag_foil')}).state;
   skipped=apply(skipped,{type:'record_skip',tag:'tag_foil'}).state;
@@ -269,13 +290,21 @@ test('Vale comprado, salto al jefe, adquisición manual, descuento y etiquetas r
   skipped=apply(skipped,{type:'record_cashout',amount:5,jokerUpdates:[]}).state;
   assert.equal(skipped.anteVoucher,undefined);
   assert.equal(skipped.observed.shop.status,'known');
-  if(skipped.observed.shop.status==='known')assert.equal(skipped.observed.shop.value.voucherOffers?.[0]?.catalogId,'v_grabber');
-  skipped=apply(skipped,{type:'leave_shop'}).state;
-  assert.equal(skipped.anteVoucher,undefined);
-  skipped=apply(skipped,{type:'enter_round'}).state;
-  skipped=apply(skipped,{type:'record_cashout',amount:4,jokerUpdates:[]}).state;
-  assert.equal(skipped.anteVoucher,undefined);
-  if(skipped.observed.shop.status==='known')assert.equal(skipped.observed.shop.value.voucherOffers,undefined);
+  if(skipped.observed.shop.status==='known'){
+    assert.deepEqual(skipped.observed.shop.value.pricingTags,['tag_foil']);
+    assert.equal(skipped.observed.shop.value.voucherOffers,undefined,'Boss defeat invalidates Ante 1 voucher even when Foil Tag creates shop');
+  }
+
+  // 2b. Voucher Tag adds a pricingTag entry for the shop while clearing from queued tags.
+  let tagged=apply(shopAfterSmall(),{type:'leave_shop'}).state;
+  tagged=apply(tagged,{type:'observe_tag_queue',tags:known(['tag_voucher'])}).state;
+  tagged=apply(tagged,{type:'enter_round'}).state;
+  tagged=apply(tagged,{type:'record_cashout',amount:4,jokerUpdates:[]}).state;
+  assert.equal(tagged.observed.shop.status,'known');
+  if(tagged.observed.shop.status==='known'){
+    assert.deepEqual(tagged.observed.shop.value.pricingTags,['tag_voucher']);
+    assert.equal(tagged.observed.shop.value.voucherOffers?.[0]?.catalogId,'v_grabber');
+  }
 
   // 3. Manually acquiring the voucher between shops stops it from reappearing.
   let ownedBetween=apply(shopAfterSmall(),{type:'leave_shop'}).state;

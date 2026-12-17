@@ -6,6 +6,7 @@ import {layoutPoint} from './orientation.js';
 import {runStartBlocker} from './run-start-bridge.js';
 import type {RunStartBridge,RunStartSnapshot} from './run-start-bridge.js';
 import {savedRunRoute} from './run-route.js';
+import {setBalatroEntityText} from './balatro-text.js';
 
 const deckOrder=['red','blue','yellow','green','black','magic','nebula','ghost','abandoned','checkered','zodiac','painted','anaglyph','plasma','erratic'] as const;
 const decks=deckOrder.map(id=>[id,DECK_PROFILES[id]] as const);
@@ -26,11 +27,9 @@ function stakePanel(){
  side.setAttribute('aria-hidden','true');info.append(name,effect);panel.append(side,chip,info);
  return {panel,chip,name,effect};
 }
-function deckDescription(effect:string){
+function deckDescription(deckId:string,effect:string){
  const description=el('p','','setup-deck-description');
- for(const part of effect.replace(' (peso 2)','').split(/([+−]\$?\d+)/)){
-  description.append(/^[+−]/.test(part)?el('b',part):document.createTextNode(part));
- }
+ setBalatroEntityText(description,deckId,effect.replace(' (peso 2)',''),{inline:true,surface:'light'});
  return description;
 }
 function savedPreview(state:GameState){
@@ -139,7 +138,7 @@ export function mountRunSetup(menu:HTMLElement,bridge:RunStartBridge){
   seedRow.hidden=!seeded.checked;seed.disabled=!seeded.checked;
   play.textContent='JUGAR';play.disabled=false;play.removeAttribute('aria-describedby');
   if(tab==='new'){
-   const [id,p]=decks[deck]!;portrait.replaceChildren(deckArt(id,p.name));deckName.textContent=p.name;deckEffect.replaceChildren(deckDescription(p.effect));
+   const [id,p]=decks[deck]!;portrait.replaceChildren(deckArt(id,p.name));deckName.textContent=p.name;deckEffect.replaceChildren(deckDescription(id,p.effect));
    const [stakeId,name]=stakes[stake]!;chip.replaceChildren(stakeArt(stakeId,name));stakeName.textContent='Apuesta '+name.toLowerCase();stakeEffect.textContent=STAKE_PROFILES[stakeId].effect;
    dotInputs.deck.forEach((input,index)=>input.checked=index===deck);dotInputs.stake.forEach((input,index)=>input.checked=index===stake);
    refreshNewPlay(snapshot);

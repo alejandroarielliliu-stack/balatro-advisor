@@ -103,7 +103,8 @@ try{
   await p.locator('#menu-play').click();await p.locator('#setup-deck-dots input[value="red"]').check();await p.locator('#setup-play').click();
   await p.waitForFunction(()=>document.body.dataset.view==='blind');
   assert.equal(await p.locator('a[href="#table"]').count(),0,'Active run screen has no links to retired Mesa');
-  await p.locator('#blind-jokers-add').click();await p.locator('#owned-joker-add-dialog').waitFor({state:'visible'});
+  assert.equal(await p.locator('#blind-jokers-add').count(),0);
+  await p.locator('#blind-jokers').click({position:{x:16,y:16}});await p.locator('#owned-joker-add-dialog').waitFor({state:'visible'});
   await p.locator('#owned-joker-search').fill('Comodín');
   await p.locator('[data-add-joker-id="joker"]').click();
   await p.locator('#owned-joker-add-submit').click();await p.locator('#owned-joker-add-dialog').waitFor({state:'hidden'});

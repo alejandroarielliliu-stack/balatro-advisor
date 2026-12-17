@@ -4,6 +4,7 @@ import type {JokerCollection,JokerReference} from '../catalog/collection.js';
 import type {Fact} from '../state/model.js';
 import {FIT_PROFILES} from '../advisor/fit-profiles.js';
 import {ALL_JOKER_FACTS} from '../catalog/all-joker-facts.js';
+import {setJokerBalatroText} from './balatro-text.js';
 const el=<K extends keyof HTMLElementTagNameMap>(tag:K,text='',cl='')=>{const n=document.createElement(tag);n.textContent=text;n.className=cl;return n;};
 export type PreviewRenderer=(joker:JokerReference,sellId:string,ownedId?:string,offer?:{price:Fact<number>;edition:Fact<string>;stickers:Fact<string[]>;counters?:Record<string,Fact<number>>})=>HTMLElement;
 export type AddJoker=(joker:JokerReference)=>string|null;
@@ -31,7 +32,7 @@ export function mountJokerBay(panel:HTMLElement,preview:PreviewRenderer,replacem
   dialog.replaceChildren();const head=el('div','','bay-detail-heading'),title=el('h2',j.names.es);title.id='bay-title';const close=el('button','Cerrar','secondary');close.type='button';close.onclick=()=>dialog.close();head.append(title);
   if(ownedId&&ownedSale){const edit=el('button','Editar','secondary');edit.type='button';edit.id='bay-edit';edit.onclick=()=>{dialog.close();ownedSale.edit(ownedId);};head.append(edit);}
   head.append(close);
-  const hero=el('div','','bay-detail-hero'),info=el('div');info.append(el('small',j.names.en),el('p',j.localization.es.description),el('span',FIT_PROFILES[j.id]?'Encaje contextual':'Solo catálogo','tag'));hero.append(jokerArt(j.id,j.names.es),info);
+  const hero=el('div','','bay-detail-hero'),info=el('div'),desc=el('p');setJokerBalatroText(desc,j,'es',{surface:'dark'});info.append(el('small',j.names.en),desc,el('span',FIT_PROFILES[j.id]?'Encaje contextual':'Solo catálogo','tag'));hero.append(jokerArt(j.id,j.names.es),info);
   const add=el('button','Añadir a mis comodines','bay-add');add.type='button';add.id='bay-add';add.disabled=!FIT_PROFILES[j.id];
   const addNote=el('small',FIT_PROFILES[j.id]?'Se añade a tu vista y actualiza el encaje.':'No se puede añadir: falta el perfil.');addNote.id='bay-add-note';addNote.setAttribute('role','status');add.setAttribute('aria-describedby',addNote.id);
   add.onclick=()=>{const error=addJoker(j);if(error){addNote.textContent=error;return;}dialog.close();panel.querySelector<HTMLElement>('.joker-editor:last-of-type .joker-portrait')?.focus();};

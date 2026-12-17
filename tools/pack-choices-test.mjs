@@ -176,8 +176,14 @@ try{
  assert.equal(await v.locator('[data-pack-remove="mercury"]').isVisible(),true);
  await use.click();
  assert.equal(await v.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
- await v.screenshot({path:dir+'/mobile-confirmation.png',fullPage:false});await v.locator('#dialog-cancel').click();assert.equal(await raw(v),before);await mobile.context.close();
- pass('mobile390-no-overflow-and-no-advice-write',{viewport:390,overflow:false,adviceWrites:0,physicalAndroid:false},{viewport:390,overflow:false,adviceWrites:0,physicalAndroid:false});
+ assert.equal(await v.locator('#confirmation').isVisible(),false);
+ const mobileResult=await record(v);
+ assert.equal(mobileResult.state.phase,'shop');
+ const pair=mobileResult.state.observed.handBases.value.values.pair;
+ assert.deepEqual(pair.value,{level:2,chips:25,mult:3});
+ assert.equal(await writes(v),count+1);
+ await mobile.context.close();
+ pass('mobile390-no-overflow-readonly-advice-and-direct-use',{viewport:390,overflow:false,adviceWrites:0,useWrites:1,physicalAndroid:false},{viewport:390,overflow:false,adviceWrites:0,useWrites:1,physicalAndroid:false});
 
  assert.equal(report.cases.length,8);assert.deepEqual(report.pageErrors,[]);report.status='passed';await writeFile(dir+'/report.json',JSON.stringify(report,null,2)+'\n');
  console.log('PASS observed-pack choices',report.cases.length,'browser groups; synthetic observations, not gameplay');

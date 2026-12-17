@@ -50,21 +50,45 @@
 .round-cashout-manual-note{margin:0;color:#f7d27b;font:14px/1.15 'Balatro Pixel',monospace}
 .round-cashout input::-webkit-inner-spin-button,.round-cashout input::-webkit-outer-spin-button{appearance:none;margin:0}
 
-.round-cashout-changes{flex:1 1 0;min-height:0;overflow:auto;overscroll-behavior:contain;padding:3px 2px 0;scrollbar-width:thin;scrollbar-color:#778c79 #24363b}
-.round-cashout-changes[data-empty=true]{padding:0}
-.round-cashout-changes[data-empty=false]{flex:1 1 124px;min-height:108px}
-.round-cashout-changes-note{margin:5px 0 5px;font:15px/1.05 'Balatro Pixel',monospace;color:#b9c6bd}
-.round-cashout-joker{display:grid;grid-template-columns:49px 1fr;gap:6px 11px;min-width:0;padding:6px 8px 7px;margin:0 0 7px;border:2px solid #536b62;border-radius:8px;background:#24373b}
-.round-cashout-joker legend{max-width:100%;padding:0 6px;font:19px/1.05 'Balatro Pixel',monospace;color:#f0d99c}
-.round-cashout-joker-art{display:block;width:45px;height:63px;flex-shrink:0;filter:drop-shadow(2px 3px #122a2b)}
-.round-cashout-joker-art .joker-art{width:142px;height:190px;transform:scale(.3169);transform-origin:top left}
-.round-cashout-joker-fields{display:flex;flex-wrap:wrap;gap:6px 10px;align-content:flex-start}
-.round-cashout-joker-fields>label{display:flex;flex-direction:column;gap:3px;min-width:125px;flex:1;margin:0;color:#dce2d7;font:15px/1.05 'Balatro Pixel',monospace}
-.round-cashout-joker-fields input[type=number]{width:100%;min-height:0;height:28px;min-width:0;padding:3px 7px;margin:0;background:#182e31;border:2px solid #5a7065;border-radius:5px;color:#fff2d4;box-shadow:none;font:20px/1 'Balatro Pixel',monospace}
-.round-cashout-joker-fields input[type=number]::placeholder{color:#9bafa5;font-size:16px;opacity:1}
-.round-cashout-joker-fields>.round-cashout-removed{display:flex;flex-direction:row;align-items:center;gap:7px;flex-basis:100%;min-width:0;font-size:15px;color:#c3d1c4}
-.round-cashout-removed input{width:16px;min-height:0;height:16px;margin:0;accent-color:#ffa31a}
-.round-cashout-joker[data-removed=true] .round-cashout-joker-art{opacity:.4}
+.round-cashout-changes{flex:1 1 0;min-height:0;overflow:auto;overscroll-behavior:contain;margin-top:7px;padding:7px 8px;border:2px solid #17272c;border-radius:10px;background:#1f3036;box-shadow:inset 0 2px #152328;scrollbar-width:thin;scrollbar-color:#778c79 #1a2a2f}
+.round-cashout-changes[hidden]{display:none!important}
+.round-cashout-changes[data-empty=true]{display:none}
+.round-cashout-changes[data-empty=false]{flex:1 1 124px;min-height:106px}
+.round-cashout-variables-title{margin:0 0 6px;font:17px/1 'Balatro Pixel',monospace;color:#f6c44d;letter-spacing:.3px;text-align:left}
+.round-cashout-variables-list{display:flex;flex-direction:column;gap:6px}
+.round-cashout-joker{display:grid;grid-template-columns:46px 1fr;gap:6px 10px;align-items:center;min-width:0;padding:6px 8px;margin:0;border:2px solid #48605a;border-radius:8px;background:#26393e}
+.round-cashout-joker-art{display:block;width:44px;height:60px;flex-shrink:0;filter:drop-shadow(2px 3px #122a2b)}
+.round-cashout-joker-art .joker-art{width:142px;height:190px;transform:scale(.3098);transform-origin:top left}
+.round-cashout-joker-fields{display:flex;flex-wrap:wrap;gap:6px 10px;align-content:center}
+.round-cashout-field{display:flex;flex-direction:column;gap:3px;min-width:130px;flex:1}
+.round-cashout-field>label{margin:0;color:#dce2d7;font:14px/1.05 'Balatro Pixel',monospace;text-align:left}
+.round-cashout-stepper{display:grid;grid-template-columns:28px minmax(0,1fr) 28px;gap:4px;align-items:center}
+.round-cashout-stepper input[type=number]{width:100%;min-height:0;height:28px;min-width:0;padding:2px 6px;margin:0;background:#14252a;border:2px solid #5a7065;border-radius:5px;color:#fff2d4;box-shadow:none;font:19px/1 'Balatro Pixel',monospace;text-align:center;appearance:textfield;-moz-appearance:textfield}
+.round-cashout-stepper input[type=number]::placeholder{color:#9bafa5;font-size:16px;opacity:1}
+.round-cashout .round-cashout-stepper button.round-cashout-step-btn{width:28px;height:28px;min-height:0;min-width:0;padding:0;margin:0;border:0;border-radius:5px;background:#375157;color:#f5f2df;box-shadow:0 2px #16262a;font:20px/1 'Balatro Pixel',monospace;display:grid;place-items:center;cursor:pointer}
+.round-cashout .round-cashout-stepper button.round-cashout-step-btn:hover:not(:disabled){background:#4c6e75;color:#ffffff}
+.round-cashout .round-cashout-stepper button.round-cashout-step-btn:disabled{opacity:.45;cursor:default}
+
+/* T07 — Compact Quick Hand-Played Log to the right of Cashout, above the Deck */
+.round-cashout-hands-log{position:absolute;right:10px;top:134px;bottom:144px;width:184px;z-index:2;display:flex;flex-direction:column;padding:4px 7px;background:#26373c;border:3px solid #192b30;border-radius:11px;box-shadow:inset 0 2px #4e6365,0 4px #112420aa;color:#f5f3e2;font-family:'Balatro Pixel',monospace;animation:round-cashout-enter .34s ease-out both}
+.round-cashout-hands-log[hidden]{display:none!important}
+.round-cashout-hands-log-head{display:flex;align-items:center;justify-content:space-between;gap:5px;margin-bottom:3px;padding-bottom:3px;border-bottom:2px solid #3c5256;flex-shrink:0}
+.round-cashout-hands-log-head h3{margin:0;font:14px/1 'Balatro Pixel',monospace;color:#f6c44d;white-space:nowrap}
+.round-cashout-hands-log-total{padding:1px 5px;border-radius:5px;background:#16272c;color:#4ac3ff;font:12.5px/1 'Balatro Pixel',monospace;white-space:nowrap}
+.round-cashout-hands-log-total[data-warn="true"]{background:#4a241f;color:#ffb463}
+.round-cashout-hands-log-list{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;gap:2px;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#778c79 #1a2a2f}
+.round-cashout-hand-row{display:grid;grid-template-columns:minmax(0,1fr) 20px;gap:3px;align-items:center}
+.round-cashout-hands-log .round-cashout-hand-row button.round-cashout-hand-btn{display:flex;align-items:center;justify-content:space-between;gap:4px;min-height:0;height:20px;padding:0 5px;margin:0;border:1px solid #4d6569;border-radius:5px;background:#1a2b30;color:#ecebe0;box-shadow:none;font:12px/1 'Balatro Pixel',monospace;text-align:left;cursor:pointer}
+.round-cashout-hands-log .round-cashout-hand-row[data-active="true"] button.round-cashout-hand-btn{background:#23444b;border-color:#4ac3ff;color:#ffffff}
+.round-cashout-hands-log .round-cashout-hand-row button.round-cashout-hand-btn:hover:not(:disabled){background:#2f545c;border-color:#f6c44d;color:#ffffff}
+.round-cashout-hand-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.round-cashout-hand-count{flex-shrink:0;min-width:16px;padding:1px 4px;border-radius:4px;background:#111f24;color:#f6bf43;font:12.5px/1 'Balatro Pixel',monospace;text-align:center}
+.round-cashout-hands-log .round-cashout-hand-row button.round-cashout-hand-dec{width:20px;height:20px;min-height:0;min-width:0;padding:0;margin:0;border:0;border-radius:5px;background:#3a4f54;color:#f5f2df;box-shadow:none;font:14px/1 'Balatro Pixel',monospace;display:grid;place-items:center;cursor:pointer}
+.round-cashout-hands-log .round-cashout-hand-row button.round-cashout-hand-dec:hover:not(:disabled){background:#d84c45;color:#ffffff}
+.round-cashout-hands-log .round-cashout-hand-row button.round-cashout-hand-dec:disabled{opacity:.3;cursor:default}
+.round-cashout-hands-log-note{margin:3px 0 0;font:11px/1.1 'Balatro Pixel',monospace;color:#ffb463;flex-shrink:0}
+.blind-stage[data-layout="desktop"] .round-cashout-hands-log{left:744px;right:12px;width:auto;top:186px;bottom:180px}
+.blind-stage[data-layout="compact"] .round-cashout{left:244px;right:202px;top:136px;bottom:0;width:auto}
 
 .round-cashout-footer{display:flex;gap:12px;align-items:center;justify-content:flex-end;flex-shrink:0;padding:4px 4px 7px;min-height:24px}
 .round-cashout-error{margin:0 auto 0 0;color:#ffd2a9;font:15px/1.05 'Balatro Pixel',monospace;flex:1;max-height:44px;overflow:auto}
@@ -77,5 +101,4 @@
 .round-cashout input:focus-visible,.round-cashout button:focus-visible{outline:3px solid #fff2be;outline-offset:2px}
 .round-cashout input.round-cashout-count:focus-visible{outline:2px solid #fff2be;outline-offset:1px}
 @keyframes round-cashout-enter{from{transform:translateY(-24px);opacity:0}to{transform:translateY(0);opacity:1}}
-@media(prefers-reduced-motion:reduce){.round-cashout{animation:none}}
-.blind-stage[data-layout="compact"] .round-cashout{left:246px;right:138px;top:136px;bottom:0;width:auto}
+@media(prefers-reduced-motion:reduce){.round-cashout,.round-cashout-hands-log{animation:none}}

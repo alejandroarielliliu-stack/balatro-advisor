@@ -1,6 +1,7 @@
 import {jokerArt} from './collection.js';
 import type {JokerReference} from '../catalog/collection.js';
 import type {PreviewRenderer} from './joker-bay.js';
+import {setJokerBalatroText} from './balatro-text.js';
 const el=<K extends keyof HTMLElementTagNameMap>(tag:K,text='',cl='')=>{const e=document.createElement(tag);e.textContent=text;e.className=cl;return e;};
 // Session-only shortlist. Never stored as shop offers or applied to the real run.
 const candidates:{joker:JokerReference;sellId:string}[]=[];
@@ -33,7 +34,7 @@ export function mountCandidates(host:HTMLElement,preview:PreviewRenderer,replace
    const details=el('dialog','','candidate-dialog');details.setAttribute('aria-label',c.joker.names.es);
    const close=el('button','Cerrar','secondary');close.type='button';close.onclick=()=>details.close();
    const head=el('div','','section-title');head.append(el('h2',c.joker.names.es),close);
-   const detailHero=el('div','','candidate-detail-hero'),detailArt=el('span','','candidate-detail-art'),detailInfo=el('div');detailArt.append(jokerArt(c.joker.id,c.joker.names.es));detailInfo.append(el('p',c.joker.localization.es.description),el('strong',`Compra · $${c.joker.basePrice}`));detailHero.append(detailArt,detailInfo);
+   const detailHero=el('div','','candidate-detail-hero'),detailArt=el('span','','candidate-detail-art'),detailInfo=el('div'),desc=el('p');setJokerBalatroText(desc,c.joker,'es',{surface:'dark'});detailArt.append(jokerArt(c.joker.id,c.joker.names.es));detailInfo.append(desc,el('strong',`Compra · $${c.joker.basePrice}`));detailHero.append(detailArt,detailInfo);
    details.append(head,detailHero,select,result);
    hero.tabIndex=0;hero.setAttribute('role','button');hero.setAttribute('aria-label','Ver '+c.joker.names.es);hero.setAttribute('aria-haspopup','dialog');hero.title=c.joker.names.es;
    const open=()=>{render(true);Array.from(grid.querySelectorAll<HTMLElement>('.candidate-card')).find(e=>e.dataset.candidate===c.joker.id)?.querySelector<HTMLDialogElement>('dialog')?.showModal();};hero.onclick=open;hero.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();open();}};details.addEventListener('close',()=>hero.focus({preventScroll:true}));

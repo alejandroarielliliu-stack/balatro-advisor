@@ -1,5 +1,6 @@
 import {VOUCHER_CATALOG} from '../catalog/voucher-catalog.js';
 import {supportsVoucher} from '../catalog/vouchers.js';
+import {setBalatroEntityText} from './balatro-text.js';
 const el=<K extends keyof HTMLElementTagNameMap>(tag:K,text='',className='')=>{const e=document.createElement(tag);e.textContent=text;e.className=className;return e;};
 /** Records vouchers already owned. This is not a purchase or a projected shop action. */
 export function mountVouchers(initial:readonly string[],onChange:(ids:string[])=>void){
@@ -22,7 +23,8 @@ export function mountVouchers(initial:readonly string[],onChange:(ids:string[])=
  const inspect=(id:string)=>{
   const v=VOUCHER_CATALOG.find(v=>v.id===id)!,owned=ids.includes(id),supported=supportsVoucher(id);
   dialog.replaceChildren();const heading=el('h2',v.name);heading.id='voucher-title';
-  dialog.append(art(id),heading,el('small',v.english),el('p',v.description));
+  const desc=el('p');setBalatroEntityText(desc,id,v.description,{surface:'dark'});
+  dialog.append(art(id),heading,el('small',v.english),desc);
   const missing=v.requires.filter(r=>!ids.includes(r));const children=VOUCHER_CATALOG.filter(v=>v.requires.some(r=>r===id)&&ids.includes(v.id));
   if(missing.length)dialog.append(el('p','Requiere: '+missing.map(id=>VOUCHER_CATALOG.find(v=>v.id===id)!.name).join(', ')));
   if(owned&&children.length)dialog.append(el('p','Quita primero: '+children.map(v=>v.name).join(', ')));

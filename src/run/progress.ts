@@ -53,9 +53,19 @@ const cycleCommandSchema=union(
   union(object({type:enumeration('report_result'),outcome:enumeration('won','lost')},{score:integer(0),handsUsed:integer(0,100),discardsUsed:integer(0,100),discardsRemaining:integer(0,100)}),
     union(object({type:enumeration('collect_cashout'),money:integer()},{nextBlind:progressBlindSchema}),
       union(object({type:enumeration('leave_shop')},{nextBlind:progressBlindSchema}),object({type:enumeration('end_run'),reason:text(2000)})))));
+const roundHandsPlayedSchema:Schema<Partial<Record<HandId,number>>>={check(value,path,errors){
+ if(!value||typeof value!=='object'||Array.isArray(value)){errors.push({path,code:'object',message:'Indica las manos jugadas en la ronda.'});return false;}
+ const validHands=new Set(Object.keys(HAND_BASES));
+ let ok=true;
+ for(const [k,v] of Object.entries(value)){
+  if(!validHands.has(k)){errors.push({path:`${path}.${k}`,code:'invalid_hand',message:'Tipo de mano fuera del catálogo: '+k});ok=false;}
+  else if(!integer(0,100).check(v,`${path}.${k}`,errors))ok=false;
+ }
+ return ok;
+}};
 const cashoutJokerUpdateSchema=object({instanceId:text(),counters:recordSchema(fact(integer()))},{sellValue:fact(integer(0)),removed:boolean});
 const recordCashoutCommandSchema=object({type:enumeration('record_cashout'),amount:integer(0),jokerUpdates:array(cashoutJokerUpdateSchema,100)},
- {money:integer(),nextBlind:progressBlindSchema,handsPlayed:integer(0,100),discardsRemaining:integer(0,100)});
+ {money:integer(),nextBlind:progressBlindSchema,handsPlayed:integer(0,100),discardsRemaining:integer(0,100),roundHandsPlayed:roundHandsPlayedSchema});
 const recordRerollCommandSchema=object({type:enumeration('record_reroll')},{money:integer(),nextPrice:integer(0)});
 const recordSkipCommandSchema=object({type:enumeration('record_skip')},
  {tag:text(),orbitalHand:enumeration(...Object.keys(HAND_BASES) as HandId[]),observedMoneyAfter:integer(),
@@ -141,7 +151,7 @@ function invalidateDynamic(state:GameStateV02,scope:'gap'|'selection'|'round'|'s
     const preservePriceQueue=scope!=='gap'&&ctx.tags?.status==='known';
     if(preservePriceQueue&&ctx.tags?.status==='known')ctx.tags.value=ctx.tags.value.filter(id=>!(scope==='selection'&&tagDefinition(id)?.trigger==='round_start_bonus')&&!(scope==='round'&&state.observed.nextBlind.status==='known'&&state.observed.nextBlind.value.kind==='boss'&&id==='tag_investment'));
     for(const field of fields)if(ctx[field]&&!(field==='tags'&&preservePriceQueue)&&!(field==='grosMichelExtinct'&&ctx.grosMichelExtinct?.status==='known'&&ctx.grosMichelExtinct.value===true))ctx[field]=unknown(reason) as never;
-    if(scope==='round'||scope==='gap')for(const field of ['handCounts','roundHandCounts'] as const)if(ctx[field])for(const key of Object.keys(ctx[field]))ctx[field][key]=unknown(reason);
+    if(scope==='round'||scope==='gap')if(ctx.roundHandCounts)for(const key of Object.keys(ctx.roundHandCounts))ctx.roundHandCounts[key]=unknown(reason);
   }
   // A saved debuff boolean cannot express "unknown". Retaining it would apply an old boss to a new blind.
   if(scope!=='shop_entry'&&state.observed.deck.status==='known'&&'cards' in state.observed.deck.value&&state.observed.deck.value.cards.some(c=>c.debuff)){
@@ -186,6 +196,8 @@ function enterShopAfterCashout(state:GameStateV02,proposed:BlindInfo|undefined,l
   const tags=state.observed.jokerContext?.status==='known'?state.observed.jokerContext.value.tags:undefined;
   if(tags?.status==='known'){
     if(tags.value.includes(D6_TAG))pricingTags.push(D6_TAG);
+    const voucherTagCount=tags.value.filter(id=>id==='tag_voucher').length;
+    for(let i=0;i<voucherTagCount;i++)pricingTags.push('tag_voucher');
     tags.value=tags.value.filter(id=>id!=='tag_voucher'&&!SHOP_ENTRY_RARITY_TAGS.has(id));
   }
   if(pricingTags.length){
@@ -201,13 +213,26 @@ function enterShopAfterCashout(state:GameStateV02,proposed:BlindInfo|undefined,l
   return {ok:true,value:next};
 }
 
-/** Re-applies an observed unbought voucher across all shops of the same Ante (Small → Big → Boss). */
+/** Active voucher cycle Ante for a shop (matches Balatro 1.0.1o-FULL: defeating a Boss immediately advances Ante and rolls a new voucher). */
+export function shopVoucherAnte(state:GameState):number|undefined{
+  if(state.schemaVersion!=='0.2'||state.phase!=='shop')return undefined;
+  if(state.observed.nextBlind.status==='known')return state.observed.nextBlind.value.ante;
+  if(state.phaseData.origin.status==='known'){
+    const origin=state.phaseData.origin.value;
+    return origin.kind==='boss'?Math.min(8,origin.ante+1):origin.ante;
+  }
+  return undefined;
+}
+
+/** Re-applies an observed unbought voucher across shops of the same Ante; invalidated immediately after defeating a Boss Blind. */
 function restoreAnteVoucherForShop(state:GameStateV02):void{
   const saved=state.anteVoucher;
   delete state.anteVoucher;
   if(!saved||state.phase!=='shop')return;
   const origin=state.phaseData.origin.status==='known'?state.phaseData.origin.value:undefined;
-  if(!origin||saved.ante!==origin.ante)return;
+  if(origin?.kind==='boss')return;
+  const voucherAnte=shopVoucherAnte(state);
+  if(!voucherAnte||saved.ante!==voucherAnte)return;
   const owned=state.observed.outOfScope.status==='known'?state.observed.outOfScope.value.vouchers:undefined;
   if(owned?.includes(saved.catalogId))return;
   const quoted=quoteShopPrice(state,{kind:'voucher',catalogId:saved.catalogId});
@@ -307,7 +332,7 @@ export function applyRunProgress(input:unknown,commandInput:unknown,options:Prog
       state.recentRounds=[...(state.recentRounds??[]),{blind:{ante:blind.value.ante,kind:blind.value.kind},target:blind.value.target.value,score:command.score,handsUsed:command.handsUsed,discardsUsed:command.discardsUsed,inventoryRevision:state.revision}].slice(-100);
     }
     const endsRun=command.outcome==='lost'||blind.value.ante===8&&blind.value.kind==='boss';
-    if(endsRun)delete state.anteVoucher;
+    if(endsRun||command.outcome==='won'&&blind.value.kind==='boss')delete state.anteVoucher;
     if(endsRun){
       const totals=recordSkipTagRound(state,command.handsUsed,command.discardsRemaining);if(!totals.ok)return totals;
     }
@@ -354,11 +379,12 @@ export function applyRunProgress(input:unknown,commandInput:unknown,options:Prog
   }else if(command.type==='leave_shop'){
     if(state.phase!=='shop')return issue('wrong_phase','Solo puedes salir de una tienda abierta.');
     const upcoming=requireBlind();if(!upcoming.ok)return upcoming;const accepted=acceptBlind(command.nextBlind,upcoming.value);if(!accepted.ok)return accepted;
-    const shopOrigin=state.phaseData.origin.status==='known'?state.phaseData.origin.value:undefined;
+    const voucherAnte=shopVoucherAnte(state)??accepted.value.ante;
     const owned=state.observed.outOfScope.status==='known'?state.observed.outOfScope.value.vouchers:[];
-    const unbought=shopOrigin?.kind==='boss'?undefined
-      :state.observed.shop.status==='known'?state.observed.shop.value.voucherOffers?.find(offer=>!owned.includes(offer.catalogId)):undefined;
-    if(unbought)state.anteVoucher={ante:shopOrigin?.ante??accepted.value.ante,catalogId:unbought.catalogId,price:structuredClone(unbought.price)};
+    const unbought=state.observed.shop.status==='known'
+      ?state.observed.shop.value.voucherOffers?.find(offer=>!offer.offerId.startsWith('tag-voucher:')&&!owned.includes(offer.catalogId))
+      :undefined;
+    if(unbought)state.anteVoucher={ante:voucherAnte,catalogId:unbought.catalogId,price:structuredClone(unbought.price)};
     else delete state.anteVoucher;
     state.observed.nextBlind=known(accepted.value);state.observed.shop=unknown('La tienda se cerró; sus ofertas anteriores no siguen disponibles.');
     invalidateDynamic(state,'shop',limitations);
@@ -460,6 +486,21 @@ function recordObservedCashout(state:GameStateV02,command:RecordCashoutCommand,o
     const joker=inventory.value[index]!;
     for(const [key,value]of Object.entries(update.counters))joker.counters[key]=structuredClone(value);
     if(update.sellValue)joker.sellValue=structuredClone(update.sellValue);
+  }
+  if(command.roundHandsPlayed){
+    const entries=Object.entries(command.roundHandsPlayed).filter(([,n])=>typeof n==='number'&&n>0) as Array<[HandId,number]>;
+    if(entries.length){
+      const ctx=next.observed.jokerContext?.status==='known'?structuredClone(next.observed.jokerContext.value):{};
+      const counts:Record<string,Fact<number>>=ctx.handCounts?structuredClone(ctx.handCounts):{};
+      for(const [handId,delta] of entries){
+        const prev=counts[handId]?.status==='known'?counts[handId].value:0;
+        const sum=prev+delta;
+        if(!Number.isSafeInteger(sum))return issue('numeric_range','El total de manos jugadas supera el rango admitido.');
+        counts[handId]=known(sum);
+      }
+      ctx.handCounts=counts;
+      next.observed.jokerContext=known(ctx);
+    }
   }
   if(next.phase==='shop')initializeShopRerolls(next);
   next.revision=state.revision+1;next.updatedAt=options.updatedAt;

@@ -1,5 +1,6 @@
 import {filterCollection} from '../catalog/collection.js';
 import type {JokerCollection,JokerReference} from '../catalog/collection.js';
+import {setJokerBalatroText} from './balatro-text.js';
 let loading:Promise<JokerReference[]>|undefined;
 export function loadJokerReferences(){return loading??=fetch('./web/assets/jokers/catalog.json').then(async r=>{if(!r.ok)throw Error();const data=await r.json() as JokerCollection;if(data.schemaVersion!==1||data.jokers.length!==150)throw Error();return data.jokers;}).catch(e=>{loading=undefined;throw e;});}
 const el=<K extends keyof HTMLElementTagNameMap>(tag:K,text='')=>{const n=document.createElement(tag);n.textContent=text;return n;};
@@ -20,7 +21,7 @@ export function attachJokerSearch(select:HTMLSelectElement){
    const data=await loadJokerReferences();if(revision!==version||!host.isConnected)return;
    const matches=filterCollection(data,query);status.textContent=matches.length?`${matches.length} coincidencias · ${matches.filter(j=>j.engineId).length} admiten cálculo con jugadas`:'Sin coincidencias';
    for(const j of matches.slice(0,limit)){
-    const row=el('div'),name=el('strong',`${j.names.es} · ${j.names.en}`),description=el('small',j.localization.es.description);row.className='joker-search-result';
+    const row=el('div'),name=el('strong',`${j.names.es} · ${j.names.en}`),description=el('small');setJokerBalatroText(description,j,'es',{inline:true,surface:'dark'});row.className='joker-search-result';
     row.append(name,description);
     if(j.engineId&&Array.from(select.options).some(o=>o.value===j.engineId)){
      const choose=el('button','Seleccionar');choose.type='button';choose.setAttribute('aria-label','Seleccionar '+j.names.en);

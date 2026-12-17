@@ -19,6 +19,9 @@ export function normalizeShopSnapshot(state:GameState,input:ShopSnapshot):{snaps
  if(coupon&&!saved?.pricingTags)consumedPricingTags.push('tag_coupon');
  for(const offer of snapshot.jokers){
   const old=saved?.cardOffers.find(item=>item.offerId===offer.offerId&&item.catalogId===offer.catalogId);
+  const oldEdition=old?.edition.status==='known'?old.edition.value:'unknown';
+  const oldStickers=old?.stickers.status==='known'?old.stickers.value:['unknown'];
+  const modifiersChanged=!!old&&(oldEdition!==offer.edition||JSON.stringify(oldStickers)!==JSON.stringify(offer.stickers));
   let free=old?.couponed;
   if(free===undefined){
    const definition=ALL_JOKER_FACTS[offer.catalogId]??Object.values(ALL_JOKER_FACTS).find(item=>item.artId===offer.catalogId);
@@ -28,14 +31,25 @@ export function normalizeShopSnapshot(state:GameState,input:ShopSnapshot):{snaps
    free=coupon||rarityFree||editionFree;
   }
   if(state.schemaVersion==='0.2')offer.couponed=free;else delete offer.couponed;
-  const quote=quoteShopPrice(state,{kind:'joker',catalogId:offer.catalogId,edition:offer.edition,stickers:offer.stickers,couponed:free});
-  offer.price=quote.price.status==='known'?quote.price.value:null;
+  if(!old||offer.price===null||modifiersChanged){
+   const quote=quoteShopPrice(state,{kind:'joker',catalogId:offer.catalogId,edition:offer.edition,stickers:offer.stickers,couponed:free});
+   offer.price=quote.price.status==='known'?quote.price.value:null;
+  }
  }
- for(const offer of snapshot.vouchers){const quote=quoteShopPrice(state,{kind:'voucher',catalogId:offer.catalogId});offer.price=quote.price.status==='known'?quote.price.value:null;}
+ for(const offer of snapshot.vouchers){
+  const old=saved?.voucherOffers?.find(item=>item.offerId===offer.offerId&&item.catalogId===offer.catalogId);
+  if(!old||offer.price===null){
+   const quote=quoteShopPrice(state,{kind:'voucher',catalogId:offer.catalogId});
+   offer.price=quote.price.status==='known'?quote.price.value:null;
+  }
+ }
  for(const offer of snapshot.packs){
   const old=saved?.packOffers?.find(item=>item.offerId===offer.offerId&&item.catalogId===offer.family+'-'+offer.size);
   offer.couponed=old?.couponed??coupon;
-  const quote=quoteShopPrice(state,{kind:'pack',catalogId:offer.family+'-'+offer.size,couponed:offer.couponed});offer.price=quote.price.status==='known'?quote.price.value:null;
+  if(!old||offer.price===null){
+   const quote=quoteShopPrice(state,{kind:'pack',catalogId:offer.family+'-'+offer.size,couponed:offer.couponed});
+   offer.price=quote.price.status==='known'?quote.price.value:null;
+  }
  }
  for(const offer of snapshot.others??[]){
   if(!offer.catalogId)continue;

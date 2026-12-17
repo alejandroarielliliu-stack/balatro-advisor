@@ -98,9 +98,29 @@ test('cobro actualiza dos copias por instancia y conserva desconocidos los conta
   for(const key of ['deck','handBases','outOfScope','resources'] as const)assert.deepEqual(next.observed[key],state.observed[key]);
   assert.equal(next.observed.jokerContext?.status,'known');if(next.observed.jokerContext?.status==='known'){
     assert.equal(next.observed.jokerContext.value.tarotsUsed?.status,'unknown');
-    assert.equal(next.observed.jokerContext.value.handCounts?.pair?.status,'unknown');
+    assert.deepEqual(next.observed.jokerContext.value.handCounts?.pair,known(4));
+    assert.equal(next.observed.jokerContext.value.roundHandCounts?.pair?.status,'unknown');
     assert.equal(next.observed.jokerContext.value.rerollCost?.status,'unknown');
     assert.deepEqual(next.observed.jokerContext.value.startingDeckSize,known(52));
+  }
+});
+
+test('T07/T08 cobro suma manos jugadas de la ronda al historial acumulado y conserva el resto entre rondas',()=>{
+  const state=round();
+  const next=success(apply(state,command({handsPlayed:3,roundHandsPlayed:{pair:2,flush:1}}))).state;
+  assert.equal(next.observed.jokerContext?.status,'known');
+  if(next.observed.jokerContext?.status==='known'){
+    assert.deepEqual(next.observed.jokerContext.value.handCounts?.pair,known(6));
+    assert.deepEqual(next.observed.jokerContext.value.handCounts?.flush,known(1));
+    assert.equal(next.observed.jokerContext.value.roundHandCounts?.pair?.status,'unknown');
+  }
+  const afterLeave=success(applyRunProgress(next,{type:'leave_shop'},{expectedRevision:next.revision,updatedAt:time,inventory})).state;
+  const entered=success(applyRunProgress(afterLeave,{type:'enter_round'},{expectedRevision:afterLeave.revision,updatedAt:time,inventory})).state;
+  const nextCashout=success(apply(entered,command({handsPlayed:1,roundHandsPlayed:{pair:1}}))).state;
+  assert.equal(nextCashout.observed.jokerContext?.status,'known');
+  if(nextCashout.observed.jokerContext?.status==='known'){
+    assert.deepEqual(nextCashout.observed.jokerContext.value.handCounts?.pair,known(7));
+    assert.deepEqual(nextCashout.observed.jokerContext.value.handCounts?.flush,known(1));
   }
 });
 

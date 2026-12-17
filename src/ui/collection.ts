@@ -6,6 +6,7 @@ import {BOSS_CATALOG} from '../catalog/bosses.js';
 import {implementedBossEffects} from '../catalog/blinds.js';
 import {collectionArt,COLLECTION_TAROT,COLLECTION_PLANETS,COLLECTION_SPECTRAL,COLLECTION_BOOSTERS,COLLECTION_ENHANCEMENTS,COLLECTION_SEALS,COLLECTION_EDITIONS,COLLECTION_DECKS,COLLECTION_VOUCHERS,COLLECTION_TAGS,COLLECTION_BLINDS} from './collection-data.js';
 import type {CollectionEntry} from './collection-data.js';
+import {setBalatroEntityText,setJokerBalatroText} from './balatro-text.js';
 const el=<K extends keyof HTMLElementTagNameMap>(tag:K,text='',className='')=>{const e=document.createElement(tag);e.textContent=text;e.className=className;return e;};
 export function jokerArt(id:string,name=''){
  const art=el('span','','joker-art art-'+id);art.setAttribute('role','img');art.setAttribute('aria-label',name||id);return art;
@@ -83,15 +84,19 @@ export function mountCollection(){
  };
  const showJoker=(j:JokerReference,trigger:HTMLElement)=>{
   const info=el('div'),badges=el('div','','toolbar');badges.append(el('span',rarityNames[j.rarity],'tag'),el('span',`Precio base $${j.basePrice}`,'tag'));
-  info.append(el('p',j.names.en,'muted'),badges,el('p',j.localization.es.description,'effect-description'),el('p',j.engineId?'Puede calcular puntos con jugadas de prueba en Análisis; reglas provisionales.':'Solo catálogo de cálculo exacto · No se confirma su integración de manos.','coverage-status'),el('p','Valora su encaje con tu construcción en la Mesa. Esta colección es de referencia.','quick-rating-status'));
+  const descEl=el('p','','effect-description');setJokerBalatroText(descEl,j,'es',{surface:'dark'});
+  info.append(el('p',j.names.en,'muted'),badges,descEl,el('p',j.engineId?'Puede calcular puntos con jugadas de prueba en Análisis; reglas provisionales.':'Solo catálogo de cálculo exacto · No se confirma su integración de manos.','coverage-status'),el('p','Valora su encaje con tu construcción en la Mesa. Esta colección es de referencia.','quick-rating-status'));
   const flags=el('dl','','joker-properties');for(const [label,value] of [['Blueprint',j.compatibility.blueprint],['Eterno',j.compatibility.eternal],['Perecedero',j.compatibility.perishable],['Desbloqueado inicialmente',j.initiallyUnlocked]] as const)flags.append(el('dt',label),el('dd',value?'Sí':'No'));info.append(flags);attachSynergies(info,j.id);
   if(!j.initiallyUnlocked){const unlock=el('details');unlock.append(el('summary','Desbloqueo'));for(const line of j.localization.es.unlockTemplate)unlock.append(el('p',line.replace(/\{[^}]*\}/g,'').replace(/#\d+#/g,'[ver condición]')));unlock.append(el('pre',JSON.stringify(j.unlockCondition,null,2)));info.append(unlock);}
-  const english=el('details');english.append(el('summary','Texto en inglés'),el('p',j.localization.en.description));info.append(english);
+  const english=el('details'),enDesc=el('p');setJokerBalatroText(enDesc,j,'en',{surface:'dark'});english.append(el('summary','Texto en inglés'),enDesc);info.append(english);
   const technical=el('details');technical.append(el('summary','Datos y procedencia'),el('p','1.0.1o-FULL · Inspección estática; no observación en partida. Los contadores actuales y objetivos variables dependen de la partida. Probabilidades con valor normal 1.'),el('pre',JSON.stringify({id:j.id,config:j.config,poolRestrictions:j.poolRestrictions},null,2)));
   const source=el('a','Fuente de las ilustraciones');source.href='https://github.com/Jofr3/balatro-source/tree/f081d0e41508d9dcc7a01cba5bffcccfbb115af1';source.target='_blank';source.rel='noopener noreferrer';technical.append(source,el('p','Arte y textos: LocalThunk / Playstack.'));info.append(technical);finishDetail(jokerDialog,j.names.es,jokerArt(j.id,j.names.es),info,trigger);
  };
  const showItem=(entry:CollectionEntry,trigger:HTMLElement)=>{
-  const boss=BOSS_CATALOG.find(b=>b.id===entry.id||b.artId===entry.id),info=el('div');info.append(el('p',entry.nameEn,'muted'),el('p',entry.description,'effect-description'));if(entry.meta)info.append(el('p',entry.meta));
+  const boss=BOSS_CATALOG.find(b=>b.id===entry.id||b.artId===entry.id),info=el('div');
+  const descEl=el('p','','effect-description');
+  setBalatroEntityText(descEl,boss?.id??entry.id,entry.description,{surface:'dark'});
+  info.append(el('p',entry.nameEn,'muted'),descEl);if(entry.meta)info.append(el('p',entry.meta));
   if(boss)info.append(el('strong',`Objetivo ×${boss.multiplier} · premio base $${boss.reward}`),el('p',boss.showdown?'Jefe final del ante 8.':`Puede aparecer desde el ante ${boss.minAnte}.`));
   const source=el('details');source.append(el('summary','Datos y procedencia'),el('p','1.0.1o-FULL · Catálogo de referencia por inspección estática del juego. Consultar esta ficha no ejecuta su efecto ni modifica la partida.'));
   if(boss)source.append(el('p',implementedBossEffects(boss.id)?'Efecto disponible dentro del alcance actual del motor.':'Objetivo y premio disponibles; su efecto sobre las manos todavía está fuera del motor.'));
@@ -135,7 +140,7 @@ export function mountCollection(){
     for(const j of filtered.slice(page*size,(page+1)*size)){const b=button('','collection-item collection-card',()=>showJoker(j,b));b.dataset.collectionItem=j.id;b.dataset.joker=j.id;b.dataset.rarity=String(j.rarity);b.setAttribute('aria-label',`${j.names.es} · ${j.names.en}`);b.title=j.names.es;const art=el('span','','collection-item-art');art.append(jokerArt(j.id,j.names.es));b.append(art);grid.append(b);}
     if(!filtered.length)grid.append(el('p','Sin coincidencias.','empty'));
    }else if(id==='deck'){
-    const entry=COLLECTION_DECKS[page]!;const content=el('div','','collection-deck-content'),copy=el('div','','collection-deck-copy'),dots=el('div','','collection-deck-dots');content.dataset.collectionItem=entry.id;copy.append(el('h2',entry.name),el('p',entry.description));content.append(collectionArt(entry),copy);grid.append(content);for(const [i,deck] of COLLECTION_DECKS.entries()){const dot=el('span');dot.setAttribute('aria-label',deck.name);if(i===page)dot.setAttribute('aria-current','true');dots.append(dot);}panel.querySelector('.collection-deck-dots')?.remove();panel.append(dots);
+    const entry=COLLECTION_DECKS[page]!;const content=el('div','','collection-deck-content'),copy=el('div','','collection-deck-copy'),dots=el('div','','collection-deck-dots');content.dataset.collectionItem=entry.id;const deckDesc=el('p');setBalatroEntityText(deckDesc,entry.id,entry.description,{surface:'dark'});copy.append(el('h2',entry.name),deckDesc);content.append(collectionArt(entry),copy);grid.append(content);for(const [i,deck] of COLLECTION_DECKS.entries()){const dot=el('span');dot.setAttribute('aria-label',deck.name);if(i===page)dot.setAttribute('aria-current','true');dots.append(dot);}panel.querySelector('.collection-deck-dots')?.remove();panel.append(dots);
    }else{
     for(const entry of catalogues[id].slice(page*size,(page+1)*size)){const b=collectionCard(entry,card=>showItem(entry,card));
      if(id==='blind'){const boss=BOSS_CATALOG.find(item=>item.id===entry.id||item.artId===entry.id);if(boss){b.dataset.bossCatalogId=boss.id;b.classList.add('boss-catalogue-card');}}

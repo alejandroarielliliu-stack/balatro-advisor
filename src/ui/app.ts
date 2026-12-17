@@ -10,8 +10,9 @@ import {mountBlindScreen} from './blind-screen.js';
 import type {OwnedJokerPatch} from './blind-inventory-view.js';
 import {savedRunRoute} from './run-route.js';
 import {createRunDiagnosisController} from './run-diagnosis-client.js';
-import {nextBlindAfter} from '../run/progress.js';
+import {nextBlindAfter,shopVoucherAnte} from '../run/progress.js';
 import type {BlindInfo} from '../run/progress.js';
+import {quoteShopPrice} from '../rules/shop-pricing.js';
 import {observationPatch} from '../state/observations.js';
 import {prepareBasicObservation} from '../state/basic-observations.js';
 import type {BasicObservationRequest} from '../state/basic-observations.js';
@@ -50,7 +51,8 @@ import {PRICE_TAGS,SHOP_ENTRY_RARITY_TAGS} from '../rules/price-tags.js';
 import {contextWithObservedRerollQuote,observedRerollQuote} from '../rules/reroll-quote.js';
 import {CONSUMABLE_KINDS} from '../catalog/generation-jokers.js';
 import {applyShopConsumableAction} from '../rules/shop-consumable.js';
-import type {ShopConsumableAction} from '../state/shop-consumable-contract.js';
+import {applyShopPlayingCard} from '../rules/shop-playing-card.js';
+import type {ShopConsumableAction,ShopPlayingCardAction} from '../state/shop-consumable-contract.js';
 import {createDraft} from '../state/model.js';
 import type {GameState,Fact,Result,Issue,JokerInstance} from '../state/model.js';
 import {validateState,parseState} from '../state/validation.js';
@@ -219,7 +221,7 @@ function renderJourney(){
   };
   renderPackView(packHost,{
     state:base?.state??null,writable:lock.owned&&!loadFailed,dirty,
-    confirm:action=>base?confirmAction(action,base.state):'Primero registra una partida.',
+    confirm:action=>base?(location.hash==='#pack'?commitActionDirect(action,base.state):confirmAction(action,base.state)):'Primero registra una partida.',
     recordHand:cardIds=>recordPackObservation({type:'observe_pack_hand',cardIds}),
     recordContents:contents=>recordPackObservation({type:'observe_pack',contents}),
     controlsChanged:updateOwnership,
@@ -523,14 +525,9 @@ function renderRecord(){
         const shopId=previous?.shopId??uuid();
         const ownedVouchers=value(record.state.observed.outOfScope)?.vouchers??[];
         const expectedCards=voucherShopSlots(ownedVouchers);
-        const shopAnte=(state:GameState):number|undefined=>{
-          if(state.schemaVersion!=='0.2'||state.phase!=='shop')return undefined;
-          const origin=value(state.phaseData.origin);if(origin)return origin.ante;
-          return value(state.observed.nextBlind)?.ante;
-        };
-        const currentAnte=shopAnte(record.state);
+        const currentAnte=shopVoucherAnte(record.state);
         const voucherRedeemedInAnte=currentAnte!==undefined&&activeHistory(record.history).some(entry=>
-          entry.kind==='action'&&entry.action?.type==='buy_voucher'&&shopAnte(entry.before)===currentAnte);
+          entry.kind==='action'&&entry.action?.type==='buy_voucher'&&shopVoucherAnte(entry.before)===currentAnte);
         const rerollCardsOnly=previous?.shopId===shopId&&previous.ignoredOtherOffers.length===1&&previous.ignoredOtherOffers[0]==='Cartas de la renovación pendientes de transcribir.';
         const alreadyComplete=previous?.shopId===shopId&&previous.ignoredOtherOffers.length===0;
         const allShelvesFilled=offers.length>=expectedCards&&packOffers.length>=2&&(voucherOffers.length>=1||voucherRedeemedInAnte);
@@ -690,9 +687,9 @@ function renderAdvice(result:Result<Advice>,state:GameState,isDemo=false){
 $('analyze').onclick=()=>{resetFormErrors();if(dirty){message('Hay datos de partida sin guardar. Guarda la actualización antes de analizar.',true);return;}if(!record){message('Primero registra una partida o abre la demostración independiente.',true);return;}try{const scenarios=scenarioReaders.map(r=>r()).filter(Boolean);const result=adviseShop(record.state,scenarios,{expectedRevision:record.state.revision,updatedAt:now()});renderAdvice(result,record.state);if(result.ok)message('Análisis hipotético generado. La partida registrada no cambió.');}catch(e){message(String(e),true);}};
 $('demo').onclick=()=>{void fetch('./examples/shop-purchase.json').then(r=>r.text()).then(text=>{const loaded=parseState(text);if(!loaded.ok){problem(loaded.errors);return;}const demo=comparisonDemoScenarios(loaded.value)[0]!;renderAdvice(adviseShop(demo.state,[{role:'favorable',plan:demo.plan}],{expectedRevision:demo.state.revision,updatedAt:now()}),demo.state,true);}).catch(e=>message(String(e),true));};
 $('exit-demo').onclick=()=>{invalidate('De vuelta a tu partida. Consulta con tus escenarios.');renderActions();};
-const isShopConsumableAction=(action:ConfirmableShopAction):action is ShopConsumableAction=>action.type==='buy_consumable'||action.type==='buy_use_consumable';
-const isTarotAction=(action:ConfirmableShopAction):action is TarotAction=>action.type==='use_tarot'||action.type==='observe_round_hand';
-const isPackAction=(action:ConfirmableShopAction):action is PackAction=>['buy_pack','observe_pack','observe_pack_hand','choose_pack_item','skip_open_pack','sell_pack_joker'].includes(action.type);
+const isShopConsumableAction=(action:DirectConfirmableAction):action is ShopConsumableAction=>action.type==='buy_consumable'||action.type==='buy_use_consumable';
+const isTarotAction=(action:DirectConfirmableAction):action is TarotAction=>action.type==='use_tarot'||action.type==='observe_round_hand';
+const isPackAction=(action:DirectConfirmableAction):action is PackAction=>['buy_pack','observe_pack','observe_pack_hand','choose_pack_item','skip_open_pack','sell_pack_joker'].includes(action.type);
 function requestMesaAction(action:ConfirmableShopAction):string|null{
   if(!flushBasicEdits())return $('basic-save-message')?.textContent??'Revisa los datos pendientes.';
   if(!record)return 'Configura y guarda la partida antes de registrar acciones reales. No se usa una hipótesis como partida.';
@@ -714,6 +711,70 @@ function changeRunHistory(kind:'undo'|'redo',navigate=false,report?:{expected:Re
   }
   message(kind==='undo'?'Cambio deshecho en el Advisor.':'Cambio rehecho en el Advisor.');
   return null;
+}
+type DirectConfirmableAction=ConfirmableShopAction|ShopPlayingCardAction;
+function commitCustomPriceFallback(action:DirectConfirmableAction,state:GameState):{handled:boolean;error:string|null}{
+  if(state.schemaVersion!=='0.2'||state.observed.shop.status!=='known')return {handled:false,error:null};
+  if(action.type!=='buy'&&action.type!=='buy_voucher'&&action.type!=='buy_consumable'&&action.type!=='buy_use_consumable'&&action.type!=='buy_playing_card')return {handled:false,error:null};
+  const clone=structuredClone(state);
+  const shop=clone.observed.shop;if(shop.status!=='known')return {handled:false,error:null};
+  let actualPrice:number|undefined,quotedPrice:number|undefined;
+  if(action.type==='buy_voucher'){
+    const offer=shop.value.voucherOffers?.find(o=>o.offerId===action.offerId);
+    if(!offer||offer.price.status!=='known')return {handled:false,error:null};
+    const q=quoteShopPrice(clone,{kind:'voucher',catalogId:offer.catalogId});
+    if(q.price.status!=='known')return {handled:false,error:null};
+    actualPrice=offer.price.value;quotedPrice=q.price.value;offer.price=q.price;
+  }else if(action.type==='buy_playing_card'){
+    const offer=shop.value.cardOffers.find(o=>o.offerId===action.offerId);
+    if(!offer||!offer.card||offer.price.status!=='known')return {handled:false,error:null};
+    const q=quoteShopPrice(clone,{kind:'playing_card',catalogId:offer.catalogId,edition:offer.card.edition,couponed:offer.couponed??false});
+    if(q.price.status!=='known')return {handled:false,error:null};
+    actualPrice=offer.price.value;quotedPrice=q.price.value;offer.price=q.price;
+  }else{
+    const offer=shop.value.cardOffers.find(o=>o.offerId===action.offerId);
+    if(!offer||offer.price.status!=='known')return {handled:false,error:null};
+    const kind=offer.kind==='joker'?'joker':CONSUMABLE_KINDS[offer.catalogId];
+    if(!kind)return {handled:false,error:null};
+    const q=quoteShopPrice(clone,{kind,catalogId:offer.catalogId,edition:value(offer.edition)??'base',stickers:value(offer.stickers)??[],couponed:offer.couponed??false});
+    if(q.price.status!=='known')return {handled:false,error:null};
+    actualPrice=offer.price.value;quotedPrice=q.price.value;offer.price=q.price;
+  }
+  const moneyBefore=value(clone.observed.money);
+  if(moneyBefore===undefined)return {handled:false,error:null};
+  // Temporarily offset money by (quoted - actual) so engine checks exact affordability & computes exact post-purchase balance!
+  const delta=quotedPrice-actualPrice;
+  clone.observed.money=known(moneyBefore+delta);
+  const mutation={expectedRevision:clone.revision,updatedAt:now()};
+  const res=action.type==='buy_voucher'?applyVoucherPurchase(clone,action,mutation)
+    :action.type==='buy_playing_card'?applyShopPlayingCard(clone,action,mutation)
+    :isShopConsumableAction(action)?applyShopConsumableAction(clone,action,mutation)
+    :applyShopAction(clone,action,mutation);
+  if(!res.ok){problem(res.errors);return {handled:true,error:res.errors[0]?.message??'No se pudo registrar la compra.'};}
+  const patch=observedDiffPatch(state.observed,res.value.state.observed);
+  const ok=commit(()=>store.correct({
+    confirmationId:uuid(),confirmed:true,expected:analysisBinding(state),updatedAt:now(),patch,
+    reason:`Compra registrada con precio observado ($${actualPrice}).`,
+  }));
+  return {handled:true,error:ok?null:$('message').textContent||'No se pudo registrar la compra.'};
+}
+function commitActionDirect(action:DirectConfirmableAction,state:GameState):string|null{
+  if(dirty){const text='Guarda o recarga los datos editados antes de registrar una acción.';message(text,true);return text;}
+  if(demoMode){const text='Sal de la demostración para registrar acciones de tu partida.';message(text,true);return text;}
+  if(!canWrite())return $('message').textContent??'No se puede guardar.';
+  const expected=analysisBinding(state),mutation={expectedRevision:state.revision,updatedAt:now()};
+  const preview=action.type==='buy_voucher'?applyVoucherPurchase(state,action,mutation):action.type==='buy_playing_card'?applyShopPlayingCard(state,action,mutation):isPackAction(action)?applyPackAction(state,action,mutation):isTarotAction(action)?applyTarotAction(state,action,mutation):isShopConsumableAction(action)?applyShopConsumableAction(state,action,mutation):applyShopAction(state,action,mutation);
+  if(!preview.ok){
+    if(preview.errors.every(err=>err.code==='unsupported_price')){
+      const fallback=commitCustomPriceFallback(action,state);
+      if(fallback.handled)return fallback.error;
+    }
+    problem(preview.errors);return preview.errors.map(e=>e.message).join(' ');
+  }
+  const ok=commit(()=>(action.type==='buy_playing_card'?shopSession:isTarotAction(action)||isShopConsumableAction(action)?store:shopSession).confirm({
+    confirmationId:uuid(),confirmed:true,expected,updatedAt:now(),action:action as ConfirmableShopAction,
+  }));
+  return ok?null:$('message').textContent||'No se pudo registrar la acción.';
 }
 function confirmAction(action:ConfirmableShopAction,state:GameState):string|null{
   if(dirty){const text='Guarda o recarga los datos editados antes de confirmar una acción.';message(text,true);return text;}
@@ -971,7 +1032,7 @@ const blindScreen=mountBlindScreen({
   const state=record.state,current=value(state.observed.nextBlind),next=current?nextBlindAfter(state,current):null;
   if(next){const required=blindRequirement(next.ante,next.kind,value(next.bossId)??'',value(state.observed.deckId)??'',value(state.observed.stakeId)??'');if(required.ok){if(next.target.status==='unknown')next.target={status:'known',source:'confirmedPreset',value:required.target};if(next.reward.status==='unknown')next.reward={status:'known',source:'confirmedPreset',value:required.reward};}}
   if(!commit(()=>store.progress({confirmationId:uuid(),confirmed:true,expected:analysisBinding(state),updatedAt:now(),command:{type:'record_cashout',...submission,...(next?{nextBlind:next}:{})},inventory:{unchanged:true}})))return $('message').textContent||'No se pudo guardar el cobro.';
-  if(record?.state.phase==='finished')location.hash='archive';return null;
+  return null;
  },
  updateMoney:(amount,binding)=>{
   if(!record||record.state.revision!==binding.revision||record.state.runId!==binding.runId)return 'La partida cambió. Revisa el saldo actual.';
@@ -1038,6 +1099,14 @@ const blindScreen=mountBlindScreen({
   const current=owned[index]!;
   const nextCounters={...structuredClone(current.counters)};
   for(const [key,val] of Object.entries(jokerPatch.counters))nextCounters[key]=val===null?unknown():known(val);
+  if(jokerPatch.sellValue!==null){
+   const baseQuote=quoteShopPrice(state,{kind:'joker',catalogId:current.catalogId,edition:jokerPatch.edition,stickers:[...jokerPatch.stickers]});
+   if(baseQuote.sellValue.status==='known'){
+    const extra=jokerPatch.sellValue-baseQuote.sellValue.value;
+    if(extra>0)nextCounters.extraSell=known(extra);
+    else if(extra===0&&nextCounters.extraSell)delete nextCounters.extraSell;
+   }
+  }
   const updated:JokerInstance={
    ...structuredClone(current),
    edition:known(jokerPatch.edition),
@@ -1063,6 +1132,19 @@ const blindScreen=mountBlindScreen({
   [nextList[index],nextList[target]]=[nextList[target]!,nextList[index]!];
   return commit(()=>store.correct({confirmationId:uuid(),confirmed:true,expected:analysisBinding(state),updatedAt:now(),patch:{jokers:known(nextList)},reason:'Orden de comodines actualizado.'}))?null:$('message').textContent||'No se pudo reordenar el comodín.';
  },
+ reorderOwnedJoker:(instanceId,targetIndex,binding)=>{
+  if(!record||record.state.revision!==binding.revision||record.state.runId!==binding.runId)return 'La partida cambió. Revisa tus comodines.';
+  if(dirty||!lock.owned||loadFailed)return 'Termina la edición o recupera el control de escritura antes de reordenar.';
+  const state=record.state,owned=value(state.observed.jokers);
+  if(!owned)return 'No se conoce el inventario de comodines.';
+  const index=owned.findIndex(item=>item.instanceId===instanceId);
+  const clamped=Math.max(0,Math.min(owned.length-1,targetIndex));
+  if(index<0||index===clamped)return null;
+  const nextList=structuredClone(owned);
+  const [moved]=nextList.splice(index,1);
+  nextList.splice(clamped,0,moved!);
+  return commit(()=>store.correct({confirmationId:uuid(),confirmed:true,expected:analysisBinding(state),updatedAt:now(),patch:{jokers:known(nextList)},reason:'Orden de comodines actualizado.'}))?null:$('message').textContent||'No se pudo reordenar el comodín.';
+ },
  sellOwnedJoker:(instanceId,binding)=>{
   if(!record||record.state.revision!==binding.revision||record.state.runId!==binding.runId)return 'La partida cambió. Vuelve a abrir el comodín.';
   if(dirty||!lock.owned||loadFailed)return 'Termina la edición o recupera el control de escritura antes de vender el comodín.';
@@ -1071,8 +1153,21 @@ const blindScreen=mountBlindScreen({
   if(!owned||!joker)return 'Este comodín ya no está en tu inventario.';
   if(value(joker.stickers)?.includes('eternal'))return 'Un comodín Eterno no se puede vender.';
   if(state.phase==='shop'||state.phase==='open_pack'){
-   const ok=commit(()=>shopSession.confirm({confirmationId:uuid(),confirmed:true,expected:analysisBinding(state),updatedAt:now(),action:state.phase==='shop'?{type:'sell',instanceId}:{type:'sell_pack_joker',instanceId}}));
-   return ok?null:$('message').textContent||'No se pudo vender el comodín.';
+   const mutation={expectedRevision:state.revision,updatedAt:now()};
+   const probe=state.phase==='shop'
+    ?applyShopAction(state,{type:'sell',instanceId},mutation)
+    :applyPackAction(state,{type:'sell_pack_joker',instanceId},mutation);
+   if(probe.ok){
+    const ok=commit(()=>shopSession.confirm({
+     confirmationId:uuid(),confirmed:true,expected:analysisBinding(state),updatedAt:now(),
+     action:state.phase==='shop'?{type:'sell',instanceId}:{type:'sell_pack_joker',instanceId},
+    }));
+    return ok?null:$('message').textContent||'No se pudo vender el comodín.';
+   }
+   if(!probe.errors.every(err=>err.code==='unsupported_price')){
+    problem(probe.errors);
+    return probe.errors[0]?.message??'No se pudo vender el comodín.';
+   }
   }
   const sellVal=value(joker.sellValue);
   if(sellVal===undefined)return 'Guarda primero el valor de venta del comodín.';
@@ -1121,6 +1216,20 @@ const blindScreen=mountBlindScreen({
   if(!changes.ok){problem(changes.errors);return changes.errors[0]?.message??'No se pudieron actualizar los consumibles.';}
   return commit(()=>store.correct({confirmationId:uuid(),confirmed:true,expected:analysisBinding(record!.state),updatedAt:now(),patch:changes.value.patch,discardSavedScenarios:changes.value.discardSavedScenarios,reason:changes.value.description}))?null:$('message').textContent||'No se pudieron guardar los consumibles.';
  },
+ reorderOwnedConsumable:(instanceId,targetIndex,binding)=>{
+  if(!record||record.state.revision!==binding.revision||record.state.runId!==binding.runId)return 'La partida cambió. Revisa tus consumibles.';
+  if(dirty||!lock.owned||loadFailed)return 'Termina la edición o recupera el control de escritura antes de reordenar.';
+  const state=record.state,ctx=value(state.observed.jokerContext),items=value(ctx?.consumables);
+  if(!ctx||!items)return 'No se conoce la bandeja de consumibles.';
+  const index=items.findIndex(item=>item.instanceId===instanceId);
+  const clamped=Math.max(0,Math.min(items.length-1,targetIndex));
+  if(index<0||index===clamped)return null;
+  const nextItems=structuredClone(items);
+  const [moved]=nextItems.splice(index,1);
+  nextItems.splice(clamped,0,moved!);
+  const nextCtx=structuredClone(ctx);nextCtx.consumables=known(nextItems);
+  return commit(()=>store.correct({confirmationId:uuid(),confirmed:true,expected:analysisBinding(state),updatedAt:now(),patch:{jokerContext:known(nextCtx)},reason:'Orden de consumibles actualizado.'}))?null:$('message').textContent||'No se pudo reordenar el consumible.';
+ },
  sellOwnedConsumable:(instanceId,binding)=>{
   if(!record||record.state.revision!==binding.revision||record.state.runId!==binding.runId)return 'La partida cambió. Vuelve a abrir los consumibles.';
   if(dirty||!lock.owned||loadFailed)return 'Termina la edición o recupera el control de escritura antes de vender el consumible.';
@@ -1151,7 +1260,28 @@ const blindScreen=mountBlindScreen({
   if(!Object.keys(patch).length)return null;
   return commit(()=>store.correct({confirmationId:uuid(),confirmed:true,expected:analysisBinding(state),updatedAt:now(),patch,reason:`Consumible usado (${consumableLabel(item.catalogId)}).`}))?null:$('message').textContent||'No se pudo usar el consumible.';
  },
- confirmTarot:action=>record?confirmAction(action,record.state):'Primero registra una partida.',
+ useMoneyTarotDirect:(instanceId,binding)=>{
+  if(!record||record.state.revision!==binding.revision||record.state.runId!==binding.runId)return 'La partida cambió. Revisa tus consumibles.';
+  if(dirty||!lock.owned||loadFailed)return 'Termina la edición o recupera el control de escritura antes de usar el consumible.';
+  if(demoMode)return 'Sal de la demostración para registrar acciones de tu partida.';
+  return commit(()=>store.confirm({
+   confirmationId:uuid(),confirmed:true,expected:analysisBinding(record!.state),updatedAt:now(),
+   action:{type:'use_tarot',instanceId,targetCardIds:[]},
+  }))?null:$('message').textContent||'No se pudo usar el tarot.';
+ },
+ buyShopOfferDirect:(kind,offerId,useNow,binding)=>{
+  const problem=gameShopBinding(binding);if(problem)return problem;
+  if(demoMode)return 'Sal de la demostración para registrar acciones de tu partida.';
+  const state=record!.state;
+  if(kind==='joker')return commitActionDirect({type:'buy',offerId,instanceId:uuid()},state);
+  if(kind==='voucher')return commitActionDirect({type:'buy_voucher',offerId},state);
+  if(kind==='pack')return commitActionDirect({type:'buy_pack',offerId},state);
+  if(kind==='playing_card'){
+   return commitActionDirect({type:'buy_playing_card',offerId},state);
+  }
+  return commitActionDirect({type:useNow?'buy_use_consumable':'buy_consumable',offerId},state);
+ },
+ confirmTarot:action=>record?commitActionDirect(action,record.state):'Primero registra una partida.',
  historyMove:kind=>changeRunHistory(kind,true),
  shop:{
   observeQuote:observeShopQuote,
@@ -1159,14 +1289,32 @@ const blindScreen=mountBlindScreen({
    const problem=gameShopBinding(binding);if(problem)return problem;
    const error=observeGameShop(snapshot);if(!error)reload();return error;
   },
+  updatePrice:(kind,offerId,price,binding)=>{
+   const problem=gameShopBinding(binding);if(problem)return problem;
+   if(!Number.isSafeInteger(price)||price<0)return 'Introduce un precio en dólares enteros ($0 o más).';
+   const state=record!.state;
+   if(state.schemaVersion!=='0.2'||state.observed.shop.status!=='known')return 'No hay una tienda registrada.';
+   const nextShop=structuredClone(state.observed.shop.value);
+   let found=false;
+   if(kind==='voucher'){
+    const item=nextShop.voucherOffers?.find(entry=>entry.offerId===offerId);
+    if(item){item.price=known(price);found=true;}
+   }else if(kind==='pack'){
+    const item=nextShop.packOffers?.find(entry=>entry.offerId===offerId);
+    if(item){item.price=known(price);if(price===0)item.couponed=true;else delete item.couponed;found=true;}
+   }else{
+    const item=nextShop.cardOffers.find(entry=>entry.offerId===offerId);
+    if(item){item.price=known(price);if(price===0)item.couponed=true;else if(item.couponed)item.couponed=false;found=true;}
+   }
+   if(!found)return 'Esta oferta ya no está en la tienda.';
+   return commit(()=>store.correct({confirmationId:uuid(),confirmed:true,expected:analysisBinding(state),updatedAt:now(),patch:{shop:known(nextShop)},reason:`Precio de oferta actualizado a $${price}.`}))?null:$('message').textContent||'No se pudo actualizar el precio.';
+  },
   confirm:(kind,offerId,binding)=>{
    const problem=gameShopBinding(binding);if(problem)return problem;
-   if(kind==='voucher')return requestMesaAction({type:'buy_voucher',offerId});
    if(demoMode)return 'Sal de la demostración para registrar acciones de tu partida.';
-   return commit(()=>shopSession.confirm({
-    confirmationId:uuid(),confirmed:true,expected:analysisBinding(record!.state),updatedAt:now(),
-    action:{type:'buy',offerId,instanceId:uuid()},
-   }))?null:$('message').textContent||'No se pudo registrar la compra.';
+   const state=record!.state;
+   if(kind==='voucher')return commitActionDirect({type:'buy_voucher',offerId},state);
+   return commitActionDirect({type:'buy',offerId,instanceId:uuid()},state);
   },
   openPack:(offerId,binding)=>{
    const problem=gameShopBinding(binding);if(problem)return problem;
@@ -1179,16 +1327,13 @@ const blindScreen=mountBlindScreen({
   },
   confirmConsumable:(offerId,useNow,binding)=>{
    const problem=gameShopBinding(binding);if(problem)return problem;
-   return requestMesaAction({type:useNow?'buy_use_consumable':'buy_consumable',offerId});
+   return commitActionDirect({type:useNow?'buy_use_consumable':'buy_consumable',offerId},record!.state);
   },
   confirmPlayingCard:(offerId,binding)=>{
    const problem=gameShopBinding(binding);if(problem)return problem;
    if(demoMode)return 'Sal de la demostración para registrar acciones de tu partida.';
    const state=record!.state;
-   const saved=commit(()=>shopSession.confirm({
-    confirmationId:uuid(),confirmed:true,expected:analysisBinding(state),updatedAt:now(),action:{type:'buy_playing_card',offerId},
-   }));
-   return saved?null:$('message').textContent||'No se pudo registrar la compra del naipe.';
+   return commitActionDirect({type:'buy_playing_card',offerId},state);
   },
   next:binding=>{
    const problem=gameShopBinding(binding);if(problem)return problem;
@@ -1196,25 +1341,28 @@ const blindScreen=mountBlindScreen({
   },
   reroll:binding=>{
    const problem=gameShopBinding(binding);if(problem){message(problem,true);return;}
-   const state=record!.state,body=node('div'),done=checkbox('game-shop-reroll-done','Ya renové las ofertas en Balatro');
+   const state=record!.state;
    const price=observedRerollQuote(state),moneyBefore=value(state.observed.money);
    const moneyAfter=price===null||moneyBefore===undefined?null:moneyBefore-price;
    const canCalculate=state.schemaVersion==='0.2'&&moneyAfter!==null&&Number.isSafeInteger(moneyAfter);
-   const balance=field('game-shop-reroll-money','Saldo después de renovar ($)','number',canCalculate?String(moneyAfter):'');
-   const cost=field('game-shop-reroll-cost','Precio de la próxima renovación ($)','number');cost.input.min='0';cost.input.placeholder='Opcional';
-   if(price!==null)body.append(node('p',canCalculate?`Coste $${price} · saldo $${moneyBefore} → $${moneyAfter}`:`Coste $${price}`));
-   body.append(done.wrap);
    if(canCalculate){
-    const corrections=node('details');corrections.id='game-shop-reroll-corrections';
-    corrections.append(node('summary','Corregir saldo o próximo precio'),balance.wrap,cost.wrap);body.append(corrections);
-   }else body.append(balance.wrap,cost.wrap);
+    commit(()=>store.progress({
+     confirmationId:uuid(),confirmed:true,expected:analysisBinding(state),updatedAt:now(),
+     command:{type:'record_reroll'},inventory:{unchanged:true},
+    }));
+    return;
+   }
+   const body=node('div');
+   const balance=field('game-shop-reroll-money','Saldo después de renovar ($)','number','');
+   const cost=field('game-shop-reroll-cost','Precio de la próxima renovación ($)','number');cost.input.min='0';cost.input.placeholder='Opcional';
+   if(price!==null)body.append(node('p',`Coste $${price}`));
+   body.append(balance.wrap,cost.wrap);
    openDialog('Registrar renovación',body,'Registrar renovación',()=>{
     const stale=gameShopBinding(binding);if(stale){message(stale,true);return false;}
     const money=balance.input.valueAsNumber,nextPrice=cost.input.value===''?null:cost.input.valueAsNumber;
-    if(!done.input.checked){message('Confirma que ya renovaste en Balatro.',true);return false;}
     if(!Number.isSafeInteger(money)||nextPrice!==null&&(!Number.isSafeInteger(nextPrice)||nextPrice<0)){message('Revisa el saldo y el precio de la próxima renovación.',true);return false;}
     if(state.schemaVersion==='0.2')return commit(()=>store.progress({confirmationId:uuid(),confirmed:true,expected:analysisBinding(state),updatedAt:now(),command:{
-     type:'record_reroll',...(!canCalculate||money!==moneyAfter?{money}:{}),...(nextPrice!==null?{nextPrice}:{})},inventory:{unchanged:true}}));
+     type:'record_reroll',money,...(nextPrice!==null?{nextPrice}:{})},inventory:{unchanged:true}}));
     const previous=value(state.observed.shop),context=contextWithObservedRerollQuote(state,nextPrice);
     if(nextPrice===null||nextPrice===0){context.rerollCost=unknown();context.freeRerolls=unknown();}
     const jokers=structuredClone(state.observed.jokers),flash=jokers.status==='known'&&jokers.value.some(joker=>joker.catalogId==='flash');
@@ -1232,7 +1380,14 @@ const blindScreen=mountBlindScreen({
    inventory:{unchanged:true}
   }))?null:$('message').textContent||'No se pudo registrar el salto.';
  },
- lost:()=>{$('run-report-result')?.click();const outcome=$<HTMLSelectElement>('progress-outcome');if(outcome)outcome.value='lost';}
+ lost:()=>{
+  if(!record||record.state.schemaVersion!=='0.2'||record.state.phase!=='in_round')return;
+  if(dirty||!lock.owned||loadFailed){message('Termina la edición o recupera el control de escritura antes de registrar la derrota.',true);return;}
+  commit(()=>store.progress({
+   confirmationId:uuid(),confirmed:true,expected:analysisBinding(record!.state),updatedAt:now(),
+   command:{type:'report_result',outcome:'lost'},inventory:{unchanged:true},
+  }));
+ }
 });
 refreshBlindScreen=blindScreen.refresh;
 refreshRunDiagnosis=blindScreen.refreshDiagnosis;

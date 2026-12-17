@@ -158,12 +158,22 @@ try{
  ]);
  const duplicates=await session(undefined,fixture(dynamic)),d=duplicates.page;await continueRun(d);await enter(d);
  assert.equal(await d.locator('[data-cashout-joker]').count(),3);
- assert.equal(await d.locator('[data-cashout-joker="green-a"] [data-counter="greenMult"]').inputValue(),'','Earlier round value is not a new observation');
- assert.equal(await d.locator('[data-cashout-joker="green-b"] [data-counter="greenMult"]').inputValue(),'');
+ assert.equal(await d.locator('#round-cashout-variables-title').innerText(),'Comodines variables','Single Comodines variables section heading');
+ assert.equal(await d.locator('#round-cashout-jokers legend').count(),0,'Individual joker legends are removed');
+ assert.equal(await d.locator('#round-cashout-jokers input[type="checkbox"]').count(),0,'Ya no lo tengo checkbox is removed');
+ assert.equal(await d.locator('[data-cashout-joker="green-a"] [data-counter="greenMult"]').inputValue(),'7','Previous dynamic counter is prefilled as real value');
+ assert.equal(await d.locator('[data-cashout-joker="green-b"] [data-counter="greenMult"]').inputValue(),'12');
+ assert.equal(await d.locator('[data-cashout-joker="ice"] [data-counter="chips"]').inputValue(),'85');
+ // T06 stepper test: incrementing from 7 goes to 8 (not 1), decrementing goes back to 7
+ await d.locator('[data-cashout-joker="green-a"] .round-cashout-step-btn').nth(1).click();
+ assert.equal(await d.locator('[data-cashout-joker="green-a"] [data-counter="greenMult"]').inputValue(),'8','Incrementing steps from 7 to 8');
+ await d.locator('[data-cashout-joker="green-a"] .round-cashout-step-btn').nth(0).click();
+ assert.equal(await d.locator('[data-cashout-joker="green-a"] [data-counter="greenMult"]').inputValue(),'7','Decrementing steps back from 8 to 7');
  const resumeRaw=await raw(d);await d.reload();await d.waitForFunction(()=>location.hash==='#menu');assert.equal(await raw(d),resumeRaw);
  await continueRun(d);await d.locator('#round-cashout').waitFor({state:'visible'});assert.equal(await raw(d),resumeRaw,'Continue restores the round panel without replaying selection');
  await d.locator('[data-cashout-joker="green-a"] [data-counter="greenMult"]').fill('10');
  await d.locator('[data-cashout-joker="green-b"] [data-counter="greenMult"]').fill('22');
+ await d.locator('[data-cashout-joker="ice"] [data-counter="chips"]').fill('');
  await d.locator('#round-cashout-hands').fill('1');
  // $3 blind + $1 hand + $4 interest ($23 -> 4) = $8 -> $31 total.
  assert.equal(await d.locator('#round-cashout-submit').innerText(),'Cobrar: $8');
@@ -172,7 +182,7 @@ try{
  assert.equal(changed.state.observed.money.value,31,'Computed payout ($8) is added once to the current known balance ($23)');
  assert.equal(jokers.find(j=>j.instanceId==='green-a').counters.greenMult.value,10);
  assert.equal(jokers.find(j=>j.instanceId==='green-b').counters.greenMult.value,22);
- assert.equal(jokers.find(j=>j.instanceId==='ice').counters.chips.status,'unknown','A blank post-round counter does not restore its previous value');
+ assert.equal(jokers.find(j=>j.instanceId==='ice').counters.chips.status,'unknown','An explicitly cleared counter records unknown');
  pass('duplicate-jokers-edit-independently-and-continue-preserves-round-without-writing');await duplicates.context.close();
 
  const cashout=progress(progress(structuredClone(generated.value),{type:'enter_round'}),{type:'report_result',outcome:'won',handsUsed:1,discardsRemaining:0});
@@ -189,8 +199,11 @@ try{
  await e.locator('#round-cashout-hands').fill('0');
  assert.equal(await e.locator('#round-cashout-submit').innerText(),'Cobrar: $8');
  await e.locator('#round-cashout-submit').click();
- await e.waitForFunction(()=>document.body.dataset.view==='archive');const finished=await record(e);assert.equal(finished.state.phase,'finished');assert.equal(finished.state.phaseData.outcome,'won');assert.equal(finished.state.observed.money.value,12);
- assert.equal(await e.locator('#run-journey').isVisible(),true);assert.match(await e.locator('#run-journey').innerText(),/Partida terminada/);assert.equal(await e.locator('#run-new').isVisible(),true);
+ await e.locator('#run-summary-overlay[data-outcome="won"]').waitFor({state:'visible'});const finished=await record(e);assert.equal(finished.state.phase,'finished');assert.equal(finished.state.phaseData.outcome,'won');assert.equal(finished.state.observed.money.value,12);
+ assert.equal(await e.evaluate(()=>document.body.dataset.view),'blind','Victory overlay renders directly over the live table');
+ assert.match(await e.locator('#run-summary-title').innerText(),/VICTORIA/i);
+ assert.equal(await e.locator('#run-summary-new').isVisible(),true);
+ assert.equal(await e.locator('#run-summary-menu').isVisible(),true);
  assert.notEqual(finished.state.observed.shop.status,'known','Final boss does not invent an extra shop');
  pass('final-boss-records-payout-and-completes-ante-eight');await ending.context.close();
 
@@ -295,8 +308,7 @@ try{
  await s.locator('#round-cashout-jokers').evaluate(element=>element.scrollTop=0);await s.screenshot({path:dir+'/stale-draft.png'});
  await s.locator('#round-cashout-reload').click();
  assert.equal(await s.locator('#round-cashout-hands').inputValue(),'');
- assert.equal(await s.locator('[data-cashout-joker="green-a"] [data-counter="greenMult"]').inputValue(),'');
- assert.match(await s.locator('[data-cashout-joker="green-a"] [data-counter="greenMult"]').getAttribute('placeholder'),/18/,'Explicit refresh loads the current observation');
+ assert.equal(await s.locator('[data-cashout-joker="green-a"] [data-counter="greenMult"]').inputValue(),'18','Explicit refresh prefills the latest saved counter directly');
  assert.equal(await s.locator('#round-cashout-submit').isDisabled(),false);assert.equal(await s.locator('#round-cashout-reload').isVisible(),false);
  assert.equal(await raw(s),externalRaw,'Explicit draft refresh is also read-only');
  await s.locator('#round-cashout-hands').fill('1');

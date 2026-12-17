@@ -1,0 +1,1391 @@
+/* Authentic Balatro 1.0.1o-FULL localization colors (globals.lua G.C),
+ * floating tooltips for Jokers/Vouchers/Packs/Consumables, and mobile-only
+ * Balatro Mobile drag-and-drop overlays.
+ */
+
+:root {
+  /* Light card surface defaults (Balatro #fcfcf7 white description cards) */
+  --balatro-c-red: #fe5f55;
+  --balatro-c-mult: #fe5f55;
+  --balatro-c-blue: #009dff;
+  --balatro-c-chips: #009dff;
+  --balatro-c-green: #2fa877;
+  --balatro-c-money: #d49012;
+  --balatro-c-gold: #cfa022;
+  --balatro-c-attention: #e58300;
+  --balatro-c-orange: #e58300;
+  --balatro-c-purple: #8867a5;
+  --balatro-c-white: #ffffff;
+  --balatro-c-inactive: #7f8c8f;
+  --balatro-c-hearts: #f03464;
+  --balatro-c-diamonds: #e66b1a;
+  --balatro-c-spades: #374649;
+  --balatro-c-clubs: #1d6b66;
+  --balatro-c-tarot: #8c5ec7;
+  --balatro-c-planet: #0c96b3;
+  --balatro-c-spectral: #3474f0;
+  --balatro-c-voucher: #e6591e;
+  --balatro-c-joker: #4f6367;
+  --balatro-c-enhanced: #666cd1;
+  --balatro-c-edition: #36947f;
+  --balatro-c-dark_edition: #6e58c9;
+  --balatro-c-legendary: #9e52b5;
+  --balatro-c-light_black: #4f6367;
+  --balatro-c-black: #374244;
+  --balatro-c-grey: #5f7377;
+  --balatro-c-rarity1: #009dff;
+  --balatro-c-rarity2: #35b482;
+  --balatro-c-rarity3: #fe5f55;
+  --balatro-c-rarity4: #b26cbb;
+  --balatro-c-hand_lvl1: #4f6367;
+  --balatro-c-hand_lvl2: #4b6ee6;
+  --balatro-c-hand_lvl3: #1fa86a;
+  --balatro-c-hand_lvl4: #c49c14;
+  --balatro-c-hand_lvl5: #de8b12;
+  --balatro-c-hand_lvl6: #e6534b;
+  --balatro-c-hand_lvl7: #9e62cf;
+  --balatro-badge-mult: #fe5f55;
+  --balatro-badge-red: #fe5f55;
+  --balatro-badge-chips: #009dff;
+  --balatro-badge-blue: #009dff;
+  --balatro-badge-green: #4bc292;
+  --balatro-badge-money: #f3b958;
+  --balatro-badge-attention: #ff9a00;
+  --balatro-badge-purple: #8867a5;
+  --balatro-badge-black: #374244;
+}
+
+/* Dark slate modal/dialog surfaces (Collection, Run Info, Pickers, Boss cards) */
+[data-balatro-surface="dark"],
+.collection-detail,
+.joker-detail,
+.boss-catalogue,
+.boss-catalogue-dialog,
+.blind-picker,
+.blind-card-boss,
+.run-blind-col,
+.run-vouchers-caption,
+.owned-consumable-detail,
+.owned-consumable-info,
+.pack-card-picker-note,
+.collection-deck-copy {
+  --balatro-c-red: #ff6c63;
+  --balatro-c-mult: #ff6c63;
+  --balatro-c-blue: #38b6ff;
+  --balatro-c-chips: #38b6ff;
+  --balatro-c-green: #58d6a3;
+  --balatro-c-money: #f6c453;
+  --balatro-c-gold: #f5cd62;
+  --balatro-c-attention: #ffa726;
+  --balatro-c-orange: #ffae2b;
+  --balatro-c-purple: #b594d4;
+  --balatro-c-white: #ffffff;
+  --balatro-c-inactive: #a9bcc0;
+  --balatro-c-hearts: #ff647e;
+  --balatro-c-diamonds: #ff9447;
+  --balatro-c-spades: #a7b8ff;
+  --balatro-c-clubs: #4fd4c3;
+  --balatro-c-tarot: #c19ef0;
+  --balatro-c-planet: #38d2f2;
+  --balatro-c-spectral: #6ea4ff;
+  --balatro-c-voucher: #ff8652;
+  --balatro-c-joker: #c5d6da;
+  --balatro-c-enhanced: #a4abff;
+  --balatro-c-edition: #6ee2c8;
+  --balatro-c-dark_edition: #b89cff;
+  --balatro-c-legendary: #d48ee8;
+  --balatro-c-light_black: #c8d6d9;
+  --balatro-c-black: #dce6e8;
+  --balatro-c-grey: #b1c2c6;
+  --balatro-c-hand_lvl1: #efefef;
+  --balatro-c-hand_lvl2: #95acff;
+  --balatro-c-hand_lvl3: #65efaf;
+  --balatro-c-hand_lvl4: #fae37e;
+  --balatro-c-hand_lvl5: #ffc052;
+  --balatro-c-hand_lvl6: #f87d75;
+  --balatro-c-hand_lvl7: #caa0ef;
+}
+
+/* Explicit light surface override inside dark containers (e.g. white card boxes) */
+[data-balatro-surface="light"],
+.shop-joker-description,
+.balatro-tooltip-body,
+.blind-deck-effect,
+.setup-deck-description {
+  --balatro-c-red: #fe5f55;
+  --balatro-c-mult: #fe5f55;
+  --balatro-c-blue: #009dff;
+  --balatro-c-chips: #009dff;
+  --balatro-c-green: #2fa877;
+  --balatro-c-money: #d49012;
+  --balatro-c-gold: #cfa022;
+  --balatro-c-attention: #e58300;
+  --balatro-c-orange: #e58300;
+  --balatro-c-purple: #8867a5;
+  --balatro-c-white: #ffffff;
+  --balatro-c-inactive: #7f8c8f;
+  --balatro-c-hearts: #f03464;
+  --balatro-c-diamonds: #e66b1a;
+  --balatro-c-spades: #374649;
+  --balatro-c-clubs: #1d6b66;
+  --balatro-c-tarot: #8c5ec7;
+  --balatro-c-planet: #0c96b3;
+  --balatro-c-spectral: #3474f0;
+  --balatro-c-voucher: #e6591e;
+  --balatro-c-joker: #4f6367;
+  --balatro-c-enhanced: #666cd1;
+  --balatro-c-edition: #36947f;
+  --balatro-c-dark_edition: #6e58c9;
+  --balatro-c-legendary: #9e52b5;
+  --balatro-c-light_black: #4f6367;
+  --balatro-c-black: #374244;
+  --balatro-c-grey: #5f7377;
+  --balatro-c-hand_lvl1: #4f6367;
+  --balatro-c-hand_lvl2: #4b6ee6;
+  --balatro-c-hand_lvl3: #1fa86a;
+  --balatro-c-hand_lvl4: #c49c14;
+  --balatro-c-hand_lvl5: #de8b12;
+  --balatro-c-hand_lvl6: #e6534b;
+  --balatro-c-hand_lvl7: #9e62cf;
+}
+
+.balatro-rt {
+  display: inline;
+}
+
+.balatro-rt[data-balatro-color="red"] { color: var(--balatro-c-red); }
+.balatro-rt[data-balatro-color="mult"] { color: var(--balatro-c-mult); }
+.balatro-rt[data-balatro-color="blue"] { color: var(--balatro-c-blue); }
+.balatro-rt[data-balatro-color="chips"] { color: var(--balatro-c-chips); }
+.balatro-rt[data-balatro-color="green"] { color: var(--balatro-c-green); }
+.balatro-rt[data-balatro-color="money"] { color: var(--balatro-c-money); }
+.balatro-rt[data-balatro-color="gold"] { color: var(--balatro-c-gold); }
+.balatro-rt[data-balatro-color="attention"] { color: var(--balatro-c-attention); }
+.balatro-rt[data-balatro-color="orange"] { color: var(--balatro-c-orange); }
+.balatro-rt[data-balatro-color="purple"] { color: var(--balatro-c-purple); }
+.balatro-rt[data-balatro-color="white"] { color: var(--balatro-c-white); }
+.balatro-rt[data-balatro-color="inactive"] { color: var(--balatro-c-inactive); }
+.balatro-rt[data-balatro-color="spades"] { color: var(--balatro-c-spades); }
+.balatro-rt[data-balatro-color="hearts"] { color: var(--balatro-c-hearts); }
+.balatro-rt[data-balatro-color="clubs"] { color: var(--balatro-c-clubs); }
+.balatro-rt[data-balatro-color="diamonds"] { color: var(--balatro-c-diamonds); }
+.balatro-rt[data-balatro-color="tarot"] { color: var(--balatro-c-tarot); }
+.balatro-rt[data-balatro-color="planet"] { color: var(--balatro-c-planet); }
+.balatro-rt[data-balatro-color="spectral"] { color: var(--balatro-c-spectral); }
+.balatro-rt[data-balatro-color="voucher"] { color: var(--balatro-c-voucher); }
+.balatro-rt[data-balatro-color="joker"] { color: var(--balatro-c-joker); }
+.balatro-rt[data-balatro-color="enhanced"] { color: var(--balatro-c-enhanced); }
+.balatro-rt[data-balatro-color="edition"] { color: var(--balatro-c-edition); }
+.balatro-rt[data-balatro-color="dark_edition"] { color: var(--balatro-c-dark_edition); }
+.balatro-rt[data-balatro-color="legendary"] { color: var(--balatro-c-legendary); }
+.balatro-rt[data-balatro-color="light_black"] { color: var(--balatro-c-light_black); }
+.balatro-rt[data-balatro-color="black"] { color: var(--balatro-c-black); }
+.balatro-rt[data-balatro-color="grey"] { color: var(--balatro-c-grey); }
+.balatro-rt[data-balatro-color="rarity1"] { color: var(--balatro-c-rarity1); }
+.balatro-rt[data-balatro-color="rarity2"] { color: var(--balatro-c-rarity2); }
+.balatro-rt[data-balatro-color="rarity3"] { color: var(--balatro-c-rarity3); }
+.balatro-rt[data-balatro-color="rarity4"] { color: var(--balatro-c-rarity4); }
+.balatro-rt[data-balatro-color="hand_lvl1"] { color: var(--balatro-c-hand_lvl1); }
+.balatro-rt[data-balatro-color="hand_lvl2"] { color: var(--balatro-c-hand_lvl2); }
+.balatro-rt[data-balatro-color="hand_lvl3"] { color: var(--balatro-c-hand_lvl3); }
+.balatro-rt[data-balatro-color="hand_lvl4"] { color: var(--balatro-c-hand_lvl4); }
+.balatro-rt[data-balatro-color="hand_lvl5"] { color: var(--balatro-c-hand_lvl5); }
+.balatro-rt[data-balatro-color="hand_lvl6"] { color: var(--balatro-c-hand_lvl6); }
+.balatro-rt[data-balatro-color="hand_lvl7"] { color: var(--balatro-c-hand_lvl7); }
+
+/* Multiplicative Mult / X-box badges ({X:mult,C:white}, {X:red,C:white}, etc.) */
+.balatro-rt-badge {
+  display: inline-block;
+  padding: 0.05em 0.28em 0.08em;
+  border-radius: 0.26em;
+  background-color: var(--balatro-badge-mult);
+  color: #ffffff;
+  line-height: 1.04;
+  vertical-align: baseline;
+  text-shadow: 0 1px 0 #8a1d1766;
+}
+.balatro-rt-badge[data-balatro-bg="mult"],
+.balatro-rt-badge[data-balatro-bg="red"] { background-color: var(--balatro-badge-mult); }
+.balatro-rt-badge[data-balatro-bg="chips"],
+.balatro-rt-badge[data-balatro-bg="blue"] { background-color: var(--balatro-badge-chips); }
+.balatro-rt-badge[data-balatro-bg="green"] { background-color: var(--balatro-badge-green); }
+.balatro-rt-badge[data-balatro-bg="money"],
+.balatro-rt-badge[data-balatro-bg="gold"] { background-color: var(--balatro-badge-money); }
+.balatro-rt-badge[data-balatro-bg="attention"],
+.balatro-rt-badge[data-balatro-bg="orange"] { background-color: var(--balatro-badge-attention); }
+.balatro-rt-badge[data-balatro-bg="purple"] { background-color: var(--balatro-badge-purple); }
+.balatro-rt-badge[data-balatro-bg="black"] { background-color: var(--balatro-badge-black); }
+.balatro-rt-badge[data-balatro-color="white"] { color: #ffffff; }
+
+.balatro-rt-gap {
+  display: block;
+  height: 0.35em;
+}
+
+.balatro-rt-fx-float {
+  display: inline-block;
+  animation: balatro-rt-float 2.2s ease-in-out infinite;
+}
+.balatro-rt-fx-bump {
+  display: inline-block;
+  animation: balatro-rt-bump 1.4s ease-in-out infinite;
+}
+.balatro-rt[data-balatro-color="dark_edition"] {
+  animation: balatro-dark-edition-shift 3.6s ease-in-out infinite;
+}
+@keyframes balatro-rt-float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-1.5px); }
+}
+@keyframes balatro-rt-bump {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.05); }
+}
+@keyframes balatro-dark-edition-shift {
+  0%, 100% { color: var(--balatro-c-dark_edition); }
+  50% { color: #9c6ade; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .balatro-rt-fx-float,
+  .balatro-rt-fx-bump,
+  .balatro-rt[data-balatro-color="dark_edition"] {
+    animation: none;
+  }
+}
+
+/* ==========================================================================
+   Floating Balatro Card Tooltips (Jokers, Vouchers, Packs, Consumables)
+   Mounted at stage level so they never clip inside wells or hide behind cards.
+   ========================================================================== */
+.balatro-tooltip-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 65;
+  pointer-events: none;
+  overflow: visible;
+}
+
+.balatro-tooltip {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 174px;
+  max-width: 210px;
+  display: flex;
+  flex-direction: column;
+  padding: 5px;
+  border: 3px solid #b5c5ca;
+  border-radius: 8px;
+  background: #394d54;
+  box-shadow: 0 4px #1d3238, 0 8px 20px #061418aa;
+  text-align: center;
+  pointer-events: none;
+  font-family: 'Balatro Pixel', monospace;
+  z-index: 66;
+}
+.balatro-tooltip h2 {
+  flex-shrink: 0;
+  margin: 0 0 4px;
+  padding: 0 2px;
+  font: 19px/1.05 'Balatro Pixel', monospace;
+  color: #fff8e7;
+  text-shadow: 0 2px #1a2c31;
+  overflow-wrap: break-word;
+}
+.balatro-tooltip .balatro-tooltip-body,
+.balatro-tooltip .shop-joker-description {
+  flex: 0 0 auto;
+  min-height: 0;
+  margin: 0;
+  padding: 6px 5px;
+  border-radius: 5px;
+  background: #fcfcf7;
+  color: #334a4e;
+  font: 13px/1.15 'Balatro Pixel', monospace;
+  white-space: pre-line;
+  overflow-wrap: break-word;
+  box-shadow: inset 0 -2px #d8dedc;
+}
+.balatro-tooltip-meta {
+  display: block;
+  margin-top: 4px;
+  padding-top: 3px;
+  border-top: 1px solid #e1e6e4;
+  font: 11px/1.1 'Balatro Pixel', monospace;
+  color: #5f7377;
+}
+.balatro-tooltip-badges {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px;
+  margin-top: 4px;
+}
+.balatro-tooltip-badge {
+  flex-shrink: 0;
+  display: inline-block;
+  min-width: 78px;
+  padding: 2px 8px;
+  border-radius: 5px;
+  background: var(--balatro-tooltip-badge-bg, #009dfa);
+  color: #ffffff;
+  font: 14px/1.05 'Balatro Pixel', monospace;
+  text-shadow: 0 1px #00000044;
+  box-shadow: inset 0 -2px #00000028;
+}
+.balatro-tooltip-badge[data-badge-tone="voucher"] { --balatro-tooltip-badge-bg: #fd682b; }
+.balatro-tooltip-badge[data-badge-tone="pack"] { --balatro-tooltip-badge-bg: #646eb7; }
+.balatro-tooltip-badge[data-badge-tone="tarot"] { --balatro-tooltip-badge-bg: #a782d1; }
+.balatro-tooltip-badge[data-badge-tone="planet"] { --balatro-tooltip-badge-bg: #13afce; }
+.balatro-tooltip-badge[data-badge-tone="spectral"] { --balatro-tooltip-badge-bg: #4584fa; }
+.balatro-tooltip-badge[data-badge-tone="playing_card"] { --balatro-tooltip-badge-bg: #5f7377; }
+.balatro-tooltip-badge[data-badge-tone="tag"] { --balatro-tooltip-badge-bg: #3e879c; }
+.balatro-tooltip-badge[data-badge-tone="rarity1"] { --balatro-tooltip-badge-bg: #009dff; }
+.balatro-tooltip-badge[data-badge-tone="rarity2"] { --balatro-tooltip-badge-bg: #4bc292; }
+.balatro-tooltip-badge[data-badge-tone="rarity3"] { --balatro-tooltip-badge-bg: #fe5f55; }
+.balatro-tooltip-badge[data-badge-tone="rarity4"] { --balatro-tooltip-badge-bg: #b26cbb; }
+.balatro-tooltip-badge[data-badge-tone="edition"] { --balatro-tooltip-badge-bg: #6e58c9; }
+.balatro-tooltip-badge[data-badge-tone="eternal"] { --balatro-tooltip-badge-bg: #c75985; }
+.balatro-tooltip-badge[data-badge-tone="perishable"] { --balatro-tooltip-badge-bg: #4f5da1; }
+.balatro-tooltip-badge[data-badge-tone="rental"] { --balatro-tooltip-badge-bg: #b18f43; }
+
+/* ==========================================================================
+   Balatro Mobile Exclusive Drag-and-Drop System
+   Only active when #blind-screen[data-mobile-drag="true"] (coarse+no-hover).
+   PC desktop browsers never activate this layer.
+   ========================================================================== */
+.blind-screen[data-mobile-drag="true"] .game-shop-offer[data-game-shop-empty="false"],
+.blind-screen[data-mobile-drag="true"] .blind-owned-card,
+.blind-screen[data-mobile-drag="true"] .blind-owned-consumable {
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.blind-screen[data-mobile-dragging="true"] .game-shop-offer.is-mobile-drag-source,
+.blind-screen[data-mobile-dragging="true"] .blind-owned-card.is-mobile-drag-source,
+.blind-screen[data-mobile-dragging="true"] .blind-owned-consumable.is-mobile-drag-source {
+  opacity: 0.22;
+  transition: opacity 80ms ease;
+}
+
+.mobile-drag-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 75;
+  pointer-events: none;
+}
+.mobile-drag-layer[hidden] {
+  display: none !important;
+}
+
+.mobile-drag-zone {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  border: 4px solid #ffffffdd;
+  font-family: 'Balatro Pixel', monospace;
+  text-align: center;
+  color: #ffffff;
+  box-shadow: 0 6px #0c1f1ccc, inset 0 2px #ffffff44;
+  transition: transform 110ms ease, filter 110ms ease, border-color 110ms ease, box-shadow 110ms ease;
+  opacity: 0.94;
+}
+.mobile-drag-zone[hidden] {
+  display: none !important;
+}
+.mobile-drag-zone-label {
+  font: 28px/0.95 'Balatro Pixel', monospace;
+  letter-spacing: 0.5px;
+  text-shadow: 0 3px #00000055;
+  white-space: pre-line;
+}
+.mobile-drag-zone-amount {
+  display: inline-block;
+  padding: 2px 10px;
+  border-radius: 7px;
+  background: #172a2ecc;
+  color: #f9c44d;
+  font: 24px/1 'Balatro Pixel', monospace;
+  text-shadow: 0 2px #0c171a;
+}
+.mobile-drag-zone-hint {
+  font: 14px/1.05 'Balatro Pixel', monospace;
+  color: #fff6e0;
+  text-shadow: 0 1px #00000066;
+}
+
+/* Authentic Balatro Mobile zone colors & positions */
+.mobile-drag-zone[data-zone="buy"] {
+  left: 244px;
+  right: 10px;
+  top: 8px;
+  height: 102px;
+  flex-direction: row;
+  gap: 18px;
+  background: linear-gradient(180deg, #43ca98f0 0%, #2a9c72f0 100%);
+  border-color: #aef7da;
+}
+.mobile-drag-zone[data-zone="buy_and_use"] {
+  right: 8px;
+  top: 136px;
+  width: 124px;
+  height: 172px;
+  background: linear-gradient(180deg, #ff6c52f0 0%, #d8433af0 100%);
+  border-color: #ffd0b8;
+}
+.mobile-drag-zone[data-zone="buy_and_use"] .mobile-drag-zone-label {
+  font-size: 22px;
+}
+.mobile-drag-zone[data-zone="sell"][data-sell-side="right"] {
+  right: 10px;
+  top: 8px;
+  width: 180px;
+  height: 102px;
+  background: linear-gradient(180deg, #f7c348f0 0%, #d99116f0 100%);
+  border-color: #fff0a8;
+  color: #fffdf4;
+}
+.mobile-drag-zone[data-zone="sell"][data-sell-side="left"] {
+  left: 244px;
+  right: 196px;
+  top: 8px;
+  height: 102px;
+  background: linear-gradient(180deg, #f7c348f0 0%, #d99116f0 100%);
+  border-color: #fff0a8;
+  color: #fffdf4;
+}
+.mobile-drag-zone[data-zone="use"] {
+  right: 8px;
+  top: 136px;
+  width: 124px;
+  height: 172px;
+  background: linear-gradient(180deg, #ff5d55f0 0%, #cc3630f0 100%);
+  border-color: #ffc8c2;
+}
+.mobile-drag-zone[data-zone="use"] .mobile-drag-zone-label {
+  font-size: 25px;
+}
+
+/* Desktop 960×600 stage alignment so PC mouse drag zones sit pixel-exact over trays & deck */
+.blind-stage[data-layout="desktop"] .mobile-drag-zone[data-zone="buy"] {
+  left: 252px;
+  right: auto;
+  width: 653px;
+  top: 50px;
+  height: 114px;
+}
+.blind-stage[data-layout="desktop"] .mobile-drag-zone[data-zone="sell"][data-sell-side="right"] {
+  left: 700px;
+  right: auto;
+  width: 205px;
+  top: 50px;
+  height: 114px;
+}
+.blind-stage[data-layout="desktop"] .mobile-drag-zone[data-zone="sell"][data-sell-side="left"] {
+  left: 252px;
+  right: auto;
+  width: 438px;
+  top: 50px;
+  height: 114px;
+}
+.blind-stage[data-layout="desktop"] .mobile-drag-zone[data-zone="buy_and_use"],
+.blind-stage[data-layout="desktop"] .mobile-drag-zone[data-zone="use"] {
+  left: 798px;
+  right: auto;
+  top: 210px;
+  width: 146px;
+  height: 196px;
+}
+
+@media (pointer: fine) {
+  .blind-screen[data-mobile-drag="true"] .game-shop-offer[data-game-shop-empty="false"],
+  .blind-screen[data-mobile-drag="true"] .blind-owned-card,
+  .blind-screen[data-mobile-drag="true"] .blind-owned-consumable {
+    cursor: grab;
+  }
+  .blind-screen[data-mobile-dragging="true"],
+  .blind-screen[data-mobile-dragging="true"] * {
+    cursor: grabbing !important;
+  }
+}
+
+/* Hover / active drop highlight */
+.mobile-drag-zone[data-hover="true"]:not([data-disabled="true"]) {
+  transform: scale(1.035);
+  filter: brightness(1.16);
+  border-color: #ffffff;
+  box-shadow: 0 0 0 4px #ffffffaa, 0 10px 24px #061816dd;
+  opacity: 1;
+}
+
+/* Disabled zone (insufficient money, full slots, Eternal, wrong phase) */
+.mobile-drag-zone[data-disabled="true"] {
+  background: linear-gradient(180deg, #3e4d52e8 0%, #2a363ae8 100%);
+  border-color: #829599;
+  color: #d4dfe1;
+  opacity: 0.88;
+}
+.mobile-drag-zone[data-disabled="true"] .mobile-drag-zone-amount {
+  color: #ff9c8e;
+}
+.mobile-drag-zone[data-disabled="true"][data-hover="true"] {
+  border-color: #ff7a6e;
+  box-shadow: 0 0 0 3px #ff7a6e88, 0 6px #0c1f1ccc;
+}
+
+/* Floating dragged card ghost following the finger */
+.mobile-drag-ghost {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 80;
+  pointer-events: none;
+  transform-origin: center center;
+  will-change: transform;
+  filter: drop-shadow(0 14px 18px #051316cc);
+}
+.mobile-drag-ghost[hidden] {
+  display: none !important;
+}
+.mobile-drag-ghost > div {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  padding: 0 !important;
+  min-width: 0 !important;
+  min-height: 0 !important;
+  overflow: visible;
+}
+.mobile-drag-ghost .blind-owned-card {
+  display: block;
+}
+.mobile-drag-ghost .blind-owned-consumable .collection-art {
+  --collection-art-width: 100%;
+  width: 100%;
+}
+.mobile-drag-ghost .game-shop-price,
+.mobile-drag-ghost .game-shop-actions {
+  display: none !important;
+}
+
+/* Keep compact mobile feedback notices clear of the 4/5 tray count and + buttons. */
+.blind-stage[data-layout="compact"] .blind-screen-error {
+  left: 292px;
+  right: 230px;
+  top: 111px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #172b30e0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  z-index: 4;
+}
+.blind-stage[data-layout="compact"] .blind-screen-error:empty {
+  display: none;
+}
+
+/* Reorder insertion indicator inside Joker / Consumable trays */
+.mobile-reorder-marker {
+  position: absolute;
+  width: 6px;
+  border-radius: 999px;
+  background: #fff6c2;
+  box-shadow: 0 0 0 2px #143628, 0 0 12px #ffe078;
+  z-index: 78;
+  pointer-events: none;
+}
+.mobile-reorder-marker[hidden] {
+  display: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mobile-drag-zone {
+    transition: none;
+  }
+}
+
+/* ==========================================================================
+   Advisor Speech Bubble (.blind-speech) — Zero Text Clipping Across Modes
+   Preserves stationary outer .blind-speech box bounds while adapting long copy.
+   ========================================================================== */
+.blind-screen .blind-speech,
+.blind-screen[data-mode="shop"] .blind-speech {
+  display: flex;
+  flex-direction: column;
+  overflow: visible;
+  box-sizing: border-box;
+}
+.blind-screen .blind-speech strong {
+  flex: 0 0 auto;
+  line-height: 1.15;
+  padding-block: 1px 2px;
+  overflow-wrap: break-word;
+  text-wrap: balance;
+}
+.blind-screen .blind-speech p,
+.blind-screen[data-mode="shop"] .blind-speech p {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 4px 0 0;
+  padding-block: 1px 3px;
+  line-height: 1.2;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  overflow-wrap: break-word;
+  text-wrap: pretty;
+  scrollbar-width: thin;
+  scrollbar-color: #829595 transparent;
+}
+.blind-screen .blind-speech .blind-compare {
+  flex: 0 0 auto;
+  margin-top: 4px;
+}
+
+.blind-screen .blind-speech[data-speech-fit="compact"] {
+  padding: 8px 9px;
+}
+.blind-screen .blind-speech[data-speech-fit="compact"] strong {
+  font-size: 19px;
+  line-height: 1.12;
+}
+.blind-screen .blind-speech[data-speech-fit="compact"] p {
+  font-size: 15px;
+  line-height: 1.16;
+  margin-top: 3px;
+}
+
+.blind-screen .blind-speech[data-speech-fit="tight"] {
+  padding: 7px 8px;
+}
+.blind-screen .blind-speech[data-speech-fit="tight"] strong {
+  font-size: 17.5px;
+  line-height: 1.1;
+}
+.blind-screen .blind-speech[data-speech-fit="tight"] p {
+  font-size: 13.5px;
+  line-height: 1.14;
+  margin-top: 2px;
+}
+
+.blind-screen .blind-speech[data-speech-fit="micro"] {
+  padding: 6px 8px;
+}
+.blind-screen .blind-speech[data-speech-fit="micro"] strong {
+  font-size: 16px;
+  line-height: 1.08;
+}
+.blind-screen .blind-speech[data-speech-fit="micro"] p {
+  font-size: 12px;
+  line-height: 1.12;
+  margin-top: 2px;
+}
+
+.blind-screen .blind-speech[data-speech-scrollable="true"] p {
+  box-shadow: inset 0 -10px 8px -8px #2f454844;
+  padding-bottom: 6px;
+}
+
+/* ==========================================================================
+   T05 — Clickable Shaded Tray Background (replaces '+' buttons)
+   ========================================================================== */
+.blind-stage .blind-joker-tray[data-clickable="true"],
+.blind-stage .blind-consumable-tray[data-clickable="true"] {
+  cursor: pointer;
+  transition: background-color 120ms ease, box-shadow 120ms ease;
+}
+.blind-stage .blind-joker-tray[data-clickable="true"]:hover:not(:has(button:hover)),
+.blind-stage .blind-consumable-tray[data-clickable="true"]:hover:not(:has(button:hover)) {
+  background-color: #1c533ec4;
+  box-shadow: inset 0 0 0 2px #86d3aa66, inset 0 4px 8px #092c2455;
+}
+
+/* ==========================================================================
+   T10 & T12 — Direct Clickable Price Tags & Streamlined Shop/Owned Inline UI
+   ========================================================================== */
+.game-shop-price-tag[data-price-editable="true"],
+.owned-price-tag[data-price-editable="true"] {
+  cursor: pointer;
+  pointer-events: auto;
+  transition: border-color 110ms ease, transform 110ms ease;
+}
+.game-shop-price-tag[data-price-editable="true"]:hover,
+.owned-price-tag[data-price-editable="true"]:hover {
+  border-color: #f6c953;
+}
+.game-shop-price-tag[data-price-editing="true"],
+.owned-price-tag[data-price-editing="true"] {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 6px;
+  border-color: #fff2be;
+  background: #142428;
+  overflow: visible;
+}
+.inline-price-prefix {
+  color: #f5c44e;
+  font: inherit;
+}
+input.inline-price-input {
+  width: 44px;
+  min-width: 34px;
+  min-height: 0;
+  height: 22px;
+  padding: 0 2px;
+  margin: 0;
+  border: 0;
+  border-bottom: 2px solid #f5c44e88;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  color: #f5c44e;
+  font: 20px/1 'Balatro Pixel', monospace;
+  text-align: left;
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+input.inline-price-input::-webkit-inner-spin-button,
+input.inline-price-input::-webkit-outer-spin-button {
+  appearance: none;
+  margin: 0;
+}
+input.inline-price-input[aria-invalid="true"] {
+  border-bottom-color: #ff6b63;
+  color: #ff9c8e;
+}
+
+.game-shop-direct-wrap {
+  --extra-offer-lift: 22px;
+}
+.game-shop .game-shop-extra-actions button.game-shop-extra-buy.is-use {
+  background: #e66b28;
+  color: #fff8e6;
+}
+.game-shop .game-shop-extra-actions button.game-shop-extra-buy.is-use:hover:not(:disabled) {
+  background: #ff8038;
+  color: #ffffff;
+}
+.game-shop .game-shop-extra-actions button.game-shop-extra-tool.is-remove {
+  background: #d94640;
+  color: #fff5e6;
+  width: 24px;
+  font: 17px/1 'Balatro Pixel', monospace;
+}
+.game-shop .game-shop-extra-actions button.game-shop-extra-tool.is-remove:hover:not(:disabled) {
+  background: #f55952;
+  color: #ffffff;
+}
+
+/* Owned Joker / Owned Consumable compact inline popover anchored to the tray card */
+dialog.owned-card-inline {
+  position: absolute;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  overflow: visible;
+  z-index: 62;
+  pointer-events: none;
+  font-family: 'Balatro Pixel', monospace;
+}
+dialog.owned-card-inline > * {
+  pointer-events: auto;
+}
+.owned-price-tag {
+  position: absolute;
+  left: 50%;
+  top: -22px;
+  transform: translateX(-50%);
+  z-index: 4;
+  min-width: 44px;
+  padding: 2px 7px;
+  border: 2px solid #1b2d31;
+  border-radius: 8px;
+  background: #273b40;
+  color: #f5c44e;
+  text-shadow: 1px 2px #1a2628;
+  font: 20px/1 'Balatro Pixel', monospace;
+  text-align: center;
+  white-space: nowrap;
+}
+.owned-inline-actions {
+  position: absolute;
+  left: 50%;
+  top: calc(100% + 5px);
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  width: max-content;
+  z-index: 4;
+}
+.owned-card-inline .owned-inline-actions button.owned-inline-sell {
+  min-height: 30px;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: #efa024;
+  color: #fff9e8;
+  box-shadow: 0 3px #9c5b08;
+  font: 18px/1 'Balatro Pixel', monospace;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.owned-card-inline .owned-inline-actions button.owned-inline-sell:hover:not(:disabled) {
+  background: #ffb63d;
+  color: #ffffff;
+}
+.owned-card-inline .owned-inline-actions button.owned-inline-sell:disabled {
+  background: #475659;
+  color: #b5c3be;
+  box-shadow: none;
+  cursor: default;
+}
+.owned-card-inline .owned-inline-actions button.owned-inline-use {
+  min-height: 28px;
+  padding: 4px 12px;
+  border: 0;
+  border-radius: 6px;
+  background: #e65545;
+  color: #fff9e8;
+  box-shadow: 0 3px #912a21;
+  font: 18px/1 'Balatro Pixel', monospace;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.owned-card-inline .owned-inline-actions button.owned-inline-use:hover:not(:disabled) {
+  background: #ff6d5c;
+  color: #ffffff;
+}
+
+.owned-inline-tools {
+  position: absolute;
+  left: calc(100% + 5px);
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  z-index: 4;
+}
+.owned-card-inline[data-info-side="right"] .owned-inline-tools {
+  left: auto;
+  right: calc(100% + 5px);
+}
+.owned-card-inline .owned-inline-tools button.owned-inline-slot {
+  width: 28px;
+  height: 28px;
+  min-height: 0;
+  padding: 0;
+  border: 2px dashed #93aeb2;
+  border-radius: 6px;
+  background: #23373c;
+  color: #f6f3e4;
+  font: 18px/1 'Balatro Pixel', monospace;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  box-shadow: 0 2px #122124;
+}
+.owned-card-inline .owned-inline-tools button.owned-inline-slot[data-selected="true"] {
+  border-style: solid;
+  border-color: #f6c953;
+  background: #355057;
+  color: #ffd970;
+}
+.owned-card-inline .owned-inline-tools button.owned-inline-slot:hover:not(:disabled) {
+  background: #3b5860;
+  border-color: #fff1b8;
+  color: #ffffff;
+}
+.owned-card-inline .owned-inline-tools button.owned-inline-remove {
+  width: 28px;
+  height: 28px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: #de4841;
+  color: #fff6e8;
+  font: 20px/1 'Balatro Pixel', monospace;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  box-shadow: 0 3px #8c2723;
+}
+.owned-card-inline .owned-inline-tools button.owned-inline-remove:hover:not(:disabled) {
+  background: #f55c54;
+  color: #ffffff;
+}
+
+.owned-inline-info {
+  position: absolute;
+  top: 0;
+  width: 176px;
+  padding: 5px;
+  border: 3px solid #b5c5ca;
+  border-radius: 8px;
+  background: #394d54;
+  box-shadow: 0 4px #1d3238, 0 8px 18px #061418aa;
+  text-align: center;
+  z-index: 3;
+}
+.owned-card-inline[data-info-side="left"] .owned-inline-info {
+  right: calc(100% + 10px);
+}
+.owned-card-inline[data-info-side="right"] .owned-inline-info {
+  left: calc(100% + 10px);
+}
+.owned-inline-info h2 {
+  margin: 0 0 4px;
+  font: 18px/1.05 'Balatro Pixel', monospace;
+  color: #fff8e7;
+  text-shadow: 0 2px #1a2c31;
+}
+.owned-inline-info .shop-joker-description {
+  margin: 0;
+  padding: 6px 5px;
+  border-radius: 5px;
+  background: #fcfcf7;
+  color: #334a4e;
+  font: 13px/1.15 'Balatro Pixel', monospace;
+  white-space: pre-line;
+  box-shadow: inset 0 -2px #d8dedc;
+}
+.owned-inline-info .shop-joker-rarity {
+  margin-top: 4px;
+}
+
+.owned-inline-counter-pop {
+  position: absolute;
+  top: calc(100% + 44px);
+  left: 50%;
+  transform: translateX(-50%);
+  min-width: 172px;
+  padding: 8px 10px;
+  border: 3px solid #b5c5ca;
+  border-radius: 8px;
+  background: #273c42;
+  box-shadow: 0 5px #122226;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  z-index: 5;
+}
+.owned-counter-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  color: #f3efe0;
+  font: 14px/1 'Balatro Pixel', monospace;
+  margin: 0;
+}
+.owned-counter-input {
+  width: 100%;
+  min-height: 0;
+  height: 28px;
+  padding: 2px 6px;
+  border: 2px solid #6b878c;
+  border-radius: 5px;
+  background: #14252a;
+  color: #fff4d8;
+  font: 19px/1 'Balatro Pixel', monospace;
+}
+.owned-card-inline .owned-inline-counter-pop button.owned-counter-apply {
+  min-height: 28px;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: #2fb88b;
+  color: #ffffff;
+  box-shadow: 0 3px #186e54;
+  font: 16px/1 'Balatro Pixel', monospace;
+  cursor: pointer;
+}
+.owned-card-inline .owned-inline-counter-pop button.owned-counter-apply:hover:not(:disabled) {
+  background: #3dca9c;
+  color: #ffffff;
+}
+.blind-owned-card.is-owned-selected,
+.blind-owned-consumable.is-owned-selected {
+  transform: translateY(-4px);
+  filter: drop-shadow(0 6px 10px #061816aa);
+}
+
+/* ==========================================================================
+   T14 — Balatro Original-Style Game Over & Ante 8 Victory Overlay
+   ========================================================================== */
+.run-summary-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 55;
+  isolation: isolate;
+  display: grid;
+  place-items: center;
+  padding: 12px 18px;
+  font-family: 'Balatro Pixel', monospace;
+  animation: run-summary-fade 220ms ease-out both;
+}
+.run-summary-overlay::before {
+  content: '';
+  position: absolute;
+  inset: -1000px;
+  z-index: -1;
+  pointer-events: none;
+}
+.run-summary-overlay[hidden] {
+  display: none !important;
+}
+.run-summary-overlay[data-outcome="lost"]::before {
+  background: radial-gradient(circle at 50% 45%, rgba(214, 48, 42, 0.52), rgba(154, 22, 22, 0.78));
+}
+.run-summary-overlay[data-outcome="won"]::before {
+  background: radial-gradient(circle at 50% 45%, rgba(44, 154, 118, 0.48), rgba(18, 66, 54, 0.76));
+}
+.blind-stage[data-layout="desktop"] .run-summary-overlay {
+  padding: 12px 24px 12px 228px;
+}
+.blind-stage[data-layout="desktop"] .run-summary-advisor {
+  width: 164px;
+}
+.blind-stage[data-layout="desktop"] .run-summary-panel {
+  width: 454px;
+}
+.run-summary-layout {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 20px;
+  max-width: 100%;
+  max-height: 100%;
+}
+.run-summary-advisor {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  width: 176px;
+  flex-shrink: 0;
+}
+.run-summary-jimbo {
+  position: relative;
+  width: 78px;
+  height: 104px;
+  transform: rotate(-5deg);
+  filter: drop-shadow(0 6px 10px #00000066);
+}
+.run-summary-jimbo .joker-art {
+  width: 142px;
+  height: 190px;
+  transform: scale(0.549);
+  transform-origin: top left;
+}
+.run-summary-speech {
+  position: relative;
+  width: 100%;
+  padding: 9px 10px;
+  border: 3px solid #d5dedb;
+  border-radius: 10px;
+  background: #fcfcf6;
+  color: #203134;
+  font: 14px/1.2 'Balatro Pixel', monospace;
+  text-align: center;
+  box-shadow: 0 4px #1d2d3099;
+  overflow-wrap: break-word;
+  text-wrap: pretty;
+}
+.run-summary-speech::before {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: -11px;
+  transform: translateX(-50%);
+  border-left: 8px solid transparent;
+  border-right: 8px solid transparent;
+  border-bottom: 10px solid #fcfcf6;
+}
+
+.run-summary-panel {
+  width: 474px;
+  max-width: calc(100% - 196px);
+  padding: 12px 14px 13px;
+  border: 3px solid #b5c6ca;
+  border-radius: 14px;
+  background: #304147;
+  box-shadow: 0 8px #142226cc, inset 0 2px #52676d;
+  color: #f4f2e2;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.run-summary-title {
+  margin: 0;
+  text-align: center;
+  font: 46px/0.92 'Balatro Pixel', monospace;
+  letter-spacing: 2px;
+  color: #fe5f55;
+  text-shadow: 0 4px #451412, 2px 0 #451412, -2px 0 #451412;
+}
+.run-summary-overlay[data-outcome="won"] .run-summary-title {
+  color: #f6c44d;
+  text-shadow: 0 4px #5e3800, 2px 0 #5e3800, -2px 0 #5e3800;
+}
+
+.run-summary-well {
+  padding: 8px 9px;
+  border: 2px solid #1b2b30;
+  border-radius: 10px;
+  background: #1d2c31;
+  box-shadow: inset 0 3px #121e22;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.run-summary-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 29px;
+  padding: 3px 4px 3px 10px;
+  border-radius: 7px;
+  background: #8a9fa3;
+  box-shadow: inset 0 -2px #687c80;
+}
+.run-summary-row.is-wide {
+  min-height: 32px;
+}
+.run-summary-label {
+  color: #ffffff;
+  font: 15px/1 'Balatro Pixel', monospace;
+  text-shadow: 0 2px #3c4d52;
+  white-space: nowrap;
+}
+.run-summary-value {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 56px;
+  padding: 3px 9px;
+  border-radius: 6px;
+  background: #1a282d;
+  box-shadow: inset 0 2px #10191d;
+  color: #f4f2e2;
+  font: 17px/1 'Balatro Pixel', monospace;
+  white-space: nowrap;
+}
+.run-summary-row.is-wide .run-summary-value {
+  min-width: 178px;
+  font-size: 18px;
+}
+.run-summary-value.tone-red { color: #ff5b54; }
+.run-summary-value.tone-blue { color: #3cb5ff; }
+.run-summary-value.tone-gold { color: #f6bf43; }
+.run-summary-value.tone-teal { color: #4bd19e; }
+.run-summary-value.tone-light { color: #f4f2e2; }
+.run-summary-value.tone-muted,
+.run-summary-value.is-unknown { color: #8da2a6; }
+.run-summary-chip-icon {
+  color: #e8efeb;
+  font-size: 15px;
+}
+
+.run-summary-columns {
+  display: grid;
+  grid-template-columns: 1.25fr 0.9fr;
+  gap: 7px;
+  align-items: stretch;
+}
+.run-summary-col {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+.run-summary-seed-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.run-summary-copy-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+.run-summary-overlay .run-summary-copy-wrap button.run-summary-copy-btn {
+  min-height: 22px;
+  min-width: 96px;
+  padding: 2px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: #0092f2;
+  color: #ffffff;
+  box-shadow: 0 3px #005591;
+  font: 14px/1 'Balatro Pixel', monospace;
+  cursor: pointer;
+}
+.run-summary-overlay .run-summary-copy-wrap button.run-summary-copy-btn:hover:not(:disabled) {
+  background: #27abff;
+  color: #ffffff;
+}
+.run-summary-copy-tip {
+  font: 12px/1 'Balatro Pixel', monospace;
+  color: #7eeab5;
+  min-height: 12px;
+}
+
+.run-summary-blind-card {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  border-radius: 8px;
+  background: #8a9fa3;
+  padding: 3px;
+  box-shadow: inset 0 -2px #687c80;
+}
+.run-summary-blind-heading {
+  display: block;
+  padding: 3px 4px 4px;
+  text-align: center;
+  color: #ffffff;
+  font: 15px/1 'Balatro Pixel', monospace;
+  text-shadow: 0 2px #3c4d52;
+}
+.run-summary-blind-body {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 6px;
+  border-radius: 6px;
+  background: #1a282d;
+  box-shadow: inset 0 2px #10191d;
+  --blind-art-size: 56px;
+}
+.run-summary-blind-name {
+  color: #ffffff;
+  font: 17px/1.05 'Balatro Pixel', monospace;
+  text-align: center;
+}
+
+.run-summary-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+}
+.run-summary-overlay .run-summary-actions button.run-summary-btn {
+  width: 226px;
+  min-height: 36px;
+  padding: 6px 14px;
+  border: 0;
+  border-radius: 8px;
+  background: #fe544c;
+  color: #fff8eb;
+  box-shadow: 0 4px #9e2924;
+  font: 22px/1 'Balatro Pixel', monospace;
+  text-shadow: 0 2px #8a231e;
+  cursor: pointer;
+}
+.run-summary-overlay .run-summary-actions button.run-summary-btn:hover:not(:disabled) {
+  background: #ff6e66;
+  color: #ffffff;
+}
+.run-summary-overlay[data-outcome="won"] .run-summary-actions button.run-summary-btn {
+  background: #f39d1c;
+  box-shadow: 0 4px #945800;
+  text-shadow: 0 2px #854d00;
+}
+.run-summary-overlay[data-outcome="won"] .run-summary-actions button.run-summary-btn:hover:not(:disabled) {
+  background: #ffb338;
+  color: #ffffff;
+}
+.run-summary-overlay .run-summary-actions button.run-summary-undo {
+  min-height: 24px;
+  padding: 2px 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  box-shadow: none;
+  color: #d7e3e0;
+  font: 14px/1 'Balatro Pixel', monospace;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.run-summary-overlay .run-summary-actions button.run-summary-undo:hover:not(:disabled) {
+  background: #ffffff1a;
+  color: #ffffff;
+}
+.run-summary-error {
+  margin: 0;
+  text-align: center;
+  color: #ffd0aa;
+  font: 13px/1.1 'Balatro Pixel', monospace;
+}
+.run-summary-error:empty {
+  display: none;
+}
+
+/* Compact mobile scaling keeps Game Over & Victory crisp without any clipping */
+.blind-stage[data-layout="compact"] .run-summary-overlay {
+  padding: 8px 10px;
+}
+.blind-stage[data-layout="compact"] .run-summary-layout {
+  gap: 12px;
+}
+.blind-stage[data-layout="compact"] .run-summary-advisor {
+  width: 152px;
+}
+.blind-stage[data-layout="compact"] .run-summary-panel {
+  width: 446px;
+  padding: 9px 11px 10px;
+  gap: 6px;
+}
+.blind-stage[data-layout="compact"] .run-summary-title {
+  font-size: 38px;
+}
+.blind-stage[data-layout="compact"] .run-summary-row {
+  min-height: 25px;
+}
+.blind-stage[data-layout="compact"] .run-summary-label {
+  font-size: 13px;
+}
+.blind-stage[data-layout="compact"] .run-summary-value {
+  font-size: 15px;
+  padding: 2px 7px;
+}
+.blind-stage[data-layout="compact"] .run-summary-blind-body {
+  --blind-art-size: 46px;
+}
+.blind-stage[data-layout="compact"] .run-summary-overlay .run-summary-actions button.run-summary-btn {
+  min-height: 31px;
+  font-size: 19px;
+}
+
+@keyframes run-summary-fade {
+  from { opacity: 0; transform: scale(0.97); }
+  to { opacity: 1; transform: scale(1); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .run-summary-overlay {
+    animation: none;
+  }
+}

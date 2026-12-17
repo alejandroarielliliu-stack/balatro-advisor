@@ -15,6 +15,7 @@ import type {ConfirmedRecord} from '../storage/confirmed-store.js';
 import {activeHistory,historyTargets} from '../storage/confirmed-record.js';
 import {blindArt,tagArt} from './blind-art.js';
 import {COLLECTION_TAGS,COLLECTION_VOUCHERS,collectionArt} from './collection-data.js';
+import {setBalatroEntityText} from './balatro-text.js';
 
 export type MotionPreference='system'|'on'|'off';
 export type RunInfoTabId='hands'|'blinds'|'vouchers';
@@ -622,15 +623,17 @@ export function openRunInfoDialog(options:RunInfoDialogOptions):void {
    col.append(statusBadge,banner,token);
 
    if(kind==='boss'){
-    const effectText=definition
-     ?definition.shortDescription
-     :knownBossId
+    const effect=el('p','','run-blind-effect');
+    if(definition){
+     setBalatroEntityText(effect,definition.id,definition.shortDescription,{inline:true,surface:'dark'});
+     effect.title=definition.description;
+    }else{
+     effect.textContent=knownBossId
       ?'Jefe registrado.'
       :canPickBoss
        ?'Pulsa + para registrar el jefe'
        :'Jefe sin registrar';
-    const effect=el('p',effectText,'run-blind-effect');
-    if(definition)effect.title=definition.description;
+    }
     col.append(effect);
    }
 
@@ -771,9 +774,11 @@ export function openRunInfoDialog(options:RunInfoDialogOptions):void {
   const paintCaption=(id:string)=>{
    const catalog=VOUCHER_CATALOG.find(item=>item.id===id);
    const entry=voucherEntries.get(id);
+   const desc=el('span');
+   setBalatroEntityText(desc,id,catalog?.description??entry?.description??'Vale canjeado en esta partida.',{inline:true,surface:'dark'});
    caption.replaceChildren(
     el('strong',catalog?.name??entry?.name??id),
-    el('span',catalog?.description??entry?.description??'Vale canjeado en esta partida.'),
+    desc,
    );
   };
 

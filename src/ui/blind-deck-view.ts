@@ -5,6 +5,7 @@ import {currentDeckCards,summarizeDeckCards} from '../state/deck-material.js';
 import type {CardOperation} from '../state/inventory-changes.js';
 import type {Fact,GameState} from '../state/model.js';
 import {COLLECTION_DECKS} from './collection-data.js';
+import {setBalatroEntityText} from './balatro-text.js';
 
 const suits=[
  {id:'S',symbol:'♠',name:'Picas',atlasY:3},
@@ -168,23 +169,7 @@ function deckDescriptionText(deckId:string):string {
 
 function renderDeckEffect(deckId:string):HTMLElement {
  const box=el('p','','blind-deck-effect');
- const text=deckDescriptionText(deckId);
- const pattern=/(\+\$\d+|\$\d+|[+−-]\d+|X\d+(?:\.\d+)?|×\d+(?:\.\d+)?|\b26\b)/g;
- let cursor=0;
- for(const match of text.matchAll(pattern)){
-  const index=match.index??0;
-  if(index>cursor)box.append(document.createTextNode(text.slice(cursor,index)));
-  const token=match[0];
-  const rest=text.slice(index+token.length,index+token.length+20).toLocaleLowerCase();
-  const tone=token.includes('$')
-   ?'gold'
-   :(token.startsWith('+')&&/mano|tamaño/.test(rest))
-    ?'blue'
-    :'red';
-  box.append(el('span',token,`blind-deck-token tone-${tone}`));
-  cursor=index+token.length;
- }
- if(cursor<text.length)box.append(document.createTextNode(text.slice(cursor)));
+ setBalatroEntityText(box,deckId,deckDescriptionText(deckId),{inline:true,surface:'light'});
  return box;
 }
 

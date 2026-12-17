@@ -111,9 +111,9 @@
   background: #233a3b;
 }
 .blind-stage[data-layout="desktop"] .round-cashout {
-  left: 293px;
+  left: 262px;
   top: 207px;
-  width: 470px;
+  width: 472px;
 }
 
 .blind-screen:has(.blind-stage[data-layout="desktop"]):not([data-mode="pack"]) {

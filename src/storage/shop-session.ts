@@ -35,7 +35,7 @@ const offerList:Schema<unknown[]>={check(value,path,errors){
   errors.push({path,code:'array',message:'Las ofertas deben ser una lista.'});return false;
 }};
 const priceTag=enumeration('tag_coupon','tag_uncommon','tag_rare','tag_foil','tag_holo','tag_polychrome','tag_negative');
-const shopPriceTag=union(priceTag,enumeration('tag_d_six'));
+const shopPriceTag=union(priceTag,enumeration('tag_d_six','tag_voucher'));
 const observationSchema=object({confirmationId:text(),confirmed:boolean,
   expected:bindingSchema,updatedAt:text(),shopId:text(),offers:offerList
 },{ignoredOtherOffers:array(text()),voucherOffers:array(voucherOfferSchema,100),packOffers:array(packOfferSchema,100),pricingTags:array(shopPriceTag,100),consumedPricingTags:array(priceTag,100)});

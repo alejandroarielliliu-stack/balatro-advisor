@@ -1,5 +1,6 @@
 import {collectionArt,COLLECTION_PLANETS,COLLECTION_SPECTRAL,COLLECTION_TAROT} from './collection-data.js';
 import type {CollectionEntry} from './collection-data.js';
+import {setBalatroEntityText} from './balatro-text.js';
 
 export type PackCardFamily='arcana'|'celestial'|'spectral';
 
@@ -101,7 +102,7 @@ export function openPackCardPicker(options:PackCardPickerOptions):void {
    return;
   }
   noteName.textContent=entry.name;
-  noteDesc.textContent=entry.description;
+  setBalatroEntityText(noteDesc,entry.id,entry.description,{inline:true,surface:'dark'});
  };
 
  const pages=Math.max(1,Math.ceil(entries.length/pageSize));

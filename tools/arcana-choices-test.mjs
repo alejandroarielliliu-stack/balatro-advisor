@@ -218,9 +218,6 @@ try{
  assert.equal(await actualTarget.getAttribute('aria-pressed'),'true');
  assert.equal(await choice(q,'chariot').isEnabled(),true);
  await q.screenshot({path:dir+'/mobile-pack-selected.png'});
- await choice(q,'chariot').click();
- await q.locator('#confirmation').waitFor({state:'visible'});
- await q.locator('#dialog-cancel').click();
  await inspect('lovers').click();
  assert.equal(await choice(q,'chariot').isVisible(),false);
  assert.equal(await edit('lovers').isVisible(),true);
@@ -242,6 +239,14 @@ try{
  assert.deepEqual(corrected.state.observed,JSON.parse(before).state.observed);
  assert.equal(await inspect('lovers').getAttribute('aria-expanded'),'true');
  assert.equal(await writes(q),count+1);
+ // T13: Using a selected Tarot in #pack commits directly without #confirmation
+ await inspect('chariot').click();
+ if(await actualTarget.getAttribute('aria-pressed')!=='true')await actualTarget.click();
+ await choice(q,'chariot').click();
+ assert.equal(await q.locator('#confirmation').isVisible(),false,'T13: Active #pack choice commits directly without confirmation');
+ const usedChariot=await record(q);
+ assert.equal(cardMap(usedChariot.state).get('KS').enhancement,'steel');
+ assert.equal(cardMap(usedChariot.state).get('8S').enhancement,'none');
  await framed.context.close();
  pass('compact-arcana-sidebar-advice-and-per-card-actions',
   {entry:'chariot',minimumWidth:4,independentEdit:true,writesAfterEdit:1},
@@ -271,7 +276,8 @@ try{
  assert.equal(await b.locator(`[data-pack-edit="${firstEntry}"]`).isVisible(),true);
  assert.equal(await raw(b),observedRaw);
  await b.locator(`[data-pack-hand-target="${firstEntry}:8S"]`).click();
- await choice(b,firstEntry).click();await finish(b);
+ await choice(b,firstEntry).click();
+ assert.equal(await b.locator('#confirmation').isVisible(),false);
  const used=await record(b);
  assert.equal(used.state.phase,'shop');
  assert.equal(cardMap(used.state).get('8S').enhancement,'steel');

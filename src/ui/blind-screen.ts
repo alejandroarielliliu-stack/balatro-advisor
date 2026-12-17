@@ -13,7 +13,7 @@ import {BOSS_CATALOG,bossDefinition} from '../catalog/bosses.js';
 import {ALL_JOKER_FACTS} from '../catalog/all-joker-facts.js';
 import {VOUCHER_CATALOG} from '../catalog/voucher-catalog.js';
 import {BOOSTER_CATALOG} from '../catalog/booster-catalog.js';
-import {collectionArt,COLLECTION_PLANETS,COLLECTION_SPECTRAL,COLLECTION_TAGS,COLLECTION_TAROT} from './collection-data.js';
+import {collectionArt,COLLECTION_PLANETS,COLLECTION_SPECTRAL,COLLECTION_TAROT} from './collection-data.js';
 import {mountRoundCashout} from './round-cashout-view.js';
 import type {RoundCashoutSubmission} from './round-cashout-view.js';
 import {mountGameShop} from './game-shop-view.js';
@@ -27,20 +27,26 @@ import {historyTargets} from '../storage/confirmed-record.js';
 import type {CardOperation,ConsumableOperation} from '../state/inventory-changes.js';
 import type {TarotAction} from '../state/tarot-contract.js';
 import {openBlindDeckDialog} from './blind-deck-view.js';
-import {openAddOwnedJokerDialog,openOwnedConsumablesDialog,openOwnedJokerDialog} from './blind-inventory-view.js';
+import {openAddOwnedJokerDialog,openOwnedConsumablesDialog} from './blind-inventory-view.js';
 import type {OwnedJokerPatch} from './blind-inventory-view.js';
+import {closeOwnedInlineControls,openOwnedConsumableInline,openOwnedJokerInline,preloadOwnedJokerCatalog} from './owned-inline-controls.js';
+import {mountRunSummaryOverlay} from './run-summary-view.js';
 import {openBlindOptionsDialog,openRunInfoDialog} from './blind-modals-view.js';
 import type {BlindModalSnapshot,MotionPreference} from './blind-modals-view.js';
 import {topUpObservationView} from './blind-top-up-view.js';
 import {consumableLabel} from './consumable-labels.js';
 import {handNames} from './full-joker-data.js';
 import type {RunDiagnosisView} from './run-diagnosis-client.js';
+import {setBalatroEntityText} from './balatro-text.js';
+import {attachHoverFocusTooltip,buildConsumableTooltipSpec,buildTagTooltipSpec,hideBalatroTooltip} from './balatro-tooltip.js';
+import {previewShopJoker} from './shop-joker-picker.js';
+import {mountMobileDrag} from './mobile-drag.js';
+import type {ShopDragOfferKind} from './mobile-drag-rules.js';
 
 const el=<K extends keyof HTMLElementTagNameMap>(tag:K,text='',className='')=>{const e=document.createElement(tag);e.textContent=text;e.className=className;return e;};
 const value=<T>(f:Fact<T>|undefined)=>f?.status==='known'?f.value:undefined;
 const labels={small:'Ciega pequeña',big:'Ciega grande',boss:'Ciega jefe'};
 const consumableArt=new Map([...COLLECTION_PLANETS,...COLLECTION_SPECTRAL,...COLLECTION_TAROT].map(item=>[item.id,item]));
-const tagDescriptions=new Map(COLLECTION_TAGS.map(item=>[item.id,item.description]));
 type Kind=keyof typeof labels;
 type ObservationBinding=Pick<GameState,'runId'|'revision'>;
 export interface BlindScreenOptions {
@@ -58,12 +64,16 @@ export interface BlindScreenOptions {
  setVouchers(voucherIds:string[],binding:ObservationBinding):string|null;
  updateOwnedJoker(instanceId:string,patch:OwnedJokerPatch,binding:ObservationBinding):string|null;
  moveOwnedJoker(instanceId:string,delta:-1|1,binding:ObservationBinding):string|null;
+ reorderOwnedJoker(instanceId:string,targetIndex:number,binding:ObservationBinding):string|null;
  sellOwnedJoker(instanceId:string,binding:ObservationBinding):string|null;
  removeOwnedJoker(instanceId:string,binding:ObservationBinding):string|null;
  addOwnedJoker(joker:{catalogId:string;edition:'base'|'foil'|'holographic'|'polychrome'|'negative';sellValue:number;stickers:Array<'eternal'|'perishable'|'rental'>},binding:ObservationBinding):string|null;
  changeConsumables(operations:ConsumableOperation[],binding:ObservationBinding):string|null;
+ reorderOwnedConsumable(instanceId:string,targetIndex:number,binding:ObservationBinding):string|null;
  sellOwnedConsumable(instanceId:string,binding:ObservationBinding):string|null;
  useOwnedConsumable(instanceId:string,binding:ObservationBinding):string|null;
+ useMoneyTarotDirect(instanceId:string,binding:ObservationBinding):string|null;
+ buyShopOfferDirect(kind:ShopDragOfferKind,offerId:string,useNow:boolean,binding:ObservationBinding):string|null;
  confirmTarot(action:TarotAction):string|null;
  historyMove(kind:'undo'|'redo'):string|null;
  shop:Parameters<typeof mountGameShop>[1];
@@ -75,18 +85,32 @@ export interface BlindScreenOptions {
 export function mountBlindScreen(options:BlindScreenOptions){
  const host=el('main','','blind-screen');host.id='blind-screen';host.dataset.page='blind';host.hidden=true;host.tabIndex=-1;host.setAttribute('aria-label','Selección de ciega');
  const backgroundCanvas=el('canvas');backgroundCanvas.id='blind-background';backgroundCanvas.setAttribute('aria-hidden','true');
- const stage=el('div','','blind-stage');host.append(backgroundCanvas,stage);document.getElementById('app-shell')!.append(host);
+ const stage=el('div','','blind-stage');
+ preloadOwnedJokerCatalog();host.append(backgroundCanvas,stage);document.getElementById('app-shell')!.append(host);
  const background=mountMenuBackground(backgroundCanvas),motion=matchMedia('(prefers-reduced-motion: reduce)');
  const applyMotion=()=>{let preference='system';try{preference=localStorage.getItem('balatro-advisor.menu-motion.v1')??'system';}catch{/* A visual preference does not block the table. */}background.setMotion(preference==='on'||preference==='system'&&!motion.matches);};
  motion.addEventListener('change',applyMotion);document.querySelector('#menu-settings')?.addEventListener('close',applyMotion);applyMotion();
  const side=el('aside','','blind-sidebar'),advisor=el('section','','blind-advisor'),avatar=el('div','','blind-advisor-avatar'),bubble=el('div','','blind-speech');
  avatar.append(jokerArt('j_joker','Comodín asesor'));const title=el('strong'),reason=el('p');title.setAttribute('aria-live','polite');bubble.append(title,reason);advisor.append(avatar,bubble);
  const compare=el('button','Ver motivos','blind-compare');compare.type='button';compare.id='blind-compare';compare.hidden=true;compare.onclick=options.compareBlind;bubble.append(compare);
+ const fitAdvisorSpeech=()=>{
+  delete bubble.dataset.speechFit;
+  delete bubble.dataset.speechScrollable;
+  if(!bubble.isConnected||host.hidden||!bubble.clientHeight)return;
+  const overflows=()=>reason.scrollHeight>reason.clientHeight+1||bubble.scrollHeight>bubble.clientHeight+1;
+  for(const tier of ['compact','tight','micro'] as const){
+   if(!overflows())break;
+   bubble.dataset.speechFit=tier;
+  }
+  if(overflows())bubble.dataset.speechScrollable='true';
+  reason.scrollTop=0;
+ };
  let packAdvice:string|null=null,packHeading='',packInstructions='';
  const paintPackAdvice=()=>{
   if(host.dataset.mode!=='pack')return;
   title.textContent=packAdvice?'Usa '+packAdvice:packHeading;
   reason.textContent=packAdvice?'':packInstructions;
+  fitAdvisorSpeech();
  };
  document.addEventListener('shop-plan-change',refresh);
  const info=el('button','Info\npartida','blind-hud-button blind-info');info.type='button';info.id='blind-run-info';info.setAttribute('aria-haspopup','dialog');
@@ -139,6 +163,11 @@ export function mountBlindScreen(options:BlindScreenOptions){
  const error=el('p','','blind-screen-error');error.id='blind-screen-error';error.setAttribute('role','alert');
  const menu=el('a','Menú','blind-menu-link');menu.href='#menu';stage.append(side,tray,consumables,cards,deck,tagTray,error,menu);
  const cashout=mountRoundCashout(stage,{submit:options.cashout,lost:options.lost}),cashoutPanel=stage.querySelector<HTMLElement>('#round-cashout')!;cashoutPanel.hidden=true;
+ const runSummary=mountRunSummaryOverlay(stage,{
+  onNewRun:()=>{location.hash='setup';},
+  onMainMenu:()=>{location.hash='menu';},
+  onUndo:()=>options.historyMove('undo'),
+ });
  let editingMoney=false,savingMoneyEdit=false,cancellingMoneyEdit=false;
  let moneyEditBinding:ObservationBinding|null=null,moneyInitialValue:number|undefined=undefined;
  const closeMoneyEditor=(restoreFocus:boolean)=>{
@@ -224,6 +253,49 @@ export function mountBlindScreen(options:BlindScreenOptions){
  });
  const shop=mountGameShop(stage,options.shop),shopPanel=stage.querySelector<HTMLElement>('#game-shop')!;shopPanel.hidden=true;
  const packScene=el('div','','blind-pack-scene');packScene.id='blind-pack-scene';packScene.hidden=true;stage.append(packScene);
+ const openConsumables=(trigger:HTMLElement,initialInstanceId?:string,initialTargetTarotId?:string,openCatalogDirectly=false)=>openOwnedConsumablesDialog({
+  initialInstanceId,initialTargetTarotId,openCatalogDirectly,snapshot:options.snapshot,
+  changeConsumables:options.changeConsumables,sellConsumable:options.sellOwnedConsumable,
+  useConsumable:options.useOwnedConsumable,confirmTarot:options.confirmTarot,
+ },trigger);
+ const withLocalCashoutSync=<T>(editBinding:ObservationBinding,fn:()=>T):T=>{
+  cashout.expectLocalMoneyEdit(editBinding);
+  try{return fn();}
+  finally{cashout.clearExpectedLocalMoneyEdit();}
+ };
+ const mobileDrag=mountMobileDrag({
+  host,stage,jokerTray:tray,consumableTray:consumables,
+  snapshot:options.snapshot,
+  closeShopInline:()=>{shop.closeExtraOffer();closeOwnedInlineControls();},
+  reportError:message=>{error.textContent=message;},
+  buyShopOffer:options.buyShopOfferDirect,
+  sellOwnedJoker:(id,b)=>withLocalCashoutSync(b,()=>options.sellOwnedJoker(id,b)),
+  reorderOwnedJoker:(id,idx,b)=>withLocalCashoutSync(b,()=>options.reorderOwnedJoker(id,idx,b)),
+  sellOwnedConsumable:(id,b)=>withLocalCashoutSync(b,()=>options.sellOwnedConsumable(id,b)),
+  reorderOwnedConsumable:(id,idx,b)=>withLocalCashoutSync(b,()=>options.reorderOwnedConsumable(id,idx,b)),
+  useOwnedConsumable:(instanceId,mode,trigger,binding)=>{
+   if(mode==='target_tarot'){openConsumables(trigger,instanceId,instanceId);return null;}
+   if(mode==='money_tarot')return withLocalCashoutSync(binding,()=>options.useMoneyTarotDirect(instanceId,binding));
+   return withLocalCashoutSync(binding,()=>options.useOwnedConsumable(instanceId,binding));
+  },
+ });
+ // T05: Clicking any empty shaded area of the Joker or Consumable tray opens its add catalog directly.
+ tray.addEventListener('click',event=>{
+  if((event.target instanceof Element&&event.target.closest('button.blind-owned-card'))||mobileDrag.wasRecentDrag())return;
+  const snap=options.snapshot();
+  if(!snap.writable||snap.dirty||!snap.state||snap.state.phase==='finished')return;
+  closeOwnedInlineControls();
+  hideBalatroTooltip();
+  openAddOwnedJokerDialog({snapshot:options.snapshot,addJoker:(draft,b)=>withLocalCashoutSync(b,()=>options.addOwnedJoker(draft,b))},tray);
+ });
+ consumables.addEventListener('click',event=>{
+  if((event.target instanceof Element&&event.target.closest('button.blind-owned-consumable'))||mobileDrag.wasRecentDrag())return;
+  const snap=options.snapshot();
+  if(!snap.writable||snap.dirty||!snap.state||snap.state.phase==='finished')return;
+  closeOwnedInlineControls();
+  hideBalatroTooltip();
+  openConsumables(consumables,undefined,undefined,true);
+ });
  const picker=el('dialog','','blind-picker');picker.id='blind-picker';const heading=el('h2'),close=el('button','Volver','blind-picker-back');heading.id='blind-picker-title';heading.tabIndex=-1;picker.setAttribute('aria-labelledby',heading.id);close.type='button';const grid=el('div','','blind-picker-grid'),pickerError=el('p','','error');pickerError.setAttribute('role','alert');picker.append(heading,grid,pickerError,close);host.append(picker);close.onclick=()=>picker.close();
  picker.addEventListener('click',e=>{if(e.target===picker){const r=picker.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)picker.close();}});
  let returnFocus:HTMLElement|null=null,returnSelector='',pickerAfterClose:(()=>void)|null=null;
@@ -250,7 +322,8 @@ export function mountBlindScreen(options:BlindScreenOptions){
   };
   const reference=value(state.observed.nextBlind),stakeId=value(state.observed.stakeId)??'',eligible=(id:string)=>!!reference&&blindRequirement(reference.ante,'boss',id,value(state.observed.deckId)??'',stakeId).ok;
   if(kind==='boss')for(const boss of [...BOSS_CATALOG].sort((a,b)=>Number(eligible(b.id))-Number(eligible(a.id)))){const b=el('button','','blind-picker-item boss-picker-item');b.type='button';b.dataset.bossChoice=boss.id;const text=el('span','','boss-picker-copy'),current=value(state.observed.nextBlind),required=current?blindRequirement(current.ante,'boss',boss.id,value(state.observed.deckId)??'',stakeId):null;
-   text.append(el('strong',boss.name),el('span',boss.description),el('small',`Objetivo ×${boss.multiplier} · premio $${boss.reward} · ${boss.showdown?'jefe final':`ante ${boss.minAnte}+`}`));if(required?.ok)text.append(el('small',`${required.target.toLocaleString('es')} fichas en este ante`));else if(required&&!required.ok){b.disabled=true;b.title=required.error.message;}
+   const bossDesc=el('span');setBalatroEntityText(bossDesc,boss.id,boss.description,{inline:true,surface:'dark'});
+   text.append(el('strong',boss.name),bossDesc,el('small',`Objetivo ×${boss.multiplier} · premio $${boss.reward} · ${boss.showdown?'jefe final':`ante ${boss.minAnte}+`}`));if(required?.ok)text.append(el('small',`${required.target.toLocaleString('es')} fichas en este ante`));else if(required&&!required.ok){b.disabled=true;b.title=required.error.message;}
    b.append(blindArt(boss.artId,boss.name),text);b.onclick=()=>choose(boss.id);grid.append(b);}
   else {
    const renderOrbitalHands=()=>{
@@ -325,6 +398,7 @@ export function mountBlindScreen(options:BlindScreenOptions){
   bubble.setAttribute('aria-busy',String(pending));
   title.textContent=pending?pendingBlindAdvice:summary?.title??'Revisa la ciega';
   reason.textContent=pending?'':summary?.reason??'Registra los datos de esta ciega.';
+  fitAdvisorSpeech();
  }
  function refreshDiagnosis(){
   const snapshot=options.snapshot(),state=snapshot.state;
@@ -380,6 +454,7 @@ export function mountBlindScreen(options:BlindScreenOptions){
    ?view.reason
    :result?.diagnosis.reason??'Revisa las ofertas registradas antes de comprar.';}
   bubble.scrollTop=0;
+  fitAdvisorSpeech();
  }
  function refresh(){
   const snapshot=options.snapshot(),state=snapshot.state;
@@ -392,11 +467,12 @@ export function mountBlindScreen(options:BlindScreenOptions){
   const token=JSON.stringify([snapshot,answers,state?currentShopPlan(state):null]);if(token===rendered)return;rendered=token;
   compare.hidden=true;
   error.textContent='';if(!state){refreshAdvice();title.textContent='Elige una baraja';reason.textContent='Inicia la partida desde el menú.';cards.replaceChildren();return;}
+  const finished=state.schemaVersion==='0.2'&&state.phase==='finished'&&(state.phaseData.outcome==='lost'||state.phaseData.outcome==='won');
   const settling=state.phase==='in_round'||state.phase==='cashout',shopping=state.phase==='shop',selecting=state.phase==='blind_select',packing=state.phase==='open_pack',previousMode=host.dataset.mode,animate=settling&&previousMode==='select',enteringShop=shopping&&previousMode==='cashout'&&!motion.matches,enteringBlinds=selecting&&previousMode==='shop'&&!motion.matches;
   const pack=state.schemaVersion==='0.2'&&state.phase==='open_pack'?state.phaseData.context:undefined;
   const packDefinition=BOOSTER_CATALOG.find(entry=>entry.id===pack?.catalogId);
-  host.dataset.mode=packing?'pack':shopping?'shop':settling?'cashout':'select';
-  host.setAttribute('aria-label',packing?'Sobre abierto':shopping?'Tienda':settling?'Cobro de la ronda':'Selección de ciega');
+  host.dataset.mode=finished?'finished':packing?'pack':shopping?'shop':settling?'cashout':'select';
+  host.setAttribute('aria-label',finished?'Resumen de la partida':packing?'Sobre abierto':shopping?'Tienda':settling?'Cobro de la ronda':'Selección de ciega');
   if(packing)host.dataset.packFamily=packDefinition?.family??'unknown';else delete host.dataset.packFamily;
   packScene.hidden=!packing;
   if(packing&&previousMode!=='pack')packScene.scrollTop=0;
@@ -409,16 +485,18 @@ export function mountBlindScreen(options:BlindScreenOptions){
   else if(!shopping)host.classList.remove('pack-to-shop');
   if(!selecting){clearTimeout(blindTransitionTimer);host.classList.remove('shop-to-blind');}
   shopPanel.hidden=!shopping&&!host.classList.contains('shop-to-blind')&&!host.classList.contains('shop-to-pack');shopPanel.inert=!shopping;cards.inert=!selecting||host.classList.contains('shop-to-blind');
-  if(enteringShop){clearTimeout(transitionTimer);host.classList.add('cashout-to-shop');cashoutPanel.hidden=false;cashoutPanel.inert=true;transitionTimer=setTimeout(()=>{if(!shopPanel.getAnimations().some(animation=>animation.playState==='paused'))finishShopTransition();},1500);}
-  else if(!shopping||!host.classList.contains('cashout-to-shop')){clearTimeout(transitionTimer);host.classList.remove('cashout-to-shop');cashoutPanel.hidden=!settling;cashoutPanel.inert=!settling;}
+  if(enteringShop){clearTimeout(transitionTimer);host.classList.add('cashout-to-shop');cashoutPanel.hidden=false;cashoutPanel.inert=true;cashout.handsLog.hidden=true;transitionTimer=setTimeout(()=>{if(!shopPanel.getAnimations().some(animation=>animation.playState==='paused'))finishShopTransition();},1500);}
+  else if(!shopping||!host.classList.contains('cashout-to-shop')){clearTimeout(transitionTimer);host.classList.remove('cashout-to-shop');cashoutPanel.hidden=!settling;cashoutPanel.inert=!settling;cashout.handsLog.hidden=!settling;cashout.handsLog.inert=!settling;}
   if(shopping&&previousMode==='pack'&&!motion.matches)transitionTimer=setTimeout(finishShopTransition,800);
   if(enteringBlinds){clearTimeout(blindTransitionTimer);host.classList.add('shop-to-blind');shopPanel.hidden=false;cards.inert=true;blindTransitionTimer=setTimeout(()=>{if(!cards.getAnimations().some(animation=>animation.playState==='paused'))finishBlindTransition();},1500);}
   if(animate)host.classList.add('blind-to-cashout');else if(!settling)host.classList.remove('blind-to-cashout');
   const current=value(state.observed.nextBlind),origin=state.schemaVersion==='0.2'&&state.phase==='shop'?value(state.phaseData.origin):value(pack?.shopOrigin),anteValue=origin?.ante??current?.ante,deckId=value(state.observed.deckId)??'',stakeId=value(state.observed.stakeId)??'',writable=snapshot.writable&&!snapshot.dirty;
+  runSummary.refresh(state,snapshot.history,writable);
+  if(finished){closeOwnedInlineControls();hideBalatroTooltip();mobileDrag.cancel();}
   const history=historyTargets(snapshot.history);undo.disabled=!writable||!history.undo;redo.disabled=!writable||!history.redo;
   compare.hidden=!selecting||!current||current.kind==='boss';
   refreshAdvice();
-  if(settling){title.textContent='Cobro';reason.textContent='Introduce las manos restantes para calcular el cobro.';}
+  if(settling){title.textContent='Cobro';reason.textContent='Introduce las manos restantes para calcular el cobro.';fitAdvisorSpeech();}
   if(packing){
    delete bubble.dataset.runPriority;bubble.dataset.diagnosisState='idle';
    packHeading=packDefinition?.name??'Sobre abierto';
@@ -442,59 +520,83 @@ export function mountBlindScreen(options:BlindScreenOptions){
    btn.dataset.ownedJoker=joker.instanceId;btn.dataset.jokerCatalog=joker.catalogId;
    const ed=value(joker.edition)??'base';if(ed!=='base')btn.dataset.jokerEdition=ed;
    btn.setAttribute('aria-haspopup','dialog');
-   btn.setAttribute('aria-label','Gestionar comodín '+name);btn.title=name+' · editar, mover o vender';
+   btn.setAttribute('aria-label','Gestionar comodín '+name);
    btn.append(jokerArt(engineArt[joker.catalogId]??'j_joker',name));
-   btn.onclick=()=>openOwnedJokerDialog({
-    instanceId:joker.instanceId,snapshot:options.snapshot,
-    updateJoker:options.updateOwnedJoker,moveJoker:options.moveOwnedJoker,
-    sellJoker:options.sellOwnedJoker,removeJoker:options.removeOwnedJoker,
-   },btn);
+   let stopPreview:(()=>void)|undefined;
+   const hide=()=>{stopPreview?.();stopPreview=undefined;};
+   const show=()=>{
+    hide();
+    if(host.dataset.mobileDragging==='true')return;
+    stopPreview=previewShopJoker({
+     offerId:joker.instanceId,catalogId:joker.catalogId,price:value(joker.sellValue)??null,
+     edition:ed,stickers:[...(value(joker.stickers)??[])],counters:joker.counters,
+    },btn);
+   };
+   btn.onpointerenter=event=>{if(event.pointerType!=='touch')show();};
+   btn.onpointerleave=hide;
+   btn.onfocus=()=>{if(matchMedia('(pointer: coarse)').matches&&matchMedia('(hover: none)').matches)return;show();};
+   btn.onblur=hide;
+   btn.onclick=()=>{
+    hide();
+    shop.closeExtraOffer();
+    openOwnedJokerInline({
+     instanceId:joker.instanceId,trigger:btn,snapshot:options.snapshot,
+     updateJoker:(id,patch,b)=>withLocalCashoutSync(b,()=>options.updateOwnedJoker(id,patch,b)),
+     sellJoker:(id,b)=>withLocalCashoutSync(b,()=>options.sellOwnedJoker(id,b)),
+     removeJoker:(id,b)=>withLocalCashoutSync(b,()=>options.removeOwnedJoker(id,b)),
+     reportError:msg=>{error.textContent=msg;},
+    });
+   };
    return btn;
   });
-  const addJokerBtn=el('button','＋','blind-tray-add');addJokerBtn.type='button';addJokerBtn.id='blind-jokers-add';
-  addJokerBtn.disabled=!writable;addJokerBtn.setAttribute('aria-haspopup','dialog');
-  addJokerBtn.setAttribute('aria-label','Añadir comodín al inventario');addJokerBtn.title='Añadir comodín al inventario';
-  addJokerBtn.onclick=()=>openAddOwnedJokerDialog({snapshot:options.snapshot,addJoker:options.addOwnedJoker},addJokerBtn);
-  tray.replaceChildren(jokerCount,...jokerButtons,addJokerBtn);
+  tray.dataset.clickable=String(writable&&state.phase!=='finished');
+  tray.title=writable&&state.phase!=='finished'?'Pulsa en un espacio vacío para añadir un comodín':'';
+  tray.replaceChildren(jokerCount,...jokerButtons);
   jokerCount.textContent=(owned?.length??'—')+'/'+(value(state.observed.resources.jokerSlots)??'—');
   const context=value(state.observed.jokerContext),items=value(context?.consumables);consumableCount.textContent=(items?.length??'—')+'/'+(value(context?.consumableSlots)??'—');
-  const openConsumables=(trigger:HTMLElement,initialInstanceId?:string)=>openOwnedConsumablesDialog({
-   initialInstanceId,snapshot:options.snapshot,
-   changeConsumables:options.changeConsumables,sellConsumable:options.sellOwnedConsumable,
-   useConsumable:options.useOwnedConsumable,confirmTarot:options.confirmTarot,
-  },trigger);
   const consumableButtons=(items??[]).map(item=>{
    const art=consumableArt.get(item.catalogId);
    const label=art?.name??consumableLabel(item.catalogId);
    const btn=el('button','','blind-owned-consumable');btn.type='button';
    btn.dataset.ownedConsumable=item.instanceId;btn.setAttribute('aria-haspopup','dialog');
-   btn.setAttribute('aria-label','Gestionar consumible '+label);btn.title=label+' · usar, editar o vender';
+   btn.setAttribute('aria-label','Gestionar consumible '+label);
    if(art){
     const icon=collectionArt(art);
     if(item.edition==='negative')icon.dataset.edition='negative';
     btn.append(icon);
    }else btn.append(el('span',label.slice(0,3),'blind-consumable-fallback'));
-   btn.onclick=()=>openConsumables(btn,item.instanceId);
+   attachHoverFocusTooltip(btn,()=>buildConsumableTooltipSpec(item.catalogId,state,item.edition));
+   btn.onclick=()=>{
+    hideBalatroTooltip();
+    shop.closeExtraOffer();
+    openOwnedConsumableInline({
+     instanceId:item.instanceId,trigger:btn,snapshot:options.snapshot,
+     changeConsumables:options.changeConsumables,
+     sellConsumable:options.sellOwnedConsumable,
+     useConsumable:options.useOwnedConsumable,
+     useMoneyTarot:options.useMoneyTarotDirect,
+     openTargetTarot:(id,trig)=>openConsumables(trig,id,id),
+     reportError:msg=>{error.textContent=msg;},
+    });
+   };
    return btn;
   });
-  const manageConsumablesBtn=el('button','＋','blind-tray-add');manageConsumablesBtn.type='button';manageConsumablesBtn.id='blind-consumables-manage';
-  manageConsumablesBtn.disabled=!writable;manageConsumablesBtn.setAttribute('aria-haspopup','dialog');
-  manageConsumablesBtn.setAttribute('aria-label','Gestionar consumibles');manageConsumablesBtn.title='Añadir, usar o corregir consumibles';
-  manageConsumablesBtn.onclick=()=>openConsumables(manageConsumablesBtn);
-  consumables.replaceChildren(consumableCount,...consumableButtons,manageConsumablesBtn);
+  consumables.dataset.clickable=String(writable&&state.phase!=='finished');
+  consumables.title=writable&&state.phase!=='finished'?'Pulsa en un espacio vacío para añadir un consumible':'';
+  consumables.replaceChildren(consumableCount,...consumableButtons);
   deck.querySelector('.deck-art')?.remove();deck.prepend(deckArt(deckId,DECK_PROFILES[deckId as keyof typeof DECK_PROFILES]?.name??'Baraja'));
   const composition=value(state.observed.deck),count=composition?('cards'in composition?composition.cards.length:52):undefined,held=value(pack?.heldCardIds);
   deckCount.textContent=count===undefined?'—':held===undefined?String(count):Math.max(0,count-held.length)+'/'+count;
   const queuedTags=value(context?.tags)??[];
   tagTray.replaceChildren();tagTray.hidden=!queuedTags.length;
   for(const [index,tagId] of queuedTags.entries()){
-   const tagName=tagDefinition(tagId)?.name??tagId,desc=tagDescriptions.get(tagId);
+   const tagName=tagDefinition(tagId)?.name??tagId;
    const badge=el('li','','blind-queued-tag');badge.dataset.queuedTag=tagId;
    const button=el('button','','blind-queued-tag-button');button.type='button';button.disabled=!writable;
-   const label=desc?`${tagName} · ${desc}`:tagName;
-   button.title=writable?`${label} · Doble clic para quitar`:label;
-   button.setAttribute('aria-label',`Quitar etiqueta ${tagName}`);button.setAttribute('aria-keyshortcuts','Delete');
+   button.setAttribute('aria-label',`${tagName} · Doble clic para quitar`);button.setAttribute('aria-keyshortcuts','Delete');
+   attachHoverFocusTooltip(button,()=>buildTagTooltipSpec(tagId),{touchInspect:'tap'});
    const remove=()=>{
+    hideBalatroTooltip();
     const problem=options.removeQueuedTag(index,tagId,{runId:state.runId,revision:state.revision});
     if(problem){error.textContent=problem;return;}
     const nextButtons=tagTray.querySelectorAll<HTMLButtonElement>('.blind-queued-tag-button');
@@ -505,6 +607,7 @@ export function mountBlindScreen(options:BlindScreenOptions){
    button.onkeydown=event=>{if(event.key==='Delete'){event.preventDefault();remove();}};
    button.append(tagArt(tagId,tagName));badge.append(button);tagTray.append(badge);
   }
+  if(finished){if(picker.open)picker.close();return;}
   if(packing){if(picker.open)picker.close();return;}
   if(shopping){
    shop.refresh(state,writable,snapshot.dirty);refreshDiagnosis();
@@ -524,7 +627,7 @@ export function mountBlindScreen(options:BlindScreenOptions){
    if(id)portrait.append(blindArt(definition?.artId??id,name));else portrait.append(el('span','','blind-pixel-plus'));
    const amounts=el('div','','blind-amounts');let target:number|undefined,reward:number|undefined;
    if(active){target=value(current.target);reward=value(current.reward);}else if(kind==='boss'){target=value(visibleBoss?.target);reward=value(visibleBoss?.reward);}else if(anteValue!==undefined){const requirement=blindRequirement(anteValue,kind,'none',deckId,stakeId);if(requirement.ok){target=requirement.target;reward=requirement.reward;}}
-   if(kind==='boss'&&id){const calculated=anteValue===undefined?null:blindRequirement(anteValue,'boss',id,deckId,stakeId);if(calculated?.ok){target??=calculated.target;reward??=calculated.reward;}if(definition){const effect=el('p',definition.shortDescription,'blind-boss-effect');effect.title=definition.description;amounts.append(effect);}else amounts.append(el('p','Jefe fuera del catálogo.','blind-boss-effect'));}
+   if(kind==='boss'&&id){const calculated=anteValue===undefined?null:blindRequirement(anteValue,'boss',id,deckId,stakeId);if(calculated?.ok){target??=calculated.target;reward??=calculated.reward;}if(definition){const effect=el('p','','blind-boss-effect');setBalatroEntityText(effect,definition.id,definition.shortDescription,{inline:true,surface:'dark'});effect.title=definition.description;amounts.append(effect);}else amounts.append(el('p','Jefe fuera del catálogo.','blind-boss-effect'));}
    const amount=el('strong',target===undefined?'—':target.toLocaleString('es'),'blind-score-target');amount.dataset.target=target===undefined?'unknown':String(target);amounts.append(el('span','Puntúa al menos'),amount,el('span','Premio: '+(reward===undefined?'—':reward<=8?'$'.repeat(reward):'$'+reward.toLocaleString('es')),'blind-reward'));
    card.append(select,band,portrait,amounts);
    if(kind!=='boss'){
@@ -534,7 +637,9 @@ export function mountBlindScreen(options:BlindScreenOptions){
     const orbital=tag==='tag_orbital'&&anteValue!==undefined?observedOrbitalHand(state,{ante:anteValue,kind}):undefined;
     const tagName=tag?tagDefinition(tag)?.name??tag:'';
     const tagLabel=orbital?`${tagName} · ${handNames[orbital]}`:tagName;
-    slot.dataset.empty=String(!tag);slot.setAttribute('aria-label',tag?'Cambiar '+tagLabel:'Introducir etiqueta: '+labels[kind]);slot.title=tagLabel||'Introducir etiqueta';slot.disabled=!writable||past||!current;slot.append(tag?tagArt(tag,tagLabel):el('span','','blind-pixel-plus'));slot.onclick=()=>openPicker(kind,slot,state);
+    slot.dataset.empty=String(!tag);slot.setAttribute('aria-label',tag?'Cambiar '+tagLabel:'Introducir etiqueta: '+labels[kind]);if(!tag)slot.title='Introducir etiqueta';slot.disabled=!writable||past||!current;slot.append(tag?tagArt(tag,tagLabel):el('span','','blind-pixel-plus'));
+    if(tag)attachHoverFocusTooltip(slot,()=>buildTagTooltipSpec(tag,orbital),{touchInspect:'longpress'});
+    slot.onclick=()=>{hideBalatroTooltip();openPicker(kind,slot,state);};
     const skip=el('button','Saltar ciega','blind-skip');skip.type='button';skip.id='blind-skip-'+kind;skip.disabled=!active||!writable;skip.title='Saltar esta ciega y aplicar su etiqueta';
     skip.onclick=()=>{
      if(!tag){openPicker(kind,skip,state,true);return;}
@@ -567,6 +672,8 @@ export function mountBlindScreen(options:BlindScreenOptions){
   stage.style.setProperty('--blind-scale',String(scale));
   stage.style.setProperty('--blind-stage-width',desktop?'960px':`${width/scale}px`);
   stage.style.setProperty('--blind-stage-height',`${height/scale}px`);
+  mobileDrag.sync();
+  fitAdvisorSpeech();
  };
  touchLayout.addEventListener('change',resize);
  const observer=new ResizeObserver(resize);observer.observe(document.getElementById('app-viewport')!);window.addEventListener('hashchange',()=>{
@@ -579,6 +686,9 @@ export function mountBlindScreen(options:BlindScreenOptions){
   }else{
    if(picker.open)picker.close();
    if(editingMoney)closeMoneyEditor(false);
+   closeOwnedInlineControls();
+   hideBalatroTooltip();
+   mobileDrag.cancel();
    shop.cancelAdvice();rendered='';
    refreshAdvice();
   }

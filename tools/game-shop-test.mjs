@@ -146,8 +146,8 @@ try{
   return offer.offerId;
  };
  const openOffer=async(page,id)=>{await page.locator(`[data-game-shop-offer="${id}"]`).click();await activeEditor(page).waitFor({state:'visible'});};
- const beginPurchase=async(page,id)=>{await openOffer(page,id);await activeEditor(page).locator('#game-shop-buy').click();await page.locator('#confirmation').waitFor({state:'visible'});};
- const confirmPurchase=async page=>{await page.locator('#performed').check();await page.locator('#dialog-accept').click();await page.locator('#confirmation').waitFor({state:'hidden'});};
+ const beginPurchase=async(page,id)=>{await openOffer(page,id);await activeEditor(page).locator('#game-shop-buy').click();assert.equal(await page.locator('#confirmation').isVisible(),false,'T13: Purchase commits directly without confirmation dialog');};
+ const confirmPurchase=async page=>{assert.equal(await page.locator('#confirmation').isVisible(),false);};
  const buyJoker=async(page,id)=>{
   await openOffer(page,id);await activeEditor(page).locator('#game-shop-buy').click();
   await activeEditor(page).waitFor({state:'hidden'});
@@ -313,15 +313,10 @@ try{
  assert.equal(retried.length,1,'Retry creates just one offer');assert.equal(retried[0].catalogId,'green_joker');
  pass('immediate-gallery-save-failure-keeps-record-and-allows-one-retry');
 
- const beforeReroll=await raw(p),rerollRecord=await record(p),renew=p.locator('#game-shop-reroll');
+ const rerollRecord=await record(p),renew=p.locator('#game-shop-reroll');
  assert.equal(await renew.locator('b').innerText(),'$5');
- await renew.click();await p.locator('#confirmation').waitFor({state:'visible'});
- assert.match(await p.locator('#dialog-title').innerText(),/renovaci/i);
- assert.match(await p.locator('#confirmation').innerText(),/Coste \$5 · saldo \$5 → \$0/);
- assert.equal(await p.locator('#game-shop-reroll-money').isVisible(),false);
- await p.locator('#dialog-accept').click();assert.equal(await raw(p),beforeReroll);
- await p.locator('#dialog-cancel').click();assert.equal(await raw(p),beforeReroll);
- await renew.click();await p.locator('#game-shop-reroll-done').check();await p.locator('#dialog-accept').click();await p.locator('#confirmation').waitFor({state:'hidden'});
+ await renew.click();
+ assert.equal(await p.locator('#confirmation').isVisible(),false,'T13: Known-cost reroll commits directly without confirmation dialog');
  const rerolled=await record(p);
  assert.equal(rerolled.state.observed.money.value,0,'A $5 renewal charges exactly the quoted amount');
  assert.equal(rerolled.history.at(-1).progress.command.type,'record_reroll');
@@ -332,7 +327,7 @@ try{
  assert.equal(await renew.locator('b').innerText(),'$6');
  const reloadRaw=await raw(p);await p.reload();await p.waitForFunction(()=>location.hash==='#menu');assert.equal(await raw(p),reloadRaw);await continueRun(p);assert.equal(await raw(p),reloadRaw,'Continuing a saved shop is read-only');assert.equal((await record(p)).state.observed.money.value,0);
  assert.equal(await renew.locator('b').innerText(),'$6');
- pass('reroll-calculates-price-and-balance-from-one-confirmation-and-persists-on-reload');
+ pass('reroll-calculates-price-and-balance-directly-and-persists-on-reload');
 
  const beforeNext=await record(p);await p.locator('#game-shop-next').click();await p.waitForFunction(()=>document.body.dataset.view==='blind'&&document.querySelector('#blind-screen')?.dataset.mode==='select');const next=await record(p);assert.equal(next.state.phase,'blind_select');assert.equal(next.state.observed.nextBlind.value.kind,'big');assert.equal(next.state.observed.money.value,0);assert.equal(next.state.revision,beforeNext.state.revision+1);assert.equal(next.history.at(-1).progress.command.type,'leave_shop');assert.equal(await p.locator('.blind-card').count(),3);assert.equal(await p.locator('#blind-select-big').isEnabled(),true);assert.equal(await p.locator('#game-shop').isVisible(),false);
  assert.equal(await p.locator('.blind-cards').evaluate(element=>getComputedStyle(element).animationName),'none','Reduced motion makes the next ciegas available without a rise');assert.equal(await p.locator('#game-shop').evaluate(element=>getComputedStyle(element).animationName),'none');
@@ -358,30 +353,25 @@ try{
  const carryReloadRaw=await raw(cv);await cv.reload();await cv.waitForFunction(()=>location.hash==='#menu');await continueRun(cv);
  assert.equal(await raw(cv),carryReloadRaw,'Reloading a carried-over voucher shop is read-only');
  assert.equal(await cv.locator('[data-game-shop-kind="voucher"][data-game-shop-empty="false"]').count(),1);
- // Leaving without buying and clearing the Boss Blind KEEPS Ante 1's voucher in the post-Boss shop.
+ // T09: Defeating the Ante 1 Boss Blind IMMEDIATELY invalidates Ante 1's unbought voucher and starts Ante 2's voucher cycle.
  await cv.locator('#game-shop-next').click();await cv.waitForFunction(()=>document.querySelector('#blind-screen')?.dataset.mode==='select');
  await cv.locator('#blind-select-boss').click();await cv.locator('#round-cashout').waitFor({state:'visible'});
  await cv.locator('#round-cashout-hands').fill('0');await cv.locator('#round-cashout-submit').click();await shopReady(cv);
  const bossShop=await record(cv);
- assert.equal(bossShop.state.anteVoucher,undefined);
- assert.equal(bossShop.state.observed.shop.status,'known','Post-Boss shop still carries Ante 1 unbought voucher');
- assert.equal(bossShop.state.observed.shop.value.voucherOffers[0].catalogId,'v_grabber');
- assert.equal(await cv.locator('[data-game-shop-kind="voucher"][data-game-shop-empty="false"]').count(),1);
- assert.equal(await cv.locator('[data-game-shop-kind="voucher"][data-game-shop-empty="true"]').count(),0);
- assert.equal(await cv.locator('.game-shop-voucher-caption').innerText(),'ANTE 1 · VALE');
- // Leaving the post-Boss shop and clearing Ante 2 Small Blind resets the voucher for Ante 2.
- await cv.locator('#game-shop-next').click();await cv.waitForFunction(()=>document.querySelector('#blind-screen')?.dataset.mode==='select');
- assert.equal((await record(cv)).state.anteVoucher,undefined);
- await cv.locator('#blind-select-small').click();await cv.locator('#round-cashout').waitFor({state:'visible'});
- await cv.locator('#round-cashout-hands').fill('0');await cv.locator('#round-cashout-submit').click();await shopReady(cv);
- const ante2Shop1=await record(cv);
- assert.equal(ante2Shop1.state.anteVoucher,undefined);
- assert.equal(ante2Shop1.state.observed.shop.status,'unknown','Ante 2 Small Blind shop resets the voucher for Ante 2');
+ assert.equal(bossShop.state.anteVoucher,undefined,'Defeating Boss clears previous Ante voucher immediately');
+ assert.equal(bossShop.state.observed.shop.status,'unknown','Post-Boss shop resets voucher offer for Ante 2');
  assert.equal(await cv.locator('[data-game-shop-kind="voucher"][data-game-shop-empty="true"]').count(),1);
  assert.equal(await cv.locator('[data-game-shop-kind="voucher"][data-game-shop-empty="false"]').count(),0);
  assert.equal(await cv.locator('.game-shop-voucher-caption').innerText(),'ANTE 2 · VALE');
- // An unbought voucher in Ante 2 Small shop persists into Ante 2 Big shop and can be redeemed directly.
+ // An unbought voucher registered in the post-Boss shop (Ante 2 cycle) persists into Ante 2 Small and Big shops and can be redeemed directly.
  const ante2Voucher=await observe(cv,'voucher','v_wasteful',10);
+ await cv.locator('#game-shop-next').click();await cv.waitForFunction(()=>document.querySelector('#blind-screen')?.dataset.mode==='select');
+ assert.equal((await record(cv)).state.anteVoucher.catalogId,'v_wasteful');
+ await cv.locator('#blind-select-small').click();await cv.locator('#round-cashout').waitFor({state:'visible'});
+ await cv.locator('#round-cashout-hands').fill('0');await cv.locator('#round-cashout-submit').click();await shopReady(cv);
+ const ante2Shop1=await record(cv);
+ assert.equal(ante2Shop1.state.observed.shop.value.voucherOffers[0].catalogId,'v_wasteful','Ante 2 voucher persists from post-Boss shop into Ante 2 Small shop');
+ assert.equal(await cv.locator('.game-shop-voucher-caption').innerText(),'ANTE 2 · VALE');
  await cv.locator('#game-shop-next').click();await cv.waitForFunction(()=>document.querySelector('#blind-screen')?.dataset.mode==='select');
  await cv.locator('#blind-select-big').click();await cv.locator('#round-cashout').waitFor({state:'visible'});
  await cv.locator('#round-cashout-hands').fill('0');await cv.locator('#round-cashout-submit').click();await shopReady(cv);
@@ -392,7 +382,7 @@ try{
  const redeemedCarried=await record(cv);
  assert.ok(redeemedCarried.state.observed.outOfScope.value.vouchers.includes('v_wasteful'));
  assert.equal(redeemedCarried.state.observed.resources.discardsPerRound.value,5);
- await carry.context.close();pass('unbought-voucher-persists-across-same-ante-shops-and-resets-on-next-ante');
+ await carry.context.close();pass('unbought-voucher-persists-across-same-ante-shops-and-resets-after-boss');
 
  const prices=await session(desktop,shopFixture(),'reduce',false),rr=prices.page;await continueRun(rr);
  const rrPrice=rr.locator('#game-shop-reroll b');
@@ -406,8 +396,7 @@ try{
  const initialBalance=(await record(rr)).state.observed.money.value;
  for(const [nextPrice,after] of [['$3',initialBalance],['$4',initialBalance-3]]){
   await rr.locator('#game-shop-reroll').click();
-  await rr.locator('#game-shop-reroll-done').check();
-  await rr.locator('#dialog-accept').click();await rr.locator('#confirmation').waitFor({state:'hidden'});
+  assert.equal(await rr.locator('#confirmation').isVisible(),false);
   assert.equal(await rrPrice.innerText(),nextPrice);
   assert.equal((await record(rr)).state.observed.money.value,after);
  }
@@ -662,8 +651,7 @@ try{
  await rp.screenshot({path:dir+'/unknown-tray-advice-desktop.png'});
  await rp.locator('[data-game-shop-offer="earth"]').click();
  await rp.locator('#game-shop-consumable-use').click();
- await rp.locator('#performed').check();
- await rp.locator('#dialog-accept').click();await rp.locator('#confirmation').waitFor({state:'hidden'});
+ assert.equal(await rp.locator('#confirmation').isVisible(),false,'T12+T13: Shop consumable Buy & Use executes directly without confirmation');
  const usedEarth=await record(rp);
  assert.equal(usedEarth.state.observed.money.value,12);
  assert.equal(usedEarth.state.observed.jokerContext.value.consumables.status,'unknown');
@@ -697,7 +685,7 @@ try{
   const layouts=await session(viewport,JSON.stringify(reported),'reduce',touch),lp=layouts.page;
   await continueRun(lp);
   const beforeInventory=await raw(lp),joker=lp.locator('#owned-joker-add-dialog');
-  await lp.locator('#blind-jokers-add').click();
+  await lp.locator('#blind-jokers').click({position:{x:12,y:12}});
   await assertOrderedPanels(joker,['.shop-joker-heading','.shop-joker-grid','.shop-joker-pagination','.owned-add-controls']);
   await assertInside(joker.locator('.owned-add-controls'),joker.locator('.owned-joker-add-panel'));
   assert.equal(await joker.locator('#owned-joker-add-submit').isDisabled(),true,'Adding requires an explicit selection');
@@ -717,10 +705,7 @@ try{
   assert.equal(await raw(lp),beforeInventory,'Browsing owned Jokers leaves the record unchanged');
 
   const consumables=lp.locator('#owned-consumables-dialog');
-  await lp.locator('#blind-consumables-manage').click();
-  await assertOrderedPanels(consumables,['.owned-consumables-header','.owned-consumables-body','.owned-consumables-footer']);
-  await lp.screenshot({path:dir+'/owned-consumables-tray-'+name+'.png'});
-  await consumables.locator('#owned-consumable-open-catalog').click();
+  await lp.locator('.blind-consumable-tray').click({position:{x:12,y:12}});
   await consumables.locator('[data-collection-item="c_fool"]').waitFor({state:'visible'});
   for(const section of ['.owned-consumables-header','.collection-well','.collection-pagination','.owned-consumables-footer']){
    await assertInside(consumables.locator(section),consumables.locator('.owned-consumables-panel'));
@@ -747,14 +732,15 @@ try{
  assert.equal(await g.locator('a[href="#table"]').count(),0,'Shop scene exposes no links to retired Mesa');
  assert.equal(await g.locator('#game-shop-plan,#game-shop-advice-detail,.blind-shop-tools').count(),0,'Shop speech bubble omits Orientar compra and Ver detalle');
  const emptyTraysRecord=await raw(g);
- for(const shelf of [g.locator('#blind-jokers'),g.locator('.blind-consumable-tray')]){
+ for(const [shelf,dialogId] of [[g.locator('#blind-jokers'),'#owned-joker-add-dialog'],[g.locator('.blind-consumable-tray'),'#owned-consumables-dialog']]){
   await shelf.click({position:{x:5,y:5}});
   assert.equal(await g.evaluate(()=>location.hash),'#blind');
-  assert.equal(await g.locator('dialog[open]').count(),0);
+  await g.locator(dialogId).waitFor({state:'visible'});
+  await g.keyboard.press('Escape');await g.locator(dialogId).waitFor({state:'hidden'});
  }
- assert.equal(await raw(g),emptyTraysRecord,'Clicks on empty shop inventory do not change the run');
+ assert.equal(await raw(g),emptyTraysRecord,'Opening and dismissing add selectors from empty trays does not change the run');
  await g.screenshot({path:dir+'/guide-save-desktop.png'});await guide.context.close();
- pass('empty-shop-trays-are-inert-and-speech-bubble-omits-shop-tool-buttons');
+ pass('empty-shop-trays-open-add-selectors-and-speech-bubble-omits-shop-tool-buttons');
 
  // Shop consumable registration via empty slot picker + owned joker selling right in shop.
  const shopTools=await session(desktop,shopFixture(true),'reduce',false),st=shopTools.page;await continueRun(st);
@@ -763,7 +749,7 @@ try{
  await st.locator('#shop-direct-picker [data-collection-item="c_mercury"]').click();
  await st.locator('#shop-direct-picker').waitFor({state:'hidden'});
  assert.equal(await st.locator('[data-game-shop-kind="consumable"]').count(),1,'Shop consumable offer appears in card shelf');
- await st.locator('#blind-jokers-add').click();
+ await st.locator('#blind-jokers').click({position:{x:12,y:12}});
  await st.locator('#owned-joker-add-dialog').waitFor({state:'visible'});
  await st.locator('#owned-joker-search').fill('Comodín dorado');
  await st.locator('[data-add-joker-id="golden_joker"]').click();
@@ -772,9 +758,9 @@ try{
  assert.equal((await record(st)).state.observed.jokers.value.length,1);
  const beforeSellMoney=(await record(st)).state.observed.money.value;
  await st.locator('#blind-jokers button.blind-owned-card').first().click();
- await st.locator('#owned-joker-dialog').waitFor({state:'visible'});
+ await st.locator('#owned-joker-inline').waitFor({state:'visible'});
  await st.locator('#owned-joker-sell').click();
- await st.locator('#owned-joker-dialog').waitFor({state:'hidden'});
+ await st.locator('#owned-joker-inline').waitFor({state:'hidden'});
  assert.equal((await record(st)).state.observed.jokers.value.length,0);
  assert.ok((await record(st)).state.observed.money.value>beforeSellMoney,'Selling owned Joker in shop adds sell value without leaving shop');
  assert.equal(await st.evaluate(()=>location.hash),'#blind');
@@ -903,9 +889,10 @@ try{
  const beforeResume=await raw(v);
  await v.reload();await v.locator('#menu-play').click();await v.locator('#setup-tab-continue').click();await v.locator('#setup-play').click();
  await v.waitForFunction(()=>location.hash==='#pack');assert.equal(await raw(v),beforeResume);
- await v.locator('#pack-skip').click();await v.locator('#performed').check();await v.locator('#dialog-accept').click();await shopReady(v);
+ await v.locator('#pack-skip').click();await shopReady(v);
+ assert.equal(await v.locator('#confirmation').isVisible(),false,'T13: Pack skip executes directly without confirmation');
  assert.equal(await v.evaluate(()=>location.hash),'#blind');assert.equal((await record(v)).state.observed.money.value,11);
- pass('voucher-confirms-and-pack-opens-directly-to-observed-slots');await purchases.context.close();
+ pass('voucher-and-pack-actions-execute-directly-without-confirmation');await purchases.context.close();
 
  const openingPack=await session({width:1440,height:900},shopFixture(),'no-preference',false),x=openingPack.page;
  await continueRun(x);const arcana=await observe(x,'pack','arcana-normal',4);await openOffer(x,arcana);
@@ -951,7 +938,8 @@ try{
  assert.equal(await packStage.locator('[data-pack-slot="0"]').getAttribute('data-filled'),'true');
  assert.match(await packStage.locator('[data-pack-slot="0"]').innerText(),/carro/i);
  await x.screenshot({path:dir+'/desktop-arcana-slot-filled.png'});
- await packStage.locator('#pack-skip').click();await x.locator('#performed').check();await x.locator('#dialog-accept').click();await shopReady(x);
+ await packStage.locator('#pack-skip').click();await shopReady(x);
+ assert.equal(await x.locator('#confirmation').isVisible(),false);
  assert.deepEqual(await shellBounds(x),shopShell);
  assert.equal(await x.evaluate(()=>getComputedStyle(window.__packCanvas).filter===window.__shopFilter),true);
  await openingPack.context.close();pass('arcana-reuses-table-and-swirl-while-shop-slides-down');
