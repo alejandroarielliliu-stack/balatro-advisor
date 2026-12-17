@@ -79,7 +79,6 @@ dialog.shop-joker-picker {
 .shop-joker-modifier-actions {display:flex;gap:8px;margin-top:14px}
 .shop-joker-cancel-modifier {background:#5d747b;box-shadow:0 4px #233b42}
 @media(prefers-reduced-motion:reduce) {.shop-joker-card {transition:none}}
-@media(orientation:portrait) {dialog.shop-joker-picker[open] {transform:translate(-50%,-50%) rotate(90deg)}}
 /* Cards stay on their shelf: hover describes, selection raises and reveals tools. */
 .game-shop-joker {position:relative;flex:0 0 auto;width:108px;height:142px;transition:transform .16s ease;z-index:1}
 .game-shop-joker:hover,.game-shop-joker:focus-within {z-index:6}

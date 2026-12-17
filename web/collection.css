@@ -173,5 +173,4 @@ dialog.collection-detail { width: min(640px, calc(var(--app-width) - 28px)); pad
 .collection-detail-body>.collection-art { --collection-art-width: 142px; }
 .collection-detail .joker-detail-body>.collection-art { --collection-art-width: 142px; }
 .collection-detail button, .joker-detail button { font-family: 'Balatro Pixel', monospace; }
-@media (orientation: portrait) { dialog.collection-overlay[open] { transform: translate(-50%, -50%) rotate(90deg); } }
 @media (prefers-reduced-motion: reduce) { .collection-panel .collection-item { transition: none; } }

@@ -1,6 +1,5 @@
-/* A horizontal CSS viewport, even when the physical viewport is portrait.
- * The document is a physical sizing container; app-viewport is the logical one.
- * This keeps layout, modal contents and pointer coordinates in one document.
+/* The app viewport follows the window unless orientation.ts enables the
+ * horizontal presentation for a portrait touch screen.
  */
 :root {
   --app-vw: 1cqw;
@@ -31,22 +30,18 @@ body { min-height: 0; }
  * Use the logical container instead; component classes retain their own caps.
  */
 dialog { width: calc(var(--app-width) - 28px); }
-@media (orientation: portrait) {
-  :root {
-    --app-safe-top: env(safe-area-inset-right, 0px);
-    --app-safe-right: env(safe-area-inset-bottom, 0px);
-    --app-safe-bottom: env(safe-area-inset-left, 0px);
-    --app-safe-left: env(safe-area-inset-top, 0px);
-  }
-  #app-viewport {
-    width: 100cqh; height: 100cqw;
-    transform: rotate(90deg) translateY(-100%);
-  }
-  /* Native dialogs leave transformed ancestors when promoted to the top layer.
-   * Rotate each dialog there too, retaining its DOM, focus and scroll position.
-   */
-  dialog[open] {
-    position: fixed; inset: auto; top: 50%; left: 50%; margin: 0;
-    transform: translate(-50%, -50%) rotate(90deg);
-  }
+:root[data-ui-rotated="true"] {
+  --app-safe-top: env(safe-area-inset-right, 0px);
+  --app-safe-right: env(safe-area-inset-bottom, 0px);
+  --app-safe-bottom: env(safe-area-inset-left, 0px);
+  --app-safe-left: env(safe-area-inset-top, 0px);
+}
+:root[data-ui-rotated="true"] #app-viewport {
+  width: 100cqh; height: 100cqw;
+  transform: rotate(90deg) translateY(-100%);
+}
+/* A modal in the browser's top layer does not inherit the viewport transform. */
+:root[data-ui-rotated="true"] dialog:modal {
+  position: fixed; inset: auto; top: 50%; left: 50%; margin: 0;
+  transform: translate(-50%, -50%) rotate(90deg);
 }

@@ -68,7 +68,6 @@ body[data-view="blind"] #app-shell{overflow:hidden;background:#246d50}body[data-
 .blind-picker-item.top-up-save:disabled{opacity:.5;cursor:default}
 dialog.blind-deck-dialog{position:fixed;inset:auto;left:50%;top:50%;transform:translate(-50%,-50%);width:var(--app-width);height:var(--app-height);max-width:none;max-height:none;padding:0;margin:0;border:0;border-radius:0;overflow:hidden;overscroll-behavior:contain;background:transparent;color:#fff8e7;box-shadow:none;animation:none;font:22px/1 'Balatro Pixel',monospace}
 dialog.blind-deck-dialog::backdrop{overflow:hidden;overscroll-behavior:contain;background:#10232896;backdrop-filter:none}
-@media (orientation:portrait){dialog.blind-deck-dialog[open]{transform:translate(-50%,-50%) rotate(90deg)}}
 .blind-deck-stage{position:absolute;width:1280px;height:600px;left:50%;top:50%;transform:translate(-50%,-50%) scale(var(--blind-deck-scale,1));transform-origin:center}
 .blind-deck-panel{position:absolute;width:1116px;height:548px;left:50%;top:50%;transform:translate(-50%,-50%);border:4px solid #bccad0;border-radius:15px;background:#33464b;box-shadow:inset 0 -6px #233338,inset 0 2px #587077,0 6px #18272b,0 18px 40px #061317aa;color:#fff8e7;isolation:isolate}
 .blind-deck-panel::after{content:'';position:absolute;inset:0;pointer-events:none;border-radius:inherit;opacity:.05;background:repeating-linear-gradient(0deg,#000 0 1px,transparent 1px 3px)}
@@ -778,11 +777,6 @@ dialog.balatro-modal-dialog::backdrop {
   overscroll-behavior: contain;
   background: #10232899;
   backdrop-filter: none;
-}
-@media (orientation: portrait) {
-  dialog.balatro-modal-dialog[open] {
-    transform: translate(-50%, -50%) rotate(90deg);
-  }
 }
 .balatro-modal-stage {
   position: absolute;

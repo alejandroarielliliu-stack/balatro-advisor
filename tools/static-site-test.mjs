@@ -59,6 +59,10 @@ try{
 
   browser=await chromium.launch({headless:true,channel:'chrome'});
   const ctx=await browser.newContext({viewport:{width:1440,height:1000}});
+  await ctx.addInitScript(()=>{
+    window.__orientationLocks=0;
+    Object.defineProperty(screen.orientation,'lock',{value:()=>{window.__orientationLocks++;return Promise.resolve();}});
+  });
   const p=await ctx.newPage(),pageErrors=[],failed=[],external=[],loaded=new Set();
   const instrument=page=>{
     page.on('pageerror',e=>pageErrors.push(e.message));
@@ -82,6 +86,49 @@ try{
   assert.equal(await p.locator('#menu-view').isVisible(),true);
   assert.equal(await p.locator('.app-header').isVisible(),false);
   assert.equal(await stored(p),null,'Opening the static menu does not create a run.');
+  // Compare a tall desktop window with a touch phone in portrait.
+  const expectOrientation=async(page,width,height,rotated)=>{
+    await page.waitForFunction(([width,height,rotated])=>{
+      const frame=document.getElementById('app-viewport');
+      return frame.clientWidth===(rotated?height:width)&&frame.clientHeight===(rotated?width:height)
+       &&document.documentElement.dataset.uiRotated===String(rotated);
+    },[width,height,rotated],{timeout:5000});
+    const orientation=await page.evaluate(async ({base,width,height})=>{
+      const frame=document.getElementById('app-viewport');
+      const matrix=new DOMMatrix(getComputedStyle(frame).transform);
+      const {layoutPoint}=await import(base+'dist/src/ui/orientation.js');
+      return {turned:Math.abs(matrix.b)>.9,point:layoutPoint(width/4,height*3/4)};
+    },{base,width,height});
+    assert.deepEqual(orientation,{turned:rotated,point:{x:(rotated?height*3/4:width/4),y:(rotated?width:height)*3/4}});
+  };
+  const expectDialogOrientation=async(page,selector,rotated)=>{
+    assert.equal(await page.locator(selector).evaluate(el=>Math.abs(new DOMMatrix(getComputedStyle(el).transform).b)>.9),rotated);
+  };
+  await p.setViewportSize({width:945,height:1108});
+  await expectOrientation(p,945,1108,false);
+  await p.screenshot({path:`${evidence}/desktop-tall-menu.png`});
+  await p.locator('#menu-options').click();
+  await expectDialogOrientation(p,'#menu-settings',false);
+  assert.equal(await p.evaluate(()=>window.__orientationLocks),0,'A desktop must not request a landscape lock');
+  await p.locator('#menu-settings-close').click();
+  await p.setViewportSize({width:1440,height:1000});
+
+  const phone=await browser.newContext({viewport:{width:390,height:844},hasTouch:true,isMobile:true,reducedMotion:'reduce'});
+  try{
+    const m=await phone.newPage();instrument(m);await m.goto(base);await ready(m);
+    await expectOrientation(m,390,844,true);
+    await m.screenshot({path:`${evidence}/phone-portrait-menu.png`});
+    await m.locator('#menu-collection').tap();
+    await m.locator('#collection-view').waitFor({state:'visible'});
+    await expectDialogOrientation(m,'#collection-view',true);
+    await m.setViewportSize({width:844,height:390});
+    await expectOrientation(m,844,390,false);
+    await expectDialogOrientation(m,'#collection-view',false);
+    assert.equal(await m.locator('#collection-view').isVisible(),true);
+    assert.equal(await stored(m),null);
+  }finally{await phone.close();}
+  pass('orientation','A tall desktop window stays upright and a portrait touch phone rotates its menu and modal',
+    {desktop:[945,1108],portraitPhone:[390,844],landscapePhone:[844,390]});
   await p.locator('#menu-play').click();
   await p.locator('#run-setup').waitFor({state:'visible'});
   assert.equal(await p.locator('.run-setup-tabs [role=tab]').count(),3);
