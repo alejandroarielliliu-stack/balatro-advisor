@@ -2,8 +2,17 @@ import {deckDefinition} from './decks.js';
 import {bossDefinition} from './bosses.js';
 import {stakeDefinition} from './stakes.js';
 
+/** Suit-debuff bosses in 1.0.1o-FULL (debuff cards matching the suit, including Wild and Smeared). */
+export const SUIT_DEBUFF_BOSSES:Readonly<Record<string,'S'|'H'|'D'|'C'>>={
+ the_club:'C',the_goad:'S',the_window:'D',the_head:'H'
+};
+
 /** Numerical metadata does not establish implementation of the boss's effects. */
-export const implementedBossEffects=(id:string):boolean=>['the_psychic','the_water','the_wall','violet_vessel','the_needle','the_manacle','the_flint','the_hook'].includes(id);
+export const implementedBossEffects=(id:string):boolean=>[
+ 'the_psychic','the_water','the_wall','violet_vessel','the_needle','the_manacle','the_flint','the_hook',
+ 'the_club','the_goad','the_window','the_head',
+ 'the_plant','the_eye','the_mouth','the_arm','the_tooth','the_serpent','the_house'
+].includes(id);
 
 /** The recorded hand size is the base; Manacle changes capacity only for its active round. */
 export const handCapacityForBoss=(base:number,bossId:string):number=>bossId==='the_manacle'?Math.max(0,base-1):base;

@@ -54,9 +54,8 @@ test('STR02a contratos congelados: orientación sin planes, evidencia honesta e 
   const input=structuredClone({state:entry.state,options:entry.options}),before=structuredClone(input),report=success(guideBlindChoice(input.state,input.options));
   assert.equal(report.contract,'blind-guidance-1',entry.id);assert.equal(report.policyVersion,'blind-guidance-4',entry.id);assert.equal(report.basis,'heuristic');
   assert.equal(report.projected,true);assert.equal(report.exhaustive,false);assert.equal(report.binding.runId,input.state.runId);assert.equal(report.binding.revision,input.state.revision);
-  if(entry.id==='DV-BLIND-04')assert.equal(report.recommendation.preferred,'play','Investment now requires a boss estimate');
-  else assert.ok(entry.behaviorOracle.allowedPreferred.includes(report.recommendation.preferred),entry.id);
-  if(entry.behaviorOracle.automaticPlayForbidden&&entry.id!=='DV-BLIND-04')assert.notEqual(report.recommendation.preferred,'play',entry.id);
+  assert.ok(entry.behaviorOracle.allowedPreferred.includes(report.recommendation.preferred),entry.id);
+  if(entry.behaviorOracle.automaticPlayForbidden)assert.notEqual(report.recommendation.preferred,'play',entry.id);
   if(entry.behaviorOracle.mustHaveUsefulOrientation)assert.notEqual(report.recommendation.status,'abstain',entry.id);
   if(entry.behaviorOracle.mustAbstainInStrictMode)assert.equal(report.recommendation.status,'abstain',entry.id);
   assert.ok(report.recommendation.reason.trim().length>0);assert.ok(report.conditions.length>0);assert.ok(report.limitations.length>0);
@@ -233,7 +232,7 @@ test('STR02a Inversión conserva25 diferidos y saldo real4, sin dinero disponibl
  const entry=fixture('DV-BLIND-04'),before=structuredClone(entry.state),report=success(guideBlindChoice(entry.state,entry.options)),profile=report.tag.profile;assert.ok(profile);
  assert.equal(profile.timing,'boss_cashout');assert.match(profile.benefit,/25 dólares al superar una ciega jefe/);
  assert.match(profile.conditions.join(' '),/no está disponible al saltar/);assert.match(profile.conditions.join(' '),/no garantiza/);
- assert.equal(report.recommendation.preferred,'play');assert.equal(report.recommendation.ruleId,'BG-SKIP-TAG-RULE');assert.equal(report.cashflowReference,null);
+ assert.equal(report.recommendation.preferred,null);assert.equal(report.recommendation.status,'tradeoff');assert.equal(report.recommendation.ruleId,'BG-SKIP-TAG-RULE');assert.equal(report.cashflowReference,null);
  assert.deepEqual(entry.state.observed.money,known(4));assert.deepEqual(entry.state,before);
 });
 

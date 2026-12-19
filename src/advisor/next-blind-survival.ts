@@ -1,5 +1,5 @@
-import {HAND_BASES,cardChips} from '../catalog/initial.js';
-import {handCapacityForBoss} from '../catalog/blinds.js';
+import {HAND_BASES,cardChips,rankValue} from '../catalog/initial.js';
+import {SUIT_DEBUFF_BOSSES,handCapacityForBoss} from '../catalog/blinds.js';
 import type {Card,HandId} from '../catalog/initial.js';
 import {simpleJoker} from '../catalog/simple-jokers.js';
 import {MISPRINT_MAX_MULT} from '../catalog/random-jokers.js';
@@ -111,6 +111,41 @@ function hookDiscarded(order:readonly string[],played:readonly string[]):string[
 
 interface Candidate {ids:string[];hand:string;priority:number}
 
+function cardDebuffedInRound(round:RoundState,card:Card,smeared:boolean):boolean {
+ if(card.debuff)return true;
+ const boss=blindInfo(round.game).boss;
+ const bossSuit=SUIT_DEBUFF_BOSSES[boss];
+ if(bossSuit!==undefined)return suitMatches(card,bossSuit,smeared);
+ if(boss==='the_plant'){
+  const jokers=round.game.observed.jokers;
+  const pareidolia=jokers.status==='known'&&jokers.value.some(j=>j.catalogId==='pareidolia');
+  return pareidolia||(card.enhancement!=='stone'&&['J','Q','K'].includes(card.rank));
+ }
+ return false;
+}
+
+function handAllowedByBoss(round:RoundState,hand:HandId):boolean {
+ const boss=blindInfo(round.game).boss;
+ const played=round.playedHandTypes??[];
+ if(boss==='the_eye')return !played.includes(hand);
+ if(boss==='the_mouth')return played.length===0||played[0]===hand;
+ return true;
+}
+
+/** Cap subset enumeration pool when The Serpent grows the hand past 10 cards. */
+function shortlistPool(held:readonly Card[],smeared:boolean):readonly Card[] {
+ if(held.length<=maxHandSize)return held;
+ const rankCounts=new Map<string,number>(),suitCounts=new Map<string,number>();
+ for(const card of held){
+  if(card.enhancement!=='stone')rankCounts.set(card.rank,(rankCounts.get(card.rank)??0)+1);
+  for(const suit of ['S','H','D','C'] as const)if(suitMatches(card,suit,smeared))suitCounts.set(suit,(suitCounts.get(suit)??0)+1);
+ }
+ return [...held].sort((a,b)=>{
+  const score=(c:Card)=>(rankCounts.get(c.rank)??0)*40+Math.max(0,...(['S','H','D','C'] as const).map(s=>suitMatches(c,s,smeared)?(suitCounts.get(s)??0):0))*10+cardChips(c)+(c.enhancement!=='none'?25:0)+(c.edition!=='base'?25:0);
+  return score(b)-score(a);
+ }).slice(0,maxHandSize);
+}
+
 /** A cheap shortlist hint only. H2 evaluates the real Mult and joker order. */
 function adaptiveCardModifiers(round:RoundState,held:readonly Card[]){
  const physical=round.game.observed.jokers;
@@ -124,7 +159,7 @@ function adaptiveCardModifiers(round:RoundState,held:readonly Card[]){
  const smeared=jokers.some(joker=>joker.catalogId==='smeared');
  return new Map(held.map(card=>{
   let chips=0,mult=0,xmult=1,heldXmult=1;
-  if(!card.debuff){
+  if(!cardDebuffedInRound(round,card,smeared)){
    for(const definition of definitions){
     const matches=['Scary Face','Smiley Face'].includes(definition.name)?face(card,jokers):cardMatches(definition,card,smeared);
     if(matches){chips+=definition.chips;mult+=definition.mult;}
@@ -145,44 +180,50 @@ function adaptiveCardModifiers(round:RoundState,held:readonly Card[]){
 function shortlist(round:RoundState,held:readonly Card[],psychic:boolean,adaptive:boolean):Candidate[]{
  const jokers=round.game.observed.jokers;
  const jokerIds=jokers.status==='known'?jokers.value.map(joker=>joker.catalogId):[];
- const bases=round.game.observed.handBases,options=new Map<string,Candidate>();
- const expanded:Candidate[]=[];
- const modifiers=adaptive&&held.length>4?adaptiveCardModifiers(round,held):null;
+ const smeared=jokerIds.includes('smeared');
+ const pool=shortlistPool(held,smeared);
+ const bases=round.game.observed.handBases,options=new Map<string,Candidate>(),blockedOptions=new Map<string,Candidate>();
+ const expanded:Candidate[]=[],blockedExpanded:Candidate[]=[];
+ const modifiers=adaptive&&pool.length>4?adaptiveCardModifiers(round,pool):null;
  const alternatives=new Map<string,Candidate>();
  const cards:Card[]=[];
  const enumerate=(start:number)=>{
   if(cards.length>0&&(!psychic||cards.length===5)){
    const {hand,scoring}=classifyHand(cards,jokerIds);
+   const allowed=handAllowedByBoss(round,hand);
    const base=bases.status==='known'&&'values'in bases.value?bases.value.values[hand]:undefined;
    const [chips,mult]=base?.status==='known'?[base.value.chips,base.value.mult]:HAND_BASES[hand];
    const hits=jokerIds.includes('splash')?cards:scoring;
-   const totalChips=chips+hits.reduce((sum,card)=>sum+(card.debuff?0:cardChips(card)),0);
+   const totalChips=chips+hits.reduce((sum,card)=>sum+(cardDebuffedInRound(round,card,smeared)?0:cardChips(card)),0);
    const priority=totalChips*mult;
    // Retain alternatives of different sizes; Half Joker and Square Joker
    // can favour a smaller play, and surplus cards can be used to dig.
    const key=hand+':'+cards.length;
-   const old=options.get(key);
-   if(adaptive&&held.length<=4)expanded.push({ids:cards.map(card=>card.instanceId),hand,priority});
-   if(!old||priority>old.priority)options.set(key,{ids:cards.map(card=>card.instanceId),hand,priority});
-   if(modifiers){
+   const targetMap=allowed?options:blockedOptions;
+   const old=targetMap.get(key);
+   if(adaptive&&pool.length<=4)(allowed?expanded:blockedExpanded).push({ids:cards.map(card=>card.instanceId),hand,priority});
+   if(!old||priority>old.priority)targetMap.set(key,{ids:cards.map(card=>card.instanceId),hand,priority});
+   if(modifiers&&allowed){
     let scoreChips=totalChips,scoreMult=mult,xmult=1;
     for(const card of hits){
      const bonus=modifiers.get(card)!;
      scoreChips+=bonus.chips;scoreMult+=bonus.mult;xmult*=bonus.xmult;
     }
-    for(const card of held)if(!cards.includes(card))xmult*=modifiers.get(card)!.heldXmult;
+    for(const card of pool)if(!cards.includes(card))xmult*=modifiers.get(card)!.heldXmult;
     const effectPriority=scoreChips*scoreMult*xmult,previous=alternatives.get(key);
     if(!previous||effectPriority>previous.priority)alternatives.set(key,{ids:cards.map(card=>card.instanceId),hand,priority:effectPriority});
    }
   }
   if(cards.length===5)return;
-  for(let i=start;i<held.length;i++){
-   cards.push(held[i]!);enumerate(i+1);cards.pop();
+  for(let i=start;i<pool.length;i++){
+   cards.push(pool[i]!);enumerate(i+1);cards.pop();
   }
  };
  enumerate(0);
  if(expanded.length)return expanded;
- const ranked=[...options.values()].sort((a,b)=>b.priority-a.priority||b.ids.length-a.ids.length);
+ const sourceOptions=options.size?options:blockedOptions;
+ if(!sourceOptions.size&&blockedExpanded.length)return blockedExpanded;
+ const ranked=[...sourceOptions.values()].sort((a,b)=>b.priority-a.priority||b.ids.length-a.ids.length);
  const selected:Candidate[]=[];
  // Try several categories as well as the best size variants; a developed
  // Pair can outscore a superficially stronger hand.
@@ -220,7 +261,7 @@ function rankPlays(round:RoundState,candidates:readonly Candidate[],hookOrders:r
      handsRemaining:round.handsLeft-1,handsUsed:round.initialHands-round.handsLeft,
      discardsUsed:round.initialDiscards-round.discardsLeft,roundInitialHands:round.initialHands,
      roundInitialDiscards:round.initialDiscards,generatedHandIds:round.generatedHandIds,
-     capacityOverflow:round.capacityOverflow,choices},[],()=>{});
+     capacityOverflow:round.capacityOverflow,roundPlayedHands:round.playedHandTypes??[],choices},[],()=>{});
     expectedScore=hand.score;
    }
    const otherSize=best?.hand.playedCardIds.length??0;
@@ -233,17 +274,59 @@ function rankPlays(round:RoundState,candidates:readonly Candidate[],hookOrders:r
  });
 }
 
-/** Retain the best made hand or a promising visible flush draw, without knowing the next card. */
+const STRAIGHT_WINDOWS:readonly (readonly number[])[]=[
+ [14,2,3,4,5],[2,3,4,5,6],[3,4,5,6,7],[4,5,6,7,8],[5,6,7,8,9],
+ [6,7,8,9,10],[7,8,9,10,11],[8,9,10,11,12],[9,10,11,12,13],[10,11,12,13,14]
+];
+const FOUR_FINGER_WINDOWS:readonly (readonly number[])[]=[
+ [14,2,3,4],[2,3,4,5],[3,4,5,6],[4,5,6,7],[5,6,7,8],[6,7,8,9],
+ [7,8,9,10],[8,9,10,11],[9,10,11,12],[10,11,12,13],[11,12,13,14]
+];
+
+function bestStraightDraw(held:readonly Card[],required:number,debuffed:(card:Card)=>boolean):{group:Card[];missing:Set<number>}[]{
+ const byRank=new Map<number,Card>();
+ for(const card of held){
+  if(card.enhancement==='stone')continue;
+  const val=rankValue(card),prev=byRank.get(val);
+  if(!prev||(debuffed(prev)&&!debuffed(card))||(!debuffed(card)&&cardChips(card)>cardChips(prev)))byRank.set(val,card);
+ }
+ const windows=required===4?FOUR_FINGER_WINDOWS:STRAIGHT_WINDOWS;
+ const byKey=new Map<string,{group:Card[];missing:Set<number>}>();
+ for(const win of windows){
+  const present:Card[]=[],absent:number[]=[];
+  for(const r of win){
+   const card=byRank.get(r);
+   if(card)present.push(card);
+   else absent.push(r);
+  }
+  if(absent.length===1){
+   const key=present.map(c=>c.instanceId).sort().join(',');
+   const entry=byKey.get(key)??{group:present,missing:new Set<number>()};
+   entry.missing.add(absent[0]!);
+   byKey.set(key,entry);
+  }
+ }
+ return [...byKey.values()];
+}
+
+/** Retain the best made hand or a promising visible flush/straight draw, without knowing the next card. */
 function discardCards(round:RoundState,held:readonly Card[],best:HandScore):string[]{
  const jokers=round.game.observed.jokers;
- const smeared=jokers.status==='known'&&jokers.value.some(joker=>joker.catalogId==='smeared');
- const suited=(['S','H','D','C'] as const).map(suit=>held.filter(card=>!card.debuff&&suitMatches(card,suit,smeared)))
+ const ids=jokers.status==='known'?jokers.value.map(joker=>joker.catalogId):[];
+ const smeared=ids.includes('smeared');
+ const debuffed=(card:Card)=>cardDebuffedInRound(round,card,smeared);
+ const suited=(['S','H','D','C'] as const).map(suit=>held.filter(card=>!debuffed(card)&&suitMatches(card,suit,smeared)))
   .sort((a,b)=>b.length-a.length)[0]!;
  const keep=new Set(best.scoringCardIds);
- if(suited.length>=3&&suited.length<5&&suited.length>=keep.size){
+ const straightReq=ids.includes('four_fingers')?4:5;
+ const flushReq=straightReq;
+ if(suited.length>=3&&suited.length<flushReq&&suited.length>=keep.size){
   keep.clear();for(const card of suited)keep.add(card.instanceId);
+ }else if(suited.length<4&&keep.size<=2){
+  const openDraw=bestStraightDraw(held,straightReq,debuffed).find(draw=>draw.missing.size>=2);
+  if(openDraw){keep.clear();for(const card of openDraw.group)keep.add(card.instanceId);}
  }
- for(const card of held)if(card.enhancement==='steel'&&!card.debuff)keep.add(card.instanceId);
+ for(const card of held)if(card.enhancement==='steel'&&!debuffed(card))keep.add(card.instanceId);
  return round.hand.filter(id=>!keep.has(id)).slice(0,Math.min(5,round.remaining.length));
 }
 
@@ -264,17 +347,18 @@ function chanceToDrawEnough(total:number,hits:number,draws:number,needed:number)
 }
 
 /** Choose which group to keep using the unseen card counts, never trial order.
- * Ranks and suits compete with the made hand at their recorded hand levels. */
+ * Ranks, suits, two-pair full-house draws and straight draws compete at their recorded hand levels. */
 function adaptiveDiscardCards(round:RoundState,held:readonly Card[],best:HandScore,deck:ReadonlyMap<string,Card>):string[]{
  const jokers=round.game.observed.jokers,bases=round.game.observed.handBases;
  const ids=jokers.status==='known'?jokers.value.map(joker=>joker.catalogId):[];
- const smeared=ids.includes('smeared');
+ const smeared=ids.includes('smeared'),fourFingers=ids.includes('four_fingers');
+ const debuffed=(card:Card)=>cardDebuffedInRound(round,card,smeared);
  const remaining=round.remaining.map(id=>deck.get(id)!);
- const steel=held.filter(card=>card.enhancement==='steel'&&!card.debuff);
+ const steel=held.filter(card=>card.enhancement==='steel'&&!debuffed(card));
  const modifiers=adaptiveCardModifiers(round,held);
  const discard=(keep:readonly Card[])=>round.hand.filter(id=>!keep.some(card=>card.instanceId===id)&&!steel.some(card=>card.instanceId===id))
   .slice(0,Math.min(5,remaining.length));
- const chips=(card:Card)=>card.debuff?0:cardChips(card);
+ const chips=(card:Card)=>debuffed(card)?0:cardChips(card);
  const hint=(hand:HandId,cards:readonly Card[],extraChips=0)=>{
   const base=bases.status==='known'&&'values'in bases.value?bases.value.values[hand]:undefined;
   const [baseChips,baseMult]=base?.status==='known'?[base.value.chips,base.value.mult]:HAND_BASES[hand];
@@ -287,20 +371,26 @@ function adaptiveDiscardCards(round:RoundState,held:readonly Card[],best:HandSco
   return totalChips*mult*xmult;
  };
  const made=held.filter(card=>best.scoringCardIds.includes(card.instanceId));
- let choice=discard(made),priority=hint(best.hand,made);
+ let choice=discard(made),priority=handAllowedByBoss(round,best.hand)?hint(best.hand,made):0;
  const consider=(group:Card[],support:Card[],hand:HandId,required:number)=>{
+  if(!handAllowedByBoss(round,hand))return;
   const discarded=discard(group),needed=required-group.length;
   if(!discarded.length||needed<0)return;
   const chance=chanceToDrawEnough(remaining.length,support.length,discarded.length,needed);
   if(!chance)return;
   const fallback=classifyHand(group,ids);
   const futureChips=needed?support.reduce((sum,card)=>sum+chips(card),0)/support.length*needed:0;
-  const expected=chance*hint(hand,group,futureChips)+(1-chance)*hint(fallback.hand,fallback.scoring);
+  const fallbackScore=handAllowedByBoss(round,fallback.hand)?hint(fallback.hand,fallback.scoring):0;
+  const expected=chance*hint(hand,group,futureChips)+(1-chance)*fallbackScore;
   if(expected>priority){choice=discarded;priority=expected;}
  };
  for(const suit of ['S','H','D','C']as const){
   const group=held.filter(card=>suitMatches(card,suit,smeared));
-  if(group.length>=2)consider(group,remaining.filter(card=>suitMatches(card,suit,smeared)),'flush',ids.includes('four_fingers')?4:5);
+  if(group.length>=2)consider(group,remaining.filter(card=>suitMatches(card,suit,smeared)),'flush',fourFingers?4:5);
+ }
+ for(const draw of bestStraightDraw(held,fourFingers?4:5,debuffed)){
+  const support=remaining.filter(card=>card.enhancement!=='stone'&&draw.missing.has(rankValue(card)));
+  consider(draw.group,support,'straight',fourFingers?4:5);
  }
  const rankGroups=new Map<Card['rank'],Card[]>();
  for(const card of held)if(card.enhancement!=='stone'){
@@ -311,6 +401,12 @@ function adaptiveDiscardCards(round:RoundState,held:readonly Card[],best:HandSco
  for(const [rank,group]of rankGroups){
   const support=remaining.filter(card=>card.rank===rank&&card.enhancement!=='stone');
   for(const [hand,count]of sets)consider(group,support,hand,count);
+ }
+ const pairs=[...rankGroups.entries()].filter(([,group])=>group.length===2).sort((a,b)=>rankValue(b[1][0]!)-rankValue(a[1][0]!));
+ if(pairs.length>=2){
+  const [firstRank,firstGroup]=pairs[0]!, [secondRank,secondGroup]=pairs[1]!;
+  const support=remaining.filter(card=>card.enhancement!=='stone'&&(card.rank===firstRank||card.rank===secondRank));
+  consider([...firstGroup,...secondGroup],support,'full_house',5);
  }
  return choice;
 }
@@ -390,37 +486,64 @@ export function estimateBlindSurvival(state:GameStateV02,options:BlindSurvivalOp
   if(trial===0){target=blind.target;hands=round.handsLeft;}
   if(target!==blind.target||hands!==round.handsLeft||hands<1||hands+round.discardsLeft>maxActions)
    return unavailable('El objetivo o los recursos cambian entre rondas o exceden el límite de la estimación.');
+  const faceDown=new Set<string>(blind.boss==='the_house'?round.hand:[]);
   for(let action=0;round.status==='active'&&round.hand.length&&action<maxActions;action++){
-   if(round.hand.length>maxHandSize)return unavailable('Un efecto supera el tamaño de mano admitido por la estimación.');
+   const boss=blindInfo(round.game).boss;
+   if(boss!=='the_house'&&faceDown.size)faceDown.clear();
+   const maxAllowedHand=boss==='the_serpent'?20:maxHandSize;
+   if(round.hand.length>maxAllowedHand)return unavailable('Un efecto supera el tamaño de mano admitido por la estimación.');
    const deck=new Map(deckCards(round.game).map(card=>[card.instanceId,card]));
    const held=round.hand.map(id=>deck.get(id)!);
-   const boss=blindInfo(round.game).boss;
-   const candidates=shortlist(round,held,boss==='the_psychic',adaptive);
-   if(!candidates.length)break; // A minimum-card requirement prevents any further legal play.
-   // Compare hypothetical discards independently of the actual Hook outcome.
-   const hook=boss==='the_hook';
-   const inventory=round.game.observed.jokers;
-   // With no jokers or held effects, the random discard cannot change this
-   // hand's score. The boss event still removes the actual cards below.
-   const plainHook=hook&&inventory.status==='known'&&inventory.value.length===0&&held.every(card=>card.enhancement!=='steel'&&card.seal!=='purple');
-   const hookOrders=hook?[hookDiscardOrder(round.hand,trial,action,0)]:[];
-   if(hook&&!plainHook)hookOrders.push(hookDiscardOrder(round.hand,trial,action,1));
-   const keys=comparison&&state.phase==='shop'?misprintKeys(round):[],handNumber=round.initialHands-round.handsLeft;
-   // Choose the play without seeing the sampled multiplier.
-   const preview=rankPlays(round,candidates,hookOrders,comparison,misprintChoices(keys,trial,handNumber,true));
-   if(!preview.ok)return unavailable(preview.errors[0]!.message);
-   const {hand:best,expectedScore}=preview.value;
-   const pace=(target-round.score)/round.handsLeft;
-   const discarded=round.discardsLeft>0&&round.remaining.length>0&&expectedScore<pace
-    ?adaptive?adaptiveDiscardCards(round,held,best,deck):discardCards(round,held,best):[];
-   const cardIds=discarded.length?discarded:best.playedCardIds;
-   const type=discarded.length?'discard':'play';
-   const bossDiscardedCardIds=hook&&type==='play'?hookDiscarded(hookDiscardOrder(round.hand,trial,action,2),cardIds):undefined;
-   const choices=type==='play'?misprintChoices(keys,trial,handNumber):[];
-   let playScore=best.score;
-   if(choices.length||bossDiscardedCardIds&&!plainHook){
-    const outcome=run([],{},(trace,use)=>previewProjectedRoundPlay(round,{cardIds,choices,
-     ...(bossDiscardedCardIds?{bossDiscardedCardIds}:{})},trace,use));
+   const visibleHeld=faceDown.size?held.filter(card=>!faceDown.has(card.instanceId)):held;
+   let cardIds:string[],type:'play'|'discard',bossDiscardedCardIds:string[]|undefined,choices:EffectChoice[]=[],playScore=0;
+   if(boss==='the_house'&&visibleHeld.length===0){
+    // The House deals the initial hand face down: act without peeking at hidden cards.
+    if(round.discardsLeft>0&&round.remaining.length>0){
+     type='discard';
+     cardIds=round.hand.slice(0,Math.min(5,round.hand.length,round.remaining.length));
+    }else{
+     type='play';
+     cardIds=round.hand.slice(0,Math.min(5,round.hand.length));
+    }
+   }else{
+    const playPool=visibleHeld.length>0?visibleHeld:held;
+    const candidates=shortlist(round,playPool,boss==='the_psychic',adaptive);
+    if(!candidates.length)break; // A minimum-card requirement prevents any further legal play.
+    // Compare hypothetical discards independently of the actual Hook outcome.
+    const hook=boss==='the_hook';
+    const inventory=round.game.observed.jokers;
+    // With no jokers or held effects, the random discard cannot change this
+    // hand's score. The boss event still removes the actual cards below.
+    const plainHook=hook&&inventory.status==='known'&&inventory.value.length===0&&held.every(card=>card.enhancement!=='steel'&&card.seal!=='purple');
+    const hookOrders=hook?[hookDiscardOrder(round.hand,trial,action,0)]:[];
+    if(hook&&!plainHook)hookOrders.push(hookDiscardOrder(round.hand,trial,action,1));
+    const keys=comparison&&state.phase==='shop'?misprintKeys(round):[],handNumber=round.initialHands-round.handsLeft;
+    // Choose the play without seeing the sampled multiplier.
+    const preview=rankPlays(round,candidates,hookOrders,comparison,misprintChoices(keys,trial,handNumber,true));
+    if(!preview.ok)return unavailable(preview.errors[0]!.message);
+    const {hand:best,expectedScore}=preview.value;
+    const pace=(target-round.score)/round.handsLeft;
+    let discarded=round.discardsLeft>0&&round.remaining.length>0&&expectedScore<pace
+     ?adaptive?adaptiveDiscardCards(round,playPool,best,deck):discardCards(round,playPool,best):[];
+    if(faceDown.size&&round.discardsLeft>0&&round.remaining.length>0&&expectedScore<pace){
+     // Prioritize discarding remaining face-down cards alongside weak visible cards.
+     const hiddenIds=round.hand.filter(id=>faceDown.has(id));
+     discarded=[...new Set([...hiddenIds,...discarded])].slice(0,Math.min(5,round.remaining.length));
+    }
+    cardIds=discarded.length?discarded:best.playedCardIds;
+    type=discarded.length?'discard':'play';
+    bossDiscardedCardIds=hook&&type==='play'?hookDiscarded(hookDiscardOrder(round.hand,trial,action,2),cardIds):undefined;
+    choices=type==='play'?misprintChoices(keys,trial,handNumber):[];
+    playScore=best.score;
+    if(choices.length||bossDiscardedCardIds&&!plainHook){
+     const outcome=run([],{},(trace,use)=>previewProjectedRoundPlay(round,{cardIds,choices,
+      ...(bossDiscardedCardIds?{bossDiscardedCardIds}:{})},trace,use));
+     if(!outcome.ok)return unavailable(outcome.errors[0]!.message);
+     playScore=outcome.value.score;
+    }
+   }
+   if(boss==='the_house'&&type==='play'&&visibleHeld.length===0){
+    const outcome=run([],{},(trace,use)=>previewProjectedRoundPlay(round,{cardIds,choices},trace,use));
     if(!outcome.ok)return unavailable(outcome.errors[0]!.message);
     playScore=outcome.value.score;
    }
@@ -429,7 +552,9 @@ export function estimateBlindSurvival(state:GameStateV02,options:BlindSurvivalOp
    if(size.status!=='known')return unavailable(size.reason);
    const capacity=handCapacityForBoss(size.value,boss);
    const removedCount=cardIds.length+(bossDiscardedCardIds?.length??0);
-   const draws=terminal?0:Math.max(0,Math.min(round.remaining.length,capacity-round.hand.length+removedCount));
+   const draws=terminal?0:boss==='the_serpent'
+    ?Math.min(3,round.remaining.length)
+    :Math.max(0,Math.min(round.remaining.length,capacity-round.hand.length+removedCount));
    const remaining=new Set(round.remaining);
    const event:RoundEvent={type,cardIds,drawnCardIds:order.filter(id=>remaining.has(id)).slice(0,draws),
     ...(choices.length?{choices}:{}),
@@ -438,6 +563,8 @@ export function estimateBlindSurvival(state:GameStateV02,options:BlindSurvivalOp
    if(!applied.ok)return unavailable(applied.errors[0]!.code==='invalid_draws'
     ?'Un efecto cambia las cartas o el tamaño de mano durante la ronda; esta estimación no puede resolver sus robos.'
     :applied.errors[0]!.message);
+   for(const id of cardIds)faceDown.delete(id);
+   if(bossDiscardedCardIds)for(const id of bossDiscardedCardIds)faceDown.delete(id);
    round=applied.value.round;
    if(type==='play')playedHands++;
    if(round.remaining.some(id=>!order.includes(id)))return unavailable('Un efecto añade cartas en una posición que la estimación no puede resolver.');

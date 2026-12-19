@@ -1,13 +1,13 @@
 import {verifyOrScoreEfhiii} from '../reference/efhiii-scoring.js';
 import {fixedMainMult} from './fixed-main-mult.js';
-import {randomBeforeJoker,randomCard,randomHeld,randomMain} from './random-jokers.js';
+import {HAND_LEVEL_DELTAS,randomBeforeJoker,randomCard,randomHeld,randomMain} from './random-jokers.js';
 import {historyBefore,historyBeforeJoker,historyMain,historyCard,historyRoundResources} from './history-jokers.js';
 import {generationBeforeJoker,generationCard,generationMain} from './generation-jokers.js';
 import {economicCard,baseballBonus,bankBalance} from './economic-jokers.js';
 import {booleanChance,effectKey} from './effect-choices.js';
 import {validateEffectChoices} from '../state/effect-choices.js';
 import type {EffectBonus,EffectChoice,FullJokerInput} from './full-joker-contract.js';
-import {handPatterns} from './hand-patterns.js';
+import {handPatterns,suitMatches} from './hand-patterns.js';
 import {counterSpecs} from '../catalog/joker-counters.js';
 import {counterValue,updateCounter} from './joker-counters.js';
 import {advancedJoker} from '../catalog/advanced-jokers.js';
@@ -16,7 +16,7 @@ import type {ScoringContext} from './joker-context.js';
 import {simpleJoker} from '../catalog/simple-jokers.js';
 import {cardMatches,mainBonus,simpleRule} from './simple-jokers.js';
 import {deckDefinition} from '../catalog/decks.js';
-import {handCapacityForBoss} from '../catalog/blinds.js';
+import {SUIT_DEBUFF_BOSSES,handCapacityForBoss} from '../catalog/blinds.js';
 import type { GameState,JokerInstance } from '../state/model.js';
 import { HAND_BASES, SCORING_EFFECTS as FX, cardChips, rankValue } from '../catalog/initial.js';
 import type { Card, HandId } from '../catalog/initial.js';
@@ -24,7 +24,7 @@ import { blindInfo, fail, greenValue, inventory, need, resources, run, safe, sca
 import type { EngineOptions, Trace } from './core.js';
 
 export interface HandScore { hand: HandId; playedCardIds: string[]; scoringCardIds: string[]; chips: number; mult: number; score: number; greenAfter: Record<string, number>; countersAfter:Record<string,JokerInstance['counters']>;stateAfter:GameState;moneyDelta:number;generatedLocations:Record<string,'hand'|'deck'> }
-export interface HandInput extends ScoringContext { cardIds: string[]; discardsRemaining: number;handsUsed?:number;discardsUsed?:number;choices?:EffectChoice[];roundInitialHands?:number;roundInitialDiscards?:number;generatedHandIds?:string[];capacityOverflow?:number }
+export interface HandInput extends ScoringContext { cardIds: string[]; discardsRemaining: number;handsUsed?:number;discardsUsed?:number;choices?:EffectChoice[];roundInitialHands?:number;roundInitialDiscards?:number;generatedHandIds?:string[];capacityOverflow?:number;roundPlayedHands?:readonly HandId[] }
 
 function classify(cards: Card[],ids:readonly string[]): { hand: HandId; scoring: Card[] } {
   if(!cards.length)return {hand:'high_card',scoring:[]};
@@ -59,13 +59,43 @@ export function scoreInternal(original: GameState, input: HandInput, trace: Trac
   const state=structuredClone(original),moneyBefore=state.observed.money.status==='known'?state.observed.money.value:undefined;
   const checkedChoices=validateEffectChoices(input.choices??[]);if(!checkedChoices.ok){const e=checkedChoices.errors[0]!;fail(e.path,e.code,e.message);}
   if(state.observed.deck.status==='known'&&'preset'in state.observed.deck.value)state.observed.deck=valueFact({cards:deckCards(state)});
-  const cards = selectCards(state, input.cardIds), physical = inventory(state);let jokers=effectiveJokers(physical);
+  const physical = inventory(state);let jokers=effectiveJokers(physical);
+  const baseResources=resources(state),blind=blindInfo(state);
+  const bossSuit=SUIT_DEBUFF_BOSSES[blind.boss];
+  const origDebuffs=new Map<string,boolean|undefined>();
+  const restoreDebuffs=()=>{
+    if(!origDebuffs.size)return;
+    for(const card of deckCards(state)){
+      if(!origDebuffs.has(card.instanceId))continue;
+      const prior=origDebuffs.get(card.instanceId);
+      if(prior===undefined)delete card.debuff;
+      else card.debuff=prior;
+    }
+  };
+  if(bossSuit){
+    use('blind.effects');
+    const smeared=physical.some(j=>j.catalogId==='smeared');
+    for(const card of deckCards(state)){
+      origDebuffs.set(card.instanceId,card.debuff);
+      if(!card.debuff&&suitMatches(card,bossSuit,smeared))card.debuff=true;
+    }
+    trace.push({ruleId:'blind.effects',label:`Jefe debilita cartas del palo ${bossSuit}`,values:{boss:blind.boss,suit:bossSuit}});
+  }else if(blind.boss==='the_plant'){
+    use('blind.effects');
+    const pareidolia=physical.some(j=>j.catalogId==='pareidolia');
+    for(const card of deckCards(state)){
+      origDebuffs.set(card.instanceId,card.debuff);
+      if(!card.debuff&&(pareidolia||card.enhancement!=='stone'&&['J','Q','K'].includes(card.rank)))card.debuff=true;
+    }
+    trace.push({ruleId:'blind.effects',label:'La planta debilita todas las figuras',values:{boss:blind.boss,pareidolia:String(pareidolia)}});
+  }
+  const cards = selectCards(state, input.cardIds);
   const context=scoringContext(state,input.cardIds,input);
   const needsHeld=jokers.some(j=>['mime','raised_fist','baron','shoot_the_moon','blackboard','reserved_parking'].includes(j.catalogId))||context.deck.some(c=>c.enhancement==='steel');
   const held=needsHeld?requireCards(context.held,'las cartas retenidas en mano'):context.held??[];
   if(context.deck.some(c=>c.enhancement==='steel'))use(contextRule);
-  const baseResources=resources(state),blind=blindInfo(state);
   if(blind.boss==='the_hook'&&!hookDiscardResolved)fail('$.observed.nextBlind.bossId','unsupported_blind','El garfio requiere resolver el descarte antes de puntuar la jugada.');
+  if((blind.boss==='the_eye'||blind.boss==='the_mouth')&&input.roundPlayedHands===undefined)fail('$.observed.nextBlind.bossId','unsupported_blind','El ojo y La boca requieren las categorías jugadas previamente en esta ronda.');
   const r={...baseResources,...historyRoundResources(jokers,blind.boss==='the_needle'?1:baseResources.hands,baseResources.discards)};
   if(input.roundInitialHands!==undefined){if(!Number.isSafeInteger(input.roundInitialHands)||input.roundInitialHands<1||input.roundInitialHands>1000)fail('$hand.roundInitialHands','invalid_resources','Manos iniciales de ronda incompatibles.');r.hands=input.roundInitialHands;}
   if(input.capacityOverflow!==undefined&&(!Number.isSafeInteger(input.capacityOverflow)||input.capacityOverflow<0||input.capacityOverflow>200))fail('$hand.capacityOverflow','invalid_resources','Exceso temporal de mano inválido.');
@@ -74,6 +104,24 @@ export function scoreInternal(original: GameState, input: HandInput, trace: Trac
   if (!Number.isSafeInteger(input.discardsRemaining) || input.discardsRemaining < 0 || input.discardsRemaining > maxDiscards) fail('$hand.discardsRemaining', 'invalid_discards', `Descartes restantes deben estar entre 0 y ${maxDiscards}.`);
   if (blind.boss === 'the_psychic' && cards.length !== 5) fail('$hand.cardIds', 'psychic_requires_five', 'The Psychic exige cinco cartas; manos inválidas no se evalúan en este alcance.');
   const classified=classify(cards.filter(c=>c.enhancement!=='stone'),physical.map(j=>j.catalogId)),hand=classified.hand;
+  const priorHands=input.roundPlayedHands??[];
+  const handDebuffed=(blind.boss==='the_eye'&&priorHands.includes(hand))||(blind.boss==='the_mouth'&&priorHands.length>0&&priorHands[0]!==hand);
+  if(handDebuffed){
+    use('blind.effects');
+    const greenKeep:Record<string,number>=Object.create(null) as Record<string,number>;
+    for(const joker of jokers)if(joker.catalogId==='green_joker')greenKeep[joker.instanceId]=greenValue(joker);
+    trace.push({ruleId:'blind.effects',label:blind.boss==='the_eye'?'El ojo anula una mano repetida':'La boca solo admite el primer tipo de mano',values:{boss:blind.boss,hand,prior:priorHands.join(',')}});
+    restoreDebuffs();
+    return {hand,playedCardIds:[...input.cardIds],scoringCardIds:[],chips:0,mult:0,score:0,greenAfter:greenKeep,countersAfter:Object.fromEntries(physical.filter(j=>Object.keys(counterSpecs(j.catalogId)).length).map(j=>[j.instanceId,structuredClone(j.counters)])),stateAfter:state,moneyDelta:0,generatedLocations:{}};
+  }
+  if(blind.boss==='the_tooth'){
+    use('blind.effects');
+    if(state.observed.money.status==='known'){
+      const before=state.observed.money.value,after=bankBalance(before-cards.length);
+      state.observed.money=valueFact(after);
+      trace.push({ruleId:'blind.effects',label:'El diente resta $1 por cada carta jugada',values:{played:cards.length,moneyBefore:before,moneyAfter:after}});
+    }
+  }
   const splash=jokers.some(j=>j.catalogId==='splash');
   if(splash)use(simpleRule);
   const scoring=splash?cards:cards.filter(c=>c.enhancement==='stone'||classified.scoring.includes(c));
@@ -98,8 +146,23 @@ export function scoreInternal(original: GameState, input: HandInput, trace: Trac
   } else {
     const fact=bases.values[hand];
     if(!fact) fail('$.observed.handBases.values.'+hand,'unknown_data','Falta la base de la categoría especial; transcríbela o confirma nivel 1.');
-    const base = need(fact, '$.observed.handBases.values.' + hand);
+    let base = need(fact, '$.observed.handBases.values.' + hand);
     if (base.level < 1 || base.chips < 1 || base.mult < 1) fail('$.observed.handBases', 'invalid_base', 'Nivel, fichas y Mult deben ser positivos para puntuar.');
+    if(blind.boss==='the_arm'&&base.level>1){
+      use('blind.effects');
+      const [baseChips,baseMult]=HAND_BASES[hand],[deltaChips,deltaMult]=HAND_LEVEL_DELTAS[hand];
+      const nextLevel=base.level-1;
+      const standard=base.chips===baseChips+(base.level-1)*deltaChips&&base.mult===baseMult+(base.level-1)*deltaMult;
+      const nextBase={
+        level:nextLevel,
+        chips:standard?baseChips+(nextLevel-1)*deltaChips:Math.max(baseChips,base.chips-deltaChips),
+        mult:standard?baseMult+(nextLevel-1)*deltaMult:Math.max(1,base.mult-deltaMult),
+      };
+      const updatedValues={...bases.values,[hand]:valueFact(nextBase)};
+      state.observed.handBases=valueFact({values:updatedValues});
+      trace.push({ruleId:'blind.effects',label:'El brazo baja un nivel la mano jugada',values:{hand,beforeLevel:base.level,afterLevel:nextLevel}});
+      base=nextBase;
+    }
     chips = base.chips; mult = base.mult;
   }
   if(blind.boss==='the_flint'){
@@ -222,6 +285,7 @@ export function scoreInternal(original: GameState, input: HandInput, trace: Trac
   let score = safe(Math.floor(scalar(chips * mult)));
   const reference=verifyOrScoreEfhiii(original,input);
   if(reference.supported&&reference.score!==undefined){const local=score;if(reference.score===local){score=reference.score;trace.push({ruleId:'jokers.full',label:'Cálculo efhiii · coincidencia con desglose local',values:{score,source:reference.source}});}else trace.push({ruleId:'jokers.full',label:'Discrepancia efhiii: se conserva el cálculo contrastado con la fuente local',values:{local,efhiii:reference.score,source:reference.source}});}
+  restoreDebuffs();
   trace.push({ ruleId: 'score.base', label: 'Fichas × Mult', values: { chips, mult, score } });
   return { hand, playedCardIds: [...input.cardIds], scoringCardIds: scoring.map(c => c.instanceId), chips, mult, score, greenAfter, countersAfter:Object.fromEntries(physical.filter(j=>Object.keys(counterSpecs(j.catalogId)).length).map(j=>[j.instanceId,structuredClone(j.counters)])),stateAfter:state,moneyDelta:moneyBefore!==undefined&&state.observed.money.status==='known'?state.observed.money.value-moneyBefore:0,generatedLocations };
 }

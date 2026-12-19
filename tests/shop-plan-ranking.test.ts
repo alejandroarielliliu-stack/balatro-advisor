@@ -93,7 +93,7 @@ test('conserves with the same survival margin and a better balance than the avai
   assert.equal(preferred.balance, 25);
   assert.equal(purchase.balance, 23);
   const roundTrip = result.shopComparison.plans.find(plan => plan.steps.join(',') === 'Compra Joker,Vende Joker');
-  assert.equal(roundTrip?.balance, 24);
+  assert.equal(roundTrip, undefined, 'strictly dominated money-losing buy->sell round-trips are pruned before simulation');
 });
 
 test('equivalent sale and purchase orders count as one finalist', () => {

@@ -241,7 +241,8 @@ try{
  assert.equal(saved.state.observed.nextBlind.value.ante,1);assert.equal(saved.state.observed.nextBlind.value.kind,'small');assert.equal(saved.state.observed.visibleBoss.status,'unknown');
  const investmentSave=await raw(p),investmentReason=await p.locator('.blind-speech p').innerText();
  assert.equal(await p.locator('.blind-speech strong').innerText(),'Juega');
- assert.equal(investmentReason,'Cobra y busca tu primer comodín en la tienda.');
+ assert.match(investmentReason,/Inversión.*\$25.*Registra el jefe/);
+ assert.ok(investmentReason.length<=120,'Unknown-boss Investment advice stays brief enough for the fixed speech bubble');
  await p.locator('#blind-compare').click();await p.locator('#dialog-accept').click();await p.locator('#confirmation').waitFor({state:'hidden'});
  assert.equal(await raw(p),investmentSave,'The visible advice and its details never change the saved run');
  await p.locator('#blind-boss-picker').click();await p.locator('[data-boss-choice=the_hook]').click();await p.locator('#blind-picker').waitFor({state:'hidden'});

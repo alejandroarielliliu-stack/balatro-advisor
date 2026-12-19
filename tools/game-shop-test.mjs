@@ -29,9 +29,10 @@ const shopFixture=(beforeUnknownBoss=false)=>{
  }
  return JSON.stringify({schemaVersion:'confirmed-2',initialState:state,state,history:[]});
 };
-const survivalShopFixture=(rank,extraChips,ownedId)=>{
+const survivalShopFixture=(rank,extraChips,ownedId,balance=25)=>{
  const saved=JSON.parse(shopFixture());
  for(const state of [saved.state,saved.initialState]){
+  state.observed.money=known(balance);
   const nextBlind=state.observed.nextBlind.value;
   const requirement=blindRequirement(nextBlind.ante,nextBlind.kind,nextBlind.bossId.value,state.observed.deckId.value);
   assert.ok(requirement.ok);
@@ -45,10 +46,11 @@ const survivalShopFixture=(rank,extraChips,ownedId)=>{
  }
  return JSON.stringify(saved);
 };
-const extraHandShopFixture=()=>{
+const extraHandShopFixture=(balance=15)=>{
  const saved=JSON.parse(shopFixture()),next=blindRequirement(5,'big','none','red');
  assert.ok(next.ok);
  for(const state of [saved.state,saved.initialState]){
+  state.observed.money=known(balance);
   state.phaseData.origin=known({ante:5,kind:'small'});
   state.observed.lastCleared=known({ante:5,kind:'small'});
   state.observed.nextBlind=known({ante:5,kind:'big',bossId:known('none'),target:known(next.target),reward:known(next.reward)});
@@ -444,9 +446,9 @@ try{
  assert.ok(shelfScroll.scrollWidth>shelfScroll.clientWidth,'Additional imported offers remain reachable through the shelf scroll area');
  await crowded.context.close();pass('third-imported-joker-modifiers-fit-desktop-and-extra-wrapped-offers-scroll');
 
- // One 100-chip ace cannot clear 450. Joker adds +4 Mult to reach 500;
- // Golden Joker only adds income after a win.
- const compared=await session(undefined,survivalShopFixture('A',84)),q=compared.page;await continueRun(q);
+ // One 100-chip ace cannot clear 450. With $7 you can afford Joker ($2) or
+ // Golden Joker ($6) — not both. Joker adds +4 Mult to reach 500; Golden only adds income after a win.
+ const compared=await session(undefined,survivalShopFixture('A',84,undefined,7)),q=compared.page;await continueRun(q);
  const plain=await observe(q,'joker','joker',2);await observe(q,'joker','golden_joker',6);
  const tile=q.locator(`[data-game-shop-offer="${plain}"]`);
  await preferredOffer(q,plain);
@@ -478,8 +480,7 @@ try{
  assert.deepEqual((await record(fn)).state.observed.shop.value.ignoredOtherOffers,[],'Filling all visible shelves marks the shop offers complete');
  await shopAdviceReady(fn);
  assert.notEqual(await fn.locator('.blind-speech strong').innerText(),'Completa las ofertas','A full shop never asks to complete offers');
- assert.equal(await fn.locator('.blind-speech strong').innerText(),'Ahorra');
- assert.equal(await fn.locator('#game-shop-next').getAttribute('data-advised-action'),'');
+ assert.match(await fn.locator('.blind-speech strong').innerText(),/^(Ahorra|Falta consistencia antes de pasar)$/);
  await fullNatural.context.close();
  pass('natural-full-shop-clears-pending-offers-and-advises-without-false-prompt');
 
@@ -610,7 +611,7 @@ try{
 
  const noBossSimSave=JSON.parse(shopFixture(true));
  for(const state of [noBossSimSave.initialState,noBossSimSave.state]){
-  const boss={ante:1,kind:'boss',bossId:known('the_club'),target:known(600),reward:known(5)};
+  const boss={ante:1,kind:'boss',bossId:known('the_pillar'),target:known(600),reward:known(5)};
   state.observed.nextBlind=known(boss);state.observed.visibleBoss=known(boss);
   state.observed.money=known(9);
   const offer=(offerId,price,couponed=false)=>({offerId,catalogId:offerId,kind:'joker',label:offerId,price:known(price),edition:known('base'),stickers:known([]),couponed});

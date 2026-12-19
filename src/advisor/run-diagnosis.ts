@@ -1,15 +1,19 @@
+import {blindRequirement} from '../catalog/blinds.js';
 import {BOOSTER_CATALOG} from '../catalog/booster-catalog.js';
 import {deckDefinition} from '../catalog/decks.js';
 import {interestCap} from '../catalog/economy-vouchers.js';
 import {HAND_NAMES} from '../catalog/initial.js';
+import {RENTAL_ROUND_COST,stakeDefinition} from '../catalog/stakes.js';
 import {nextBlindAfter} from '../run/progress.js';
 import {valueFact} from '../rules/core.js';
 import {creditLimit} from '../rules/economic-jokers.js';
+import {GOLDEN_ROUND_INCOME} from '../rules/economy.js';
 import {applyPackAction} from '../rules/pack-shop.js';
 import {PLANET_HANDS} from '../rules/planet.js';
 import {applyShopAction,shopPurchaseInstanceId} from '../rules/shop.js';
 import {selectionScenarioState} from '../rules/tags.js';
 import {applyVoucherPurchase} from '../rules/voucher-shop.js';
+import {currentDeckCards} from '../state/deck-material.js';
 import type {Fact,GameState,GameStateV02} from '../state/model.js';
 import {canonical} from '../storage/confirmed-record.js';
 import {estimateBlindSurvival} from './next-blind-survival.js';
@@ -22,6 +26,8 @@ import type {ShopReveal} from './shop-reveals.js';
 import {ALL_JOKER_FACTS} from '../catalog/all-joker-facts.js';
 import {MISPRINT_MAX_MULT} from '../catalog/random-jokers.js';
 import {VOUCHER_CATALOG} from '../catalog/voucher-catalog.js';
+import {bestPackEvRecommendation} from './pack-ev.js';
+import type {PackEvContext} from './pack-ev.js';
 import {evaluateShopContext,recordedShopSnapshot} from './shop-context.js';
 import type {ShopOption,ShopPlan} from './shop-context.js';
 
@@ -54,7 +60,7 @@ export type ShopRecommendation=
  |{kind:'buy';offerKind:VisiblePurchaseKind;offerId:string;moneyAfter:number;reason:string}
  |{kind:'hold';reason:string}
  |{kind:'compare';title?:string;reason:string}
- |{kind:'pack';offerId:string;free?:boolean;reason:string}
+ |{kind:'pack';offerId:string;free?:boolean;basis?:'free'|'pool_ev';reason:string}
  |{kind:'reroll';reason:string}
  |{kind:'plan';title:string;moneyAfter:number|null;partial:boolean;reason:string;visiblePurchase?:{offerId:string;kind:VisiblePurchaseKind}};
 
@@ -176,6 +182,95 @@ function safetyGap(a:RoundDiagnosis,b:RoundDiagnosis):number {
  return survived(a)-survived(b)||a.wins-b.wins||a.winsWithSpareHand-b.winsWithSpareHand;
 }
 
+const ECON_JOKERS:ReadonlySet<string>=new Set(['golden_joker','cloud_9','rocket','to_the_moon']);
+const ECON_VOUCHERS:ReadonlySet<string>=new Set(['v_seed_money','v_money_tree']);
+const PERSISTENT_RESOURCE_VOUCHERS:ReadonlySet<string>=new Set([
+ 'v_paint_brush','v_palette','v_grabber','v_nacho_tong','v_wasteful','v_recyclomancy'
+]);
+const SURPLUS_USEFUL_VOUCHERS:ReadonlySet<string>=new Set([
+ 'v_paint_brush','v_palette','v_grabber','v_nacho_tong','v_wasteful','v_recyclomancy',
+ 'v_telescope','v_observatory','v_overstock_norm','v_overstock_plus',
+ 'v_clearance_sale','v_liquidation','v_reroll_surplus','v_reroll_glut','v_crystal_ball','v_antimatter'
+]);
+
+function economySignature(state:GameStateV02):string {
+ const vouchers=(value(state.observed.outOfScope)?.vouchers??[]).filter(id=>ECON_VOUCHERS.has(id)).sort();
+ const jokers=(value(state.observed.jokers)??[]).flatMap(joker=>{
+  const stickers=value(joker.stickers)??[];
+  const rental=stickers.includes('rental')?'R':'';
+  const perish=stickers.includes('perishable')?String(value(joker.counters.perishTally)??'?'):'';
+  if(!ECON_JOKERS.has(joker.catalogId)&&!rental)return [];
+  const rocket=joker.catalogId==='rocket'?String(value(joker.counters.dollars)??'?'):'';
+  return [`${joker.catalogId}:${rocket}:${perish}:${rental}`];
+ }).sort();
+ return `${vouchers.join(',')}|${jokers.join(',')}`;
+}
+
+/** Deterministic multi-round cash projection (0 unused hands in projected rounds, stopping before Ante 8 Boss win).
+ * Never invents unknown deck cards, Rocket counters or perishable remaining rounds. */
+export function projectEconomicHorizon(state:GameStateV02,startBalance:number,totalRounds:number,startAfterCurrent:boolean):number|null {
+ const blind=value(state.observed.nextBlind),deckId=value(state.observed.deckId),stakeId=value(state.observed.stakeId);
+ const deck=deckDefinition(deckId??''),stake=stakeDefinition(stakeId??'');
+ const vouchers=value(state.observed.outOfScope)?.vouchers,jokers=value(state.observed.jokers);
+ if(!blind||!deckId||!stakeId||!deck||!stake||!vouchers||!jokers)return null;
+ const cards=jokers.some(j=>j.catalogId==='cloud_9')?currentDeckCards(state):null;
+ if(jokers.some(j=>j.catalogId==='cloud_9')&&!cards)return null;
+ const nines=cards?cards.filter(card=>card.rank==='9').length:0;
+ const tracked=jokers.map(joker=>{
+  const stickers=value(joker.stickers);
+  if(!stickers)return null;
+  const perishable=stickers.includes('perishable');
+  const perishLeft=perishable?value(joker.counters.perishTally):undefined;
+  if(perishable&&perishLeft===undefined)return null;
+  const rocketDollars=joker.catalogId==='rocket'?value(joker.counters.dollars):undefined;
+  if(joker.catalogId==='rocket'&&rocketDollars===undefined)return null;
+  return {
+   id:joker.catalogId,
+   rental:stake.rental&&stickers.includes('rental'),
+   perishLeft:perishLeft===undefined?Infinity:perishLeft-(startAfterCurrent?1:0),
+   rocketDollars:rocketDollars??0,
+  };
+ });
+ if(tracked.some(item=>item===null))return null;
+ const roster=tracked as NonNullable<typeof tracked[number]>[];
+ // If round 1 was a boss and already simulated, Rocket already increased by +$2 at its end.
+ if(startAfterCurrent&&blind.kind==='boss'){
+  for(const item of roster)if(item.id==='rocket'&&item.perishLeft>0)item.rocketDollars+=2;
+ }
+ const steps=startAfterCurrent?Math.max(0,totalRounds-1):totalRounds;
+ let cur=startAfterCurrent?nextBlindAfter(state,blind):blind;
+ let balance=startBalance;
+ const cap=deck.income.interest?interestCap(vouchers):0;
+ for(let step=0;step<steps&&cur;step++){
+  if(cur.ante===8&&cur.kind==='boss')break;
+  const req=blindRequirement(cur.ante,cur.kind,cur.kind==='boss'?'the_psychic':'none',deckId,stakeId);
+  if(!req.ok)break;
+  const rentals=roster.filter(item=>item.rental).length*RENTAL_ROUND_COST;
+  balance-=rentals;
+  const active=roster.filter(item=>item.perishLeft>1);
+  const moons=active.filter(item=>item.id==='to_the_moon').length;
+  const interest=cap?Math.min(cap,Math.max(0,Math.floor(balance/5)))*(1+moons):0;
+  let jokerIncome=0;
+  for(const item of active){
+   if(item.id==='golden_joker')jokerIncome+=GOLDEN_ROUND_INCOME;
+   else if(item.id==='cloud_9')jokerIncome+=nines;
+   else if(item.id==='rocket'){
+    if(cur.kind==='boss')item.rocketDollars+=2;
+    jokerIncome+=item.rocketDollars;
+   }
+  }
+  for(const item of roster)if(Number.isFinite(item.perishLeft)&&item.perishLeft>0)item.perishLeft--;
+  balance+=req.reward+interest+jokerIncome;
+  cur=nextBlindAfter(state,cur);
+ }
+ return balance;
+}
+
+function horizonBalance(item:RoundRating):number|null {
+ if(!stable(item.metrics)||item.metrics.meanCashoutBalance===null)return null;
+ return projectEconomicHorizon(item.candidate.state,item.metrics.meanCashoutBalance,3,true);
+}
+
 function needsMore(a:RoundRating,b:RoundRating):boolean {
  for(const [difference,signal] of [
   [survived(a.metrics)-survived(b.metrics),reachesNext],
@@ -192,7 +287,16 @@ function needsMore(a:RoundRating,b:RoundRating):boolean {
   return !other||trial.outcome!==other.outcome||hasSpareHand(trial)!==hasSpareHand(other);
  }))return true;
  if(a.metrics.wins!==a.metrics.samples||a.metrics.meanCashoutBalance===null||b.metrics.meanCashoutBalance===null)return false;
- const deltas=first.map((trial,index)=>trial.balanceAfter!-second[index]!.balanceAfter!);
+ const useHorizon=stable(a.metrics)&&stable(b.metrics)&&economySignature(a.candidate.state)!==economySignature(b.candidate.state);
+ const deltas=first.map((trial,index)=>{
+  const balA=trial.balanceAfter!,balB=second[index]!.balanceAfter!;
+  if(useHorizon){
+   const hA=projectEconomicHorizon(a.candidate.state,balA,3,true);
+   const hB=projectEconomicHorizon(b.candidate.state,balB,3,true);
+   if(hA!==null&&hB!==null)return hA-hB;
+  }
+  return balA-balB;
+ });
  const difference=mean(deltas)??0;
  if(!difference)return false;
  const error=Math.sqrt(deltas.reduce((sum,delta)=>sum+(delta-difference)**2,0)/(deltas.length*(deltas.length-1)));
@@ -203,8 +307,13 @@ function rank(a:RoundRating,b:RoundRating):number {
  const x=a.metrics,y=b.metrics;
  const safety=safetyGap(x,y);
  if(safety)return safety;
- if(x.wins===x.samples&&y.wins===y.samples&&x.meanCashoutBalance!==null&&y.meanCashoutBalance!==null)
+ if(x.wins===x.samples&&y.wins===y.samples&&x.meanCashoutBalance!==null&&y.meanCashoutBalance!==null){
+  if(stable(x)&&stable(y)&&economySignature(a.candidate.state)!==economySignature(b.candidate.state)){
+   const hA=horizonBalance(a),hB=horizonBalance(b);
+   if(hA!==null&&hB!==null&&hA!==hB)return hA-hB;
+  }
   return x.meanCashoutBalance-y.meanCashoutBalance||(value(a.candidate.state.observed.money)??0)-(value(b.candidate.state.observed.money)??0);
+ }
  if(survived(x)===0)return y.meanDeficit-x.meanDeficit;
  return (value(a.candidate.state.observed.money)??0)-(value(b.candidate.state.observed.money)??0);
 }
@@ -233,7 +342,7 @@ function freePack(state:GameStateV02):Extract<ShopRecommendation,{kind:'pack'}>|
  const reason=definition.family==='celestial'
   ?'Cuesta $0 y nunca te perjudica: puedes subir una mano sin gastar ni alterar el mazo, u omitirlo gratis.'
   :'Cuesta $0 y no afecta tu saldo ni interés: puedes ver su contenido y omitirlo gratis si nada mejora tu equipo.';
- return {kind:'pack',offerId:offer.offerId,free:true,reason};
+ return {kind:'pack',offerId:offer.offerId,free:true,basis:'free',reason};
 }
 
 function conditionalPack(state:GameStateV02):ShopRecommendation|null {
@@ -262,9 +371,12 @@ function recommend(state:GameStateV02,baseline:Evaluated,all:Evaluated[],unresol
  if((second&&(!rank(best,second)||needsMore(best,second)))||needsMore(best,baseline))
   return {kind:'compare',reason:'La simulación deja las opciones muy parejas.'};
  if(!survived(metrics))return freePack(state)??conditionalPack(state)??{kind:'compare',reason:'La mejor mejora de la tienda todavía queda por debajo de la meta.'};
+ const hBest=horizonBalance(best),hBase=horizonBalance(baseline);
+ const wonByHorizon=hBest!==null&&hBase!==null&&hBest>hBase&&(metrics.meanCashoutBalance===null||base.meanCashoutBalance===null||metrics.meanCashoutBalance<=base.meanCashoutBalance);
  const reason=survived(metrics)>survived(base)
   ?`Superas la próxima ciega en ${survived(metrics)} de ${metrics.samples} pruebas, frente a ${survived(base)} sin comprar.`
   :safetyGap(metrics,base)>0?'La compra da más margen para ganar la próxima ciega.'
+  :wonByHorizon?`Proyección económica conservadora a 3 rondas (sin manos sobrantes): llega a $${Math.round(hBest!)} frente a $${Math.round(hBase!)} al conservar, manteniendo el margen para ganar.`
   :'El cobro simulado queda mejor con esta compra y mantienes el margen para ganar.';
  return {kind:'buy',offerKind:best.candidate.kind,offerId:best.candidate.offerId,
   moneyAfter:value(best.candidate.state.observed.money)!,reason};
@@ -407,9 +519,16 @@ function saleCount(item:RatedPlan):number {
   +item.candidate.actions.filter(action=>action.type==='sell'||action.type==='sell_consumable'||action.type==='sell_pack_joker').length;
 }
 
+function interestTier(money:number|undefined):number {
+ return money===undefined?Number.MIN_SAFE_INTEGER:Math.floor(money/5);
+}
+
 function preferFewerSalesAndMoreCash(a:RatedPlan,b:RatedPlan):number {
+ const balA=value(a.candidate.state.observed.money),balB=value(b.candidate.state.observed.money);
  return saleCount(a)-saleCount(b)
-  ||(value(b.candidate.state.observed.money)??Number.MIN_SAFE_INTEGER)-(value(a.candidate.state.observed.money)??Number.MIN_SAFE_INTEGER)
+  ||interestTier(balB)-interestTier(balA)
+  ||safetyGap(b.metrics,a.metrics)
+  ||(balB??Number.MIN_SAFE_INTEGER)-(balA??Number.MIN_SAFE_INTEGER)
   ||a.candidate.actions.length-b.candidate.actions.length;
 }
 
@@ -435,62 +554,188 @@ function missingShopInput(state:GameStateV02):ShopFollowUp|null {
  return null;
 }
 
-function recommendedPlan(state:GameStateV02,base:RatedPlan,ranked:RatedPlan[],incomplete:boolean):{shop:ShopRecommendation;preferred:RankedShopPlan|null}{
- const [leader,other]=ranked;
+function packContextFromSimulation(base:RatedPlan,objective?:ShopPlan):PackEvContext {
+ return {
+  simulated:true,
+  baseWinRate:base.metrics.samples>0?survived(base.metrics)/base.metrics.samples:undefined,
+  baseStable:stable(base.metrics),
+  laterUnstable:base.threat!==null&&!stable(base.threat.metrics),
+  objective,
+ };
+}
+
+function packEvShopChoice(state:GameStateV02,context:PackEvContext):Extract<ShopRecommendation,{kind:'pack'}>|null {
+ const best=bestPackEvRecommendation(state,context);
+ return best?{kind:'pack',offerId:best.offerId,basis:'pool_ev',reason:best.reason}:null;
+}
+
+function shouldPreferBuffoonOverMarginalOffer(state:GameStateV02,base:RatedPlan,best:RatedPlan,close:boolean,wonByHorizon:boolean):boolean {
+ const origin=state.phase==='shop'?value(state.phaseData.origin):undefined;
+ const ante=origin?.ante??value(state.observed.nextBlind)?.ante??value(state.observed.lastCleared)?.ante??null;
+ const owned=value(state.observed.jokers);
+ const shelf=value(state.observed.shop);
+ if(ante!==1||!owned||owned.length>0||!shelf)return false;
+ // Never override a survival rescue when baseline is genuinely at risk of losing the next blind.
+ if(survived(base.metrics)<base.metrics.samples*.75)return false;
+ if(wonByHorizon||best.candidate.bossSale||best.candidate.actions.length===0)return false;
+ const findCard=(offerId:string)=>shelf.cardOffers.find(item=>item.offerId===offerId);
+ // 1. Buying only loose Planets ($3) before owning any Joker locks into a hand prematurely vs a Buffoon Pack.
+ if(best.candidate.actions.every(action=>action.type==='buy_use_consumable'&&Object.hasOwn(PLANET_HANDS,findCard(action.offerId)?.catalogId??''))){
+  return true;
+ }
+ if(best.candidate.actions.length!==1)return false;
+ const [only]=best.candidate.actions;
+ if(only?.type!=='buy')return false;
+ const card=findCard(only.offerId);
+ if(!card||card.kind!=='joker')return false;
+ // 2. Avoid trapping $3/round into a Gold Stake Rental Joker as the very first joker when a Buffoon Pack is open.
+ if(value(card.stickers)?.includes('rental'))return true;
+ // 3. When baseline already clears >= 85% and the visible shelf joker is a marginal close call without locking spare-hand stability.
+ if(close&&survived(base.metrics)>=base.metrics.samples*.85&&best.metrics.winsWithSpareHand<best.metrics.samples*.95){
+  return true;
+ }
+ return false;
+}
+
+function actionSetKey(candidate:PlanCandidate):string {
+ const steps=candidate.actions.map(action=>JSON.stringify(canonical(action))).sort();
+ return JSON.stringify([candidate.bossSale??null,steps]);
+}
+
+function recommendedPlan(state:GameStateV02,base:RatedPlan,ranked:RatedPlan[],incomplete:boolean,budgetExhausted=false,objective?:ShopPlan):{shop:ShopRecommendation;preferred:RankedShopPlan|null}{
+ const [leader]=ranked;
+ const leaderKey=leader?actionSetKey(leader.candidate):'';
+ const other=ranked.find(item=>item!==leader&&(actionSetKey(item.candidate)!==leaderKey||rankPlan(leader!,item)!==0));
  const compare=(title:string,reason:string):{shop:ShopRecommendation;preferred:null}=>({shop:{kind:'compare',title,reason},preferred:null});
  const hold=(reason:string):{shop:ShopRecommendation;preferred:RankedShopPlan}=>({
   shop:{kind:'hold',reason},preferred:toShopPlan(state,base),
  });
+ const packCtx=packContextFromSimulation(base,objective);
  if(!leader||!survived(leader.metrics))return compare(
   incomplete?'Espera antes de gastar':'Busca un refuerzo',
   'Los planes simulados quedan por debajo de la meta. Revisa las ofertas antes de gastar o salir.');
  const keepingIsClose=leader===base||comparablePlans(leader,base);
- if(keepingIsClose&&base.metrics.winsWithSpareHand>=base.metrics.samples*.75){
+ if(keepingIsClose&&stable(base.metrics)){
+  if(budgetExhausted)return compare('Cálculo incompleto','Quedaron planes sin simular dentro del tiempo de cálculo. Revisa las ofertas visibles antes de pasar.');
+  const evPack=packEvShopChoice(state,packCtx);
+  if(evPack)return {shop:evPack,preferred:null};
   const {winsWithSpareHand,samples}=base.metrics;
   return hold('Pasa a la siguiente ronda. Tu equipo ganó con manos de sobra en '+winsWithSpareHand+' de '+samples+' pruebas y las ofertas evaluadas no muestran una mejora clara.');
  }
- if(leader===base)return incomplete
-  ?compare('Guarda el dinero por ahora','Conservar el saldo fue la mejor opción entre las simuladas.')
-  :hold('Conserva el dinero. Ningún plan comparable mejora el margen y el saldo.');
+ if(leader===base){
+  if(!stable(base.metrics)){
+   const evPack=packEvShopChoice(state,packCtx);
+   if(evPack)return {shop:evPack,preferred:null};
+   return compare('Falta consistencia antes de pasar',
+    'Tu equipo aún falla en algunas pruebas ('+survived(base.metrics)+' de '+base.metrics.samples+') y ninguna carta visible mejora claramente el margen.');
+  }
+  if(!incomplete){
+   const evPack=packEvShopChoice(state,packCtx);
+   if(evPack)return {shop:evPack,preferred:null};
+  }
+  return incomplete
+   ?compare('Guarda el dinero por ahora','Conservar el saldo fue la mejor opción entre las simuladas.')
+   :hold('Conserva el dinero. Ningún plan comparable mejora el margen y el saldo.');
+ }
  const close=keepingIsClose||!!other&&comparablePlans(leader,other);
  // With a fragile baseline, break close calls among viable upgrades. Avoid
- // selling existing effects first, then retain as much purchasing power as possible.
- const best=close
-  ?ranked.filter(item=>item!==base&&survived(item.metrics)>0&&rankPlan(item,base)>0&&comparablePlans(leader,item)).sort(preferFewerSalesAndMoreCash)[0]??leader
-  :leader;
+ // selling existing effects first, then retain interest tiers and safety margin.
+ const closePeers=close
+  ?ranked.filter(item=>item!==base&&survived(item.metrics)>0&&rankPlan(item,base)>0&&comparablePlans(leader,item)).sort(preferFewerSalesAndMoreCash)
+  :[];
+ const best=closePeers[0]??leader;
+ const tiedOnSalesAndCash=closePeers.length>1&&preferFewerSalesAndMoreCash(best,closePeers[1]!)===0;
  const before=base.metrics,after=best.metrics,preferred=toShopPlan(state,best);
+ const hAfter=horizonBalance(best),hBefore=horizonBalance(base);
+ const wonByHorizon=hAfter!==null&&hBefore!==null&&hAfter>hBefore&&(after.meanCashoutBalance===null||before.meanCashoutBalance===null||after.meanCashoutBalance<=before.meanCashoutBalance);
+ if(shouldPreferBuffoonOverMarginalOffer(state,base,best,close,wonByHorizon)){
+  const ev=bestPackEvRecommendation(state,packCtx);
+  if(ev&&ev.family==='buffoon')return {shop:{kind:'pack',offerId:ev.offerId,basis:'pool_ev',reason:ev.reason},preferred:null};
+ }
  const reason=close
-  ?(saleCount(best)?'Entre los refuerzos parejos, prioriza vender menos y guardar saldo. ':'Entre los refuerzos parejos, este deja más saldo sin vender. ')
+  ?(saleCount(best)
+    ?'Entre los refuerzos parejos, prioriza vender menos y guardar saldo. '
+    :tiedOnSalesAndCash
+    ?'Entre los refuerzos parejos con igual margen y saldo, esta opción no requiere vender. '
+    :'Entre los refuerzos parejos, este deja mejor saldo o margen sin vender. ')
     +'Pasas la ciega en '+survived(after)+' de '+after.samples+' pruebas, frente a '+survived(before)+' al conservar.'
   :survived(after)>survived(before)
   ?'Pasa la próxima ciega en '+survived(after)+' de '+after.samples+' pruebas, frente a '+survived(before)+' al conservar.'
   :safetyGap(after,before)>0?'Da más margen para superar la próxima ciega.'
   :best.threat&&base.threat&&safetyGap(best.threat.metrics,base.threat.metrics)>0?'El equipo proyectado tiene más margen frente a la ciega posterior.'
+  :wonByHorizon?`Proyección económica conservadora a 3 rondas (sin manos sobrantes): alcanza $${Math.round(hAfter!)} frente a $${Math.round(hBefore!)} al conservar, manteniendo el margen para ganar.`
   :after.meanCashoutBalance!==null&&before.meanCashoutBalance!==null&&after.meanCashoutBalance>before.meanCashoutBalance?'Deja más dinero después del cobro simulado con margen comparable.'
   :'Conserva más saldo con una supervivencia comparable.';
  const first=best.candidate.actions[0];
  const purchaseKinds={buy:'joker',buy_voucher:'voucher',buy_playing_card:'playing_card',buy_consumable:'consumable',buy_use_consumable:'consumable'} as const;
  const purchaseKind=first&&Object.hasOwn(purchaseKinds,first.type)?purchaseKinds[first.type as keyof typeof purchaseKinds]:undefined;
- const visiblePurchase=!best.candidate.bossSale&&best.candidate.actions.length===1&&first&&purchaseKind&&'offerId' in first
+ const visiblePurchase=!best.candidate.bossSale&&first&&purchaseKind&&'offerId' in first
   ?{offerId:first.offerId,kind:purchaseKind}:undefined;
- if(visiblePurchase&&!incomplete&&!close&&preferred.balance!==null&&visiblePurchase.kind!=='consumable'){
+ if(visiblePurchase&&best.candidate.actions.length===1&&!incomplete&&!close&&preferred.balance!==null&&visiblePurchase.kind!=='consumable'){
   return {shop:{kind:'buy',offerKind:visiblePurchase.kind,offerId:visiblePurchase.offerId,moneyAfter:preferred.balance,reason},preferred};
  }
  return {shop:{kind:'plan',title:preferred.steps.join(' → '),moneyAfter:preferred.balance,partial:incomplete||close,reason,
   ...(visiblePurchase?{visiblePurchase}:{})},preferred};
 }
 
-function collapseEquivalentPlans(candidates:PlanCandidate[]):PlanCandidate[] {
- const unique=new Map<string,PlanCandidate>();
- for(const plan of candidates){
-  const {shop:_shop,...observed}=plan.state.observed;
-  // The next round reads the current build, not the stock left on exit.
-  // Keep ordered physical cards, effects, counters, balance and the sale.
-  const key=JSON.stringify(canonical([observed,plan.state.phase,plan.state.phaseData,plan.bossSale??null]));
-  const current=unique.get(key);
-  if(!current||plan.actions.length<current.actions.length)unique.set(key,plan);
+const POSITION_SENSITIVE_JOKERS:ReadonlySet<string>=new Set([
+ 'blueprint','brainstorm','ceremonial','madness','swashbuckler',
+ 'baseball','constellation','hologram','lucky_cat','campfire','card_sharp','obelisk',
+ 'ramen','hit_the_road','yorick','steel_joker','drivers_license','stencil','blackboard',
+ 'acrobat','cavendish','throwback','vampire','glass','duo','trio','family','order','tribe',
+ 'flower_pot','seeing_double','idol','triboulet','canio','baron','photograph','ancient',
+ 'bloodstone','loyalty_card','perkeo'
+]);
+
+function isOrderInvariantRoster(state:GameStateV02):boolean {
+ const jokers=value(state.observed.jokers);
+ if(!jokers)return false;
+ return jokers.every(j=>!POSITION_SENSITIVE_JOKERS.has(j.catalogId)&&value(j.edition)!=='polychrome');
+}
+
+function storesUnusedPlanet(initialState:GameStateV02,plan:PlanCandidate):boolean {
+ if(!plan.actions.some(action=>action.type==='buy_consumable'))return false;
+ const vouchers=value(plan.state.observed.outOfScope)?.vouchers;
+ if(vouchers?.includes('v_observatory'))return false;
+ const shop=value(initialState.observed.shop);
+ if(!shop)return false;
+ return plan.actions.some(action=>{
+  if(action.type!=='buy_consumable')return false;
+  const offer=shop.cardOffers.find(item=>item.offerId===action.offerId);
+  return offer!==undefined&&Object.hasOwn(PLANET_HANDS,offer.catalogId);
+ });
+}
+
+function collapseEquivalentPlans(initialState:GameStateV02,candidates:PlanCandidate[]):PlanCandidate[] {
+ if(!candidates.length)return [];
+ const baseline=candidates[0]!;
+ const boardKey=(plan:PlanCandidate)=>{
+  const {shop:_shop,money:_money,...observed}=plan.state.observed;
+  const jokers=value(observed.jokers);
+  const normalizedJokers=jokers&&isOrderInvariantRoster(plan.state)
+   ?canonical([...jokers].map(({instanceId:_id,...rest})=>rest).sort((a,b)=>JSON.stringify(canonical(a)).localeCompare(JSON.stringify(canonical(b)))))
+   :observed.jokers;
+  const hasVagabond=jokers?.some(j=>j.catalogId==='vagabond')??false;
+  const moneyValue=value(plan.state.observed.money);
+  const vagabondBand=hasVagabond?(moneyValue!==undefined&&moneyValue<=4):false;
+  return JSON.stringify(canonical([{...observed,jokers:normalizedJokers},plan.state.phase,plan.state.phaseData,plan.bossSale??null,vagabondBand]));
+ };
+ const bestByBoard=new Map<string,{plan:PlanCandidate;money:number}>();
+ const baselineKey=boardKey(baseline),baselineMoney=value(baseline.state.observed.money)??Number.MIN_SAFE_INTEGER;
+ bestByBoard.set(baselineKey,{plan:baseline,money:baselineMoney});
+ const nonBaseline=new Map<string,{plan:PlanCandidate;money:number}>();
+ for(const plan of candidates.slice(1)){
+  if(storesUnusedPlanet(initialState,plan))continue;
+  const key=boardKey(plan),money=value(plan.state.observed.money)??Number.MIN_SAFE_INTEGER;
+  // Prune any non-baseline plan with the exact same board as baseline and <= money
+  // (e.g., buy->sell round-trips that only lose money without triggering Campfire/Diet Cola/etc.).
+  if(key===baselineKey&&money<=baselineMoney)continue;
+  const current=nonBaseline.get(key);
+  if(!current||money>current.money||(money===current.money&&plan.actions.length<current.plan.actions.length)){
+   nonBaseline.set(key,{plan,money});
+  }
  }
- return [...unique.values()];
+ return [baseline,...[...nonBaseline.values()].map(entry=>entry.plan)];
 }
 
 function bestSearch(reveals:ShopReveal[],objective:ShopPlan|undefined):ShopRecommendation|null {
@@ -560,9 +805,96 @@ function recommendVisibleShop(state:GameStateV02,plans:ShopSequencePlan[],reveal
  if(freeBooster)return freeBooster;
  const freeReroll=reveals.find(reveal=>reveal.kind==='reroll'&&reveal.price===0&&reveal.conditional);
  if(freeReroll)return {kind:'reroll',reason:'Renueva por $0 y registra las cartas nuevas para volver a comparar.'};
+ // P4 fallback: bounded 3-round conservative projection for deterministic economy jokers & interest vouchers.
+ if(objective?.need!=='score'){
+  const baseHorizon=projectEconomicHorizon(state,money,3,false);
+  if(baseHorizon!==null){
+   let bestEcon:{offerId:string;kind:'joker'|'voucher';title:string;moneyAfter:number;horizon:number}|null=null;
+   for(const plan of plans){
+    const action=plan.actions[0],balanceAfter=plan.balances.at(-1);
+    if(plan.actions.length!==1||typeof balanceAfter!=='number')continue;
+    if(objective?.purchaseReserve!==undefined&&balanceAfter<objective.purchaseReserve)continue;
+    if(action?.type==='buy'){
+     const card=shelf.cardOffers.find(item=>item.offerId===action.offerId);
+     if(!card||card.kind!=='joker'||!ECON_JOKERS.has(card.catalogId))continue;
+     if(value(card.stickers)?.includes('rental'))continue;
+     const h=projectEconomicHorizon(plan.state,balanceAfter,3,false);
+     if(h!==null&&h>baseHorizon&&(!bestEcon||h>bestEcon.horizon)){
+      bestEcon={offerId:card.offerId,kind:'joker',title:jokerName(card.catalogId),moneyAfter:balanceAfter,horizon:h};
+     }
+    }else if(action?.type==='buy_voucher'){
+     const v=shelf.voucherOffers?.find(item=>item.offerId===action.offerId);
+     if(!v||!ECON_VOUCHERS.has(v.catalogId))continue;
+     const h=projectEconomicHorizon(plan.state,balanceAfter,3,false);
+     if(h!==null&&h>baseHorizon&&(!bestEcon||h>bestEcon.horizon)){
+      const title=VOUCHER_CATALOG.find(item=>item.id===v.catalogId)?.name??v.catalogId;
+      bestEcon={offerId:v.offerId,kind:'voucher',title,moneyAfter:balanceAfter,horizon:h};
+     }
+    }
+   }
+   if(bestEcon){
+    return {
+     kind:'plan',title:'Compra '+bestEcon.title,moneyAfter:bestEcon.moneyAfter,partial:true,
+     reason:`Inversión económica conservadora a 3 rondas (sin manos sobrantes): proyecta $${bestEcon.horizon} frente a $${baseHorizon} al conservar.`,
+     visiblePurchase:{offerId:bestEcon.offerId,kind:bestEcon.kind}
+    };
+   }
+  }
+ }
+ const evPack=packEvShopChoice(state,{simulated:false,objective});
+ if(evPack)return evPack;
  const planets=direct.filter(offer=>offer.hand!==undefined),planet=planets[0];
  if(objective?.need!=='economy'&&planets.length===1&&planet?.hand){
   return {kind:'hold',reason:`Guarda los $${money}. Si juegas ${HAND_NAMES[planet.hand]}, compra y usa ${planet.title} por $${planet.price}. Te quedan $${planet.balance}.`};
+ }
+ // P7a: surface high-impact persistent resource vouchers instead of silently dropping them to hold.
+ if(recommendation.status==='tie'){
+  const resourceVouchers=available.filter(option=>option.kind==='voucher'&&option.moneyAfter!==null&&option.moneyAfter>=15
+   &&PERSISTENT_RESOURCE_VOUCHERS.has(shelf.voucherOffers?.find(v=>v.offerId===option.id)?.catalogId??''));
+  if(resourceVouchers.length===1){
+   const rv=resourceVouchers[0]!;
+   return {kind:'compare',title:`Valora ${rv.title}`,
+    reason:`${rv.title} aporta una mejora permanente de recursos por $${rv.price} (te quedan $${rv.moneyAfter}). Compáralo con conservar el saldo.`};
+  }
+ }
+ // P7b: avoid recommending blind hold when cash exceeds the interest cap and useful options fit inside the surplus.
+ const deck=deckDefinition(value(state.observed.deckId)??'');
+ const ownedVouchers=value(state.observed.outOfScope)?.vouchers;
+ if(deck?.income.interest&&ownedVouchers){
+  const interestReserve=5*interestCap(ownedVouchers);
+  const surplus=money-interestReserve;
+  if(surplus>0){
+   const ownedJokers=state.observed.jokers.value;
+   const slots=value(state.observed.resources.jokerSlots);
+   const hasSlot=slots===undefined||ownedJokers.length<slots;
+   const choices:string[]=[];
+   for(const option of available){
+    if(option.price===null||option.price>surplus)continue;
+    if(option.kind==='joker'&&hasSlot)choices.push(`${option.title} ($${option.price})`);
+    else if(option.kind==='voucher'){
+     const vId=shelf.voucherOffers?.find(v=>v.offerId===option.id)?.catalogId??'';
+     if(SURPLUS_USEFUL_VOUCHERS.has(vId))choices.push(`${option.title} ($${option.price})`);
+    }
+   }
+   for(const reveal of reveals){
+    if(reveal.status!=='affordable'||reveal.price===null||reveal.price>surplus)continue;
+    if(reveal.kind==='pack'){
+     const offer=shelf.packOffers?.find(p=>p.offerId===reveal.offerId);
+     const fam=BOOSTER_CATALOG.find(p=>p.id===offer?.catalogId)?.family;
+     if(fam&&fam!=='standard')choices.push(`${reveal.title} ($${reveal.price})`);
+    }else if(reveal.kind==='reroll'&&hasSlot){
+     choices.push(`Renovar ($${reveal.price})`);
+    }
+   }
+   if(choices.length){
+    const slotText=slots!==undefined?` y ${ownedJokers.length}/${slots} comodines`:'';
+    return {
+     kind:'compare',
+     title:'Aprovecha el excedente sobre el interés',
+     reason:`Tienes $${money} ($${surplus} sobre el tope de interés de $${interestReserve})${slotText}. Puedes reforzar sin perder interés con: ${choices.slice(0,4).join(', ')}.`,
+    };
+   }
+  }
  }
  return {kind:'hold',reason:'Pasa a la siguiente ronda con tu saldo. Las compras visibles todavía no justifican gastar por su efecto y coste.'};
 }
@@ -574,7 +906,7 @@ export function assessRunWithShopPlans(state:GameState,estimate:EstimateRound=es
  const report=enumerateShopSequences(state);
  const reveals=inspectShopReveals(state,objective?.purchaseReserve===undefined?{}:{minimumReserve:objective.purchaseReserve});
  const next=value(state.observed.nextBlind),recorded=value(state.observed.shop);
- const candidates=collapseEquivalentPlans(report.plans.flatMap(plan=>{
+ const candidates=collapseEquivalentPlans(state,report.plans.flatMap(plan=>{
   const luchador=next?.kind==='boss'&&value(next.bossId)&&value(plan.state.observed.jokers)?.find(joker=>joker.catalogId==='luchador');
   return luchador?[plan,{...plan,bossSale:luchador.instanceId}]:[plan];
  }));
@@ -594,23 +926,30 @@ export function assessRunWithShopPlans(state:GameState,estimate:EstimateRound=es
    !isUnknownStorage(error.path)||error.code!=='unknown_data'||
    (branch.actions.length>0&&branch.actions.at(-1)?.type!=='buy_consumable')));
  let evaluated:RatedPlan[]=[];
+ let budgetExhausted=false;
  const baselinePlan=candidates[0]??{actions:[],state,balances:[]};
  for(const candidate of candidates.length?candidates:[baselinePlan]){
   if(evaluated.length&&!hasTime()){
    pending.add('Quedan planes sin simular dentro del tiempo de cálculo.');
    incomplete=true;
+   budgetExhausted=true;
    break;
   }
   const rating=ratePlan(candidate,estimate,32);
   if(typeof rating==='string'){pending.add(rating);incomplete=true;}
   else evaluated.push(rating);
   if(candidate===baselinePlan&&typeof rating==='string'){
-   const shopComparison={plans:[],reveals,pending:[...pending],incomplete:true,threatLabel:null,preferred:null};
+   const fallbackShop=recommendVisibleShop(state,report.plans,reveals,objective);
+   const fallbackLimitations=[...pending];
+   if(fallbackShop.kind==='pack'&&fallbackShop.basis==='pool_ev'){
+    fallbackLimitations.push('El contenido del sobre cerrado sigue siendo desconocido; la sugerencia se basa en probabilidades del catálogo base 1.0.1o.');
+   }
+   const shopComparison={plans:[],reveals,pending:fallbackLimitations,incomplete:true,threatLabel:null,preferred:null};
    const reason=rating.startsWith('Falta un resultado explícito')
     ?'Un efecto aleatorio del equipo aún queda fuera de la simulación.'
     :rating;
-   return {diagnosis:{priority:null,reason,next:null,later:null,limitations:[...pending]},
-    shop:recommendVisibleShop(state,report.plans,reveals,objective),shopComparison};
+   return {diagnosis:{priority:null,reason,next:null,later:null,limitations:fallbackLimitations},
+    shop:fallbackShop,shopComparison};
   }
  }
  if(evaluated.length<=4&&!report.truncated){
@@ -636,6 +975,7 @@ export function assessRunWithShopPlans(state:GameState,estimate:EstimateRound=es
    if(!hasTime()){
     pending.add('Quedan planes sin contrastar con la ciega posterior.');
     incomplete=true;
+    budgetExhausted=true;
     break;
    }
    item.threat=rateThreat(item,threat,estimate);
@@ -650,7 +990,7 @@ export function assessRunWithShopPlans(state:GameState,estimate:EstimateRound=es
  const ranked=[...evaluated].sort((a,b)=>rankPlan(b,a)||a.candidate.actions.length-b.candidate.actions.length);
  const later=threat&&base.threat?{ante:threat.ante,kind:threat.kind,estimate:base.threat.metrics}:null;
  const comparisonIncomplete=incomplete||storagePending;
- const result=recommendedPlan(state,base,ranked,comparisonIncomplete);
+ const result=recommendedPlan(state,base,ranked,comparisonIncomplete,budgetExhausted,objective);
  const missing=incomplete?missingShopInput(state):null;
  if(result.shop.kind==='compare'&&missing)result.shop=missing;
  if(result.shop.kind==='plan'&&incomplete)result.shop.reason+=' '+(missing?.reason??'Quedan ofertas o efectos pendientes de registrar.');
@@ -660,15 +1000,18 @@ export function assessRunWithShopPlans(state:GameState,estimate:EstimateRound=es
   planLabels(state,plan.candidate).join(' → ')===planTitle
   &&plan.candidate.actions.some(action=>action.type==='sell'
    &&value(state.observed.jokers)?.find(joker=>joker.instanceId===action.instanceId)?.catalogId==='astronomer'));
- if(freeBooster&&(result.shop.kind==='hold'||result.shop.kind==='compare'&&!missing||sellsAstronomer)){
+ if(freeBooster&&(result.shop.kind==='hold'||result.shop.kind==='compare'&&!missing||sellsAstronomer||result.shop.kind==='pack'&&!result.shop.free)){
   result.shop=freeBooster;
   result.preferred=null;
  }
  if(result.shop.kind==='compare'&&!incomplete&&!survived(ranked[0]!.metrics)){
-  const option=bestSearch(reveals,objective)??conditionalPack(state);
+  const option=bestSearch(reveals,objective)??packEvShopChoice(state,packContextFromSimulation(base,objective))??conditionalPack(state);
   if(option)result.shop=option;
  }
  const limitations=[...pending];
+ if(result.shop.kind==='pack'&&result.shop.basis==='pool_ev'){
+  limitations.push('El contenido del sobre cerrado sigue siendo desconocido; la sugerencia se basa en probabilidades del catálogo base 1.0.1o.');
+ }
  if(evaluated.some(item=>value(item.candidate.state.observed.jokers)?.some(joker=>joker.catalogId==='misprint')))
   limitations.push('Mala impresión se evaluó con tiradas simuladas de +0 a +'+MISPRINT_MAX_MULT+' Mult por mano.');
  if(reveals.some(item=>item.conditional))limitations.push('Renovar o abrir un sobre cambia las opciones. Los resultados de esa revelación quedan pendientes.');

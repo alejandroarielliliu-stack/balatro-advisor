@@ -61,12 +61,12 @@ test('boss pool availability is separate from raw source min10/max10 and never e
 });
 
 test('numeric metadata for an unimplemented boss never silently enables exact scoring, even when disabled',()=>{
- assert.deepEqual(BOSS_CATALOG.filter(b=>implementedBossEffects(b.id)).map(b=>b.id).sort(),['the_psychic','the_water','the_wall','violet_vessel','the_needle','the_manacle','the_flint','the_hook'].sort());
+ assert.deepEqual(BOSS_CATALOG.filter(b=>implementedBossEffects(b.id)).map(b=>b.id).sort(),['the_arm','the_club','the_eye','the_flint','the_goad','the_head','the_hook','the_house','the_manacle','the_mouth','the_needle','the_plant','the_psychic','the_serpent','the_tooth','the_wall','the_water','the_window','violet_vessel'].sort());
  for(const disabled of [false,true]){
   const state=success(parseState(readFileSync('examples/shop-purchase.json','utf8')));
-  state.observed.nextBlind=known({ante:1,kind:'boss',bossId:known('the_window'),target:known(600),reward:known(5)});
+  state.observed.nextBlind=known({ante:1,kind:'boss',bossId:known('the_pillar'),target:known(600),reward:known(5)});
   state.observed.jokerContext=known({bossDisabled:known(disabled)});
-  const before=structuredClone(state),metadata=blindRequirement(1,'boss','the_window','blue');assert.ok(metadata.ok);assert.equal(metadata.target,600);assert.equal(metadata.reward,5);
+  const before=structuredClone(state),metadata=blindRequirement(1,'boss','the_pillar','blue');assert.ok(metadata.ok);assert.equal(metadata.target,600);assert.equal(metadata.reward,5);
   const scored=scoreHand(state,{cardIds:['8S','8H'],discardsRemaining:3});assert.equal(scored.ok,false);
   if(!scored.ok)assert.ok(scored.errors.some(e=>e.code==='unsupported_blind'),JSON.stringify(scored));
   assert.deepEqual(state,before);

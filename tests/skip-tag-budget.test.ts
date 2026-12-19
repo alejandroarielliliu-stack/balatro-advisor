@@ -15,13 +15,19 @@ const joker=(id:string,counters:JokerInstance['counters']={}):JokerInstance=>({
  instanceId:id,catalogId:id,edition:known('base'),stickers:known([]),sellValue:known(1),counters
 });
 
-test('el vale requiere $35 actuales y D6 puede decidir con $50 sin proyectar otra ciega',()=>{
+test('el vale proyecta el cobro de la siguiente ciega hacia $35 y D6 puede decidir con $50 sin proyectar',()=>{
  const state=run();
+ // Ante 1 Pequeña → Ciega Grande (+$4) + interés (+$5): $25 proyecta $34 (<$35), $26 proyecta $35 (≥$35).
+ state.observed.money=known(25);
+ assert.equal(assessSkipBudget(state,'tag_voucher').skip,false);
+ state.observed.money=known(26);
+ assert.equal(assessSkipBudget(state,'tag_voucher').skip,true);
+ // Sin siguiente ciega registrada, exige $35 actuales para Vale y $50 actuales para D6.
+ state.observed.nextBlind={status:'unknown',reason:'Siguiente ciega sin registrar.'};
  state.observed.money=known(34);
  assert.equal(assessSkipBudget(state,'tag_voucher').skip,false);
  state.observed.money=known(35);
  assert.equal(assessSkipBudget(state,'tag_voucher').skip,true);
- state.observed.nextBlind={status:'unknown',reason:'Siguiente ciega sin registrar.'};
  state.observed.money=known(49);
  assert.equal(assessSkipBudget(state,'tag_d_six').skip,false);
  state.observed.money=known(50);
@@ -81,7 +87,7 @@ test('D6 calcula el premio de un jefe catalogado aunque H2 no puntúe sus manos'
  const state=run();
  state.observed.money=known(41);
  state.observed.nextBlind=known({ante:1,kind:'big',bossId:known('none'),target:known(450),reward:known(4)});
- state.observed.visibleBoss=known({ante:1,kind:'boss',bossId:known('the_head'),target:known(600),reward:known(5)});
+ state.observed.visibleBoss=known({ante:1,kind:'boss',bossId:known('the_pillar'),target:known(600),reward:known(5)});
  const before=structuredClone(state);
  const result=assessSkipBudget(state,'tag_d_six');
  assert.equal(result.skip,true);

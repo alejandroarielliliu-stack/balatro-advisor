@@ -2,7 +2,8 @@ import {consumeInvestments} from './tags.js';
 import {grantBossDefeatTag} from './price-tags.js';
 import {counterValue,updateCounter,decayJokers} from './joker-counters.js';
 import {SCORING_EFFECTS as FX} from '../catalog/initial.js';
-import {handCapacityForBoss} from '../catalog/blinds.js';
+import {SUIT_DEBUFF_BOSSES,handCapacityForBoss} from '../catalog/blinds.js';
+import {suitMatches} from './hand-patterns.js';
 import {jokerResourceDelta} from '../catalog/joker-resources.js';
 import {voucherConsumableSlots} from '../catalog/vouchers.js';
 import {CONSUMABLE_KINDS} from '../catalog/generation-jokers.js';
@@ -30,7 +31,7 @@ import type {Consumable,EffectChoice,FullEventInput} from './full-joker-contract
 export interface RoundState {
  game:GameState;hand:string[];remaining:string[];spent:string[];
  handsLeft:number;discardsLeft:number;initialHands:number;initialDiscards:number;generatedHandIds:string[];capacityOverflow:number;score:number;
- status:'active'|'won'|'lost'|'rescued'|'settled';rescuedBy?:string;lastHand?:HandId;
+ status:'active'|'won'|'lost'|'rescued'|'settled';rescuedBy?:string;lastHand?:HandId;playedHandTypes?:HandId[];
 }
 export type RoundEvent={type:'play'|'discard'|'sell_joker';cardIds:string[];drawnCardIds:string[];instanceId?:string;choices?:EffectChoice[];bossDiscardedCardIds?:string[]};
 function checkRound(round:RoundState,use:(id:string)=>void):RoundState{
@@ -85,8 +86,16 @@ function consumableInventory(game:GameState){
  if(!ctx.consumables||!ctx.consumableSlots)fail('$.jokerContext','unknown_data','Faltan consumibles o espacios para aplicar el sello.');
  return{items:need(ctx.consumables,'$.consumables'),slots:need(ctx.consumableSlots,'$.consumableSlots')};
 }
+function isBossDebuffed(card:Card,game:GameState):boolean{
+ if(card.debuff)return true;
+ const boss=blindInfo(game).boss;
+ const suit=SUIT_DEBUFF_BOSSES[boss];
+ if(suit!==undefined)return suitMatches(card,suit,inventory(game).some(j=>j.catalogId==='smeared'));
+ if(boss==='the_plant')return inventory(game).some(j=>j.catalogId==='pareidolia')||(card.enhancement!=='stone'&&['J','Q','K'].includes(card.rank));
+ return false;
+}
 function purpleSeal(input:FullEventInput,card:Card){
- if(card.seal!=='purple'||card.debuff)return;const {items,slots}=consumableInventory(input.state);if(items.filter(c=>c.edition!=='negative').length>=slots)return;
+ if(card.seal!=='purple'||isBossDebuffed(card,input.state))return;const {items,slots}=consumableInventory(input.state);if(items.filter(c=>c.edition!=='negative').length>=slots)return;
  const key=effectKey('discard','purple','card',card.instanceId),c=requireChoice(input,key,'consumable').value;
  if(typeof c!=='object'||!('kind'in c)||c.kind!=='tarot'||CONSUMABLE_KINDS[c.catalogId]!=='tarot'||c.edition!=='base'||items.some(x=>x.instanceId===c.instanceId))fail('$choices.'+key,'invalid_outcome','Sello morado necesita un Tarot base concreto con ID nuevo.');
  items.push(structuredClone(c as Consumable));input.trace.push({ruleId:'jokers.random',label:'Sello morado crea el Tarot explícito',values:{cardId:card.instanceId,created:c.instanceId,catalogId:c.catalogId}});
@@ -99,7 +108,7 @@ function heldEndRound(round:RoundState,trace:Trace[],use:(id:string)=>void){
   return card?.enhancement==='gold'||card?.seal==='blue';
  }))fail('$.round','unsupported_modifier','La resolución de copias al caducar un Perecedero requiere contraste.');
  const copies=effectiveJokers(physical).filter(j=>j.catalogId==='mime'&&!closing.has(j.instanceId)).length;
- for(const id of round.hand){const card=deckCards(round.game).find(c=>c.instanceId===id)!;if(card.debuff)continue;
+ for(const id of round.hand){const card=deckCards(round.game).find(c=>c.instanceId===id)!;if(isBossDebuffed(card,round.game))continue;
   const repeats=1+copies+(card.seal==='red'?1:0);
   for(let n=0;n<repeats;n++){
    if(card.enhancement==='gold'){use('jokers.generation');pay(round.game,3);trace.push({ruleId:'jokers.generation',label:'Oro retenido antes del cobro',values:{cardId:id,activation:n+1,dollars:3}});}
@@ -139,7 +148,7 @@ export function beginRound(input:unknown,initialHand:string[],options:EngineOpti
   const after=resources(game),blind=blindInfo(game),deck=deckCards(game),required=Math.min(handCapacityForBoss(after.handSize,blind.boss),deck.length),createdInHand=Object.keys(generatedLocations).filter(id=>generatedLocations[id]==='hand');
   if(!Array.isArray(initialHand)||initialHand.length!==required||new Set(initialHand).size!==initialHand.length||initialHand.some(id=>!deck.some(c=>c.instanceId===id))||createdInHand.some(id=>!initialHand.includes(id)))fail('$initialHand','invalid_initial_hand',`Se necesitan ${required} cartas distintas del mazo tras los efectos de inicio, incluidas ${createdInHand.length} generadas en mano.`);
   trace.push({ruleId:'round.resources',label:'Inicio de ronda; recursos tras jefe y comodines',values:{hands:handsLeft,discards:discardsLeft,target:blind.target}});
-  return{game,hand:[...initialHand],remaining:deck.filter(c=>!initialHand.includes(c.instanceId)).map(c=>c.instanceId),spent:[],handsLeft,discardsLeft,initialHands:handsLeft,initialDiscards:discardsLeft,generatedHandIds:createdInHand,capacityOverflow:0,score:0,status:'active'};
+  return{game,hand:[...initialHand],remaining:deck.filter(c=>!initialHand.includes(c.instanceId)).map(c=>c.instanceId),spent:[],handsLeft,discardsLeft,initialHands:handsLeft,initialDiscards:discardsLeft,generatedHandIds:createdInHand,capacityOverflow:0,score:0,status:'active',playedHandTypes:[]};
  });
 }
 
@@ -158,7 +167,7 @@ function applyDiscardEffects(round:RoundState,cardIds:string[],effects:RoundEffe
  const event:FullEventInput={...effects,state:round.game,stage:'discard',cards:discarded,hand:classifyHand(discarded,inventory(round.game).map(j=>j.catalogId)).hand,forcedDiscard};
  const history=historyEvent(event);pay(round.game,history.money+economicEvent(event));generationEvent(event,effectiveJokers(inventory(round.game)));for(const c of discarded)purpleSeal(event,c);
  for(const joker of [...inventory(round.game)]){
-  if(joker.catalogId==='hit_the_road'){const n=discarded.filter(c=>!c.debuff&&c.enhancement!=='stone'&&c.rank==='J').length;updateCounter(joker,'x100',counterValue(joker,'x100')+50*n,trace);}
+  if(joker.catalogId==='hit_the_road'){const n=discarded.filter(c=>!isBossDebuffed(c,round.game)&&c.enhancement!=='stone'&&c.rank==='J').length;updateCounter(joker,'x100',counterValue(joker,'x100')+50*n,trace);}
   if(joker.catalogId==='yorick'){let left=counterValue(joker,'remaining'),mult=counterValue(joker,'x100');for(const _ of discarded){left--;if(!left){left=23;mult+=100;}}updateCounter(joker,'remaining',left,trace);updateCounter(joker,'x100',mult,trace);}
   if(joker.catalogId==='ramen'){const after=counterValue(joker,'x100')-discarded.length;if(after<=100){const list=inventory(round.game);list.splice(list.indexOf(joker),1);trace.push({ruleId:'jokers.context',label:'Ramen consumido',values:{instanceId:joker.instanceId}});}else updateCounter(joker,'x100',after,trace);}
  }
@@ -185,7 +194,7 @@ function scoreRoundPlay(round:RoundState,play:RoundPlay,effects:RoundEffects,cop
    applyDiscardEffects(round,retained.filter(id=>bossDiscarded.includes(id)),effects,true);
   }
  }
- const handScore=scoreInternal(round.game,{cardIds,discardsRemaining:round.discardsLeft,heldCardIds:retained.filter(id=>!bossDiscarded.includes(id)),remainingCardIds:round.remaining,handsRemaining:round.handsLeft-1,handsUsed,discardsUsed,choices,roundInitialHands:round.initialHands,roundInitialDiscards:round.initialDiscards,generatedHandIds:round.generatedHandIds,capacityOverflow:round.capacityOverflow},trace,use,hook);
+ const handScore=scoreInternal(round.game,{cardIds,discardsRemaining:round.discardsLeft,heldCardIds:retained.filter(id=>!bossDiscarded.includes(id)),remainingCardIds:round.remaining,handsRemaining:round.handsLeft-1,handsUsed,discardsUsed,choices,roundInitialHands:round.initialHands,roundInitialDiscards:round.initialDiscards,generatedHandIds:round.generatedHandIds,capacityOverflow:round.capacityOverflow,roundPlayedHands:round.playedHandTypes??[]},trace,use,hook);
  return {handScore,bossDiscarded};
 }
 
@@ -229,7 +238,7 @@ export function applyRoundEvent(input:RoundState,event:RoundEvent,mutation:Mutat
    use('score.base');use('hand.classification');
    const scored=scoreRoundPlay(round,event,effects);handScore=scored.handScore;
    removed=[...event.cardIds,...scored.bossDiscarded];
-   round.game=handScore.stateAfter;round.lastHand=handScore.hand;Object.assign(generatedLocations,handScore.generatedLocations);round.score=safe(round.score+handScore.score);round.handsLeft--;
+   round.game=handScore.stateAfter;round.lastHand=handScore.hand;round.playedHandTypes=[...(round.playedHandTypes??[]),handScore.hand];Object.assign(generatedLocations,handScore.generatedLocations);round.score=safe(round.score+handScore.score);round.handsLeft--;
    for(const joker of inventory(round.game))if(joker.catalogId==='green_joker')joker.counters.greenMult=valueFact(handScore.greenAfter[joker.instanceId]!);
    const played=event.cardIds.map(id=>deckCards(round.game).find(c=>c.instanceId===id)!).filter(Boolean);
    const hook:FullEventInput={state:round.game,stage:'after_hand',cards:played,hand:handScore.hand,handsUsed,discardsUsed,choices,generatedLocations,trace,use};
@@ -247,11 +256,15 @@ export function applyRoundEvent(input:RoundState,event:RoundEvent,mutation:Mutat
    applyDiscardEffects(round,event.cardIds,effects);
   }
   round.hand=round.hand.filter(id=>!removed.includes(id));round.spent.push(...removed.filter(id=>deckCards(round.game).some(c=>c.instanceId===id)));syncPartitions(round,generatedLocations);syncResourceBases(round.game);
-  const capacity=handCapacityForBoss(resources(round.game).handSize,blindInfo(round.game).boss);
-  round.capacityOverflow=Math.max(0,round.hand.length-capacity);
-  const count=round.status==='active'?Math.max(0,Math.min(capacity-round.hand.length,round.remaining.length)):0;
+  const activeBoss=blindInfo(round.game).boss;
+  const capacity=handCapacityForBoss(resources(round.game).handSize,activeBoss);
+  const count=round.status==='active'
+   ?(activeBoss==='the_serpent'?Math.min(3,round.remaining.length):Math.max(0,Math.min(capacity-round.hand.length,round.remaining.length)))
+   :0;
   if(!Array.isArray(event.drawnCardIds)||event.drawnCardIds.length!==count||new Set(event.drawnCardIds).size!==count||event.drawnCardIds.some(id=>!round.remaining.includes(id)))fail('$event.drawnCardIds','invalid_draws',`Indica exactamente ${count} cartas distintas aún disponibles; no se generan robos.`);
-  round.hand.push(...event.drawnCardIds);round.remaining=round.remaining.filter(id=>!event.drawnCardIds.includes(id));clearDestroyedLegacyReferences(round.game,trace);revise(round.game,mutation);
+  round.hand.push(...event.drawnCardIds);round.remaining=round.remaining.filter(id=>!event.drawnCardIds.includes(id));
+  round.capacityOverflow=Math.max(0,round.hand.length-capacity);
+  clearDestroyedLegacyReferences(round.game,trace);revise(round.game,mutation);
   trace.push({ruleId:'round.resources',label:'Recursos y acumulado',values:{handsLeft:round.handsLeft,discardsLeft:round.discardsLeft,score:round.score,status:round.status}});return{round,handScore};
  });
 }

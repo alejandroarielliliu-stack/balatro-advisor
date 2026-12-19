@@ -1,0 +1,326 @@
+import {BOOSTER_CATALOG} from '../catalog/booster-catalog.js';
+import {deckDefinition} from '../catalog/decks.js';
+import {interestCap} from '../catalog/economy-vouchers.js';
+import {HAND_NAMES} from '../catalog/initial.js';
+import {stakeDefinition} from '../catalog/stakes.js';
+import {applyPackAction} from '../rules/pack-shop.js';
+import type {Fact,GameStateV02} from '../state/model.js';
+import type {PackOffer} from '../state/pack-contract.js';
+import type {ShopPlan} from './shop-context.js';
+import {inferPrimaryHand} from './skip-tag-strategy.js';
+
+/** Exact Balatro 1.0.1o-FULL booster pool constants (static inspection, no hidden RNG). */
+export const PACK_POOL_CONSTANTS = Object.freeze({
+  tarotPoolSize: 22,
+  highImpactTarots: 8, // Death, Hanged Man, Chariot, Justice, Devil, Magician, Strength, Empress
+  basePlanetPoolSize: 9,
+  spectralPackPoolSize: 16, // ordinary Spectrals in packs (excluding Soul/Black Hole 0.3% rolls)
+  baseHighImpactSpectrals: 7, // Immolate, Trance, Deja Vu, Medium, Talisman, Aura, Cryptid
+  immolateCash: 20,
+  hermitCap: 20,
+  temperanceCap: 50,
+  goldStakeRentalRate: 0.30,
+  cleanUsefulJokerRate: 0.52,
+  plasmaUsefulJokerRate: 0.20, // floor_average scoring: flat +Mult jokers are dominated by high-Chip & econ jokers
+  soulRatePerCard: 0.003,
+});
+
+export type PackFamily = 'buffoon' | 'arcana' | 'celestial' | 'spectral' | 'standard';
+export type PackSize = 'normal' | 'jumbo' | 'mega';
+export type PackEvTier = 'strong' | 'moderate' | 'pass';
+
+export interface PackEvContext {
+  simulated: boolean;
+  baseWinRate?: number | undefined;
+  baseStable?: boolean | undefined;
+  laterUnstable?: boolean | undefined;
+  objective?: ShopPlan | undefined;
+}
+
+export interface PackEvAssessment {
+  offerId: string;
+  catalogId: string;
+  name: string;
+  family: PackFamily;
+  size: PackSize;
+  price: number;
+  moneyAfter: number;
+  interestCostNow: number;
+  expectedDirectCash: number;
+  hitProbability: number;
+  netUtilityScore: number;
+  recommended: boolean;
+  tier: PackEvTier;
+  reason: string;
+}
+
+const SECRET_HANDS = new Set(['five_kind', 'flush_house', 'flush_five']);
+const value = <T>(fact: Fact<T> | undefined): T | undefined => fact?.status === 'known' ? fact.value : undefined;
+
+/** Exact hypergeometric probability P(X >= 1) of seeing at least one target in `draws` cards without replacement. */
+export function hypergeomAtLeastOne(poolSize: number, hits: number, draws: number): number {
+  if (poolSize <= 0 || hits <= 0 || draws <= 0) return 0;
+  if (hits >= poolSize || draws > poolSize - hits) return 1;
+  let miss = 1;
+  for (let i = 0; i < draws; i++) {
+    miss *= (poolSize - hits - i) / (poolSize - i);
+  }
+  return Math.max(0, Math.min(1, 1 - miss));
+}
+
+/** Exact closed-form expected direct cash from The Hermit + Temperance inside an Arcana Pack (pool = 22 Tarots). */
+export function arcanaDirectCashEv(offered: number, choose: number, moneyAfter: number, totalSellValue: number): number {
+  const n = PACK_POOL_CONSTANTS.tarotPoolSize;
+  const hermit = Math.min(PACK_POOL_CONSTANTS.hermitCap, Math.max(0, moneyAfter));
+  const temperance = Math.min(PACK_POOL_CONSTANTS.temperanceCap, Math.max(0, totalSellValue));
+  const p1 = Math.min(1, Math.max(0, offered) / n);
+  if (choose >= 2) return p1 * (hermit + temperance);
+  const pBoth = offered >= 2 ? (offered * (offered - 1)) / (n * (n - 1)) : 0;
+  return p1 * (hermit + temperance) - pBoth * Math.min(hermit, temperance);
+}
+
+function roundStateInfo(state: GameStateV02) {
+  const origin = state.phase === 'shop' ? value(state.phaseData.origin) : undefined;
+  const next = value(state.observed.nextBlind);
+  const last = value(state.observed.lastCleared);
+  const ante = origin?.ante ?? next?.ante ?? last?.ante ?? null;
+  const firstShop = (origin?.ante === 1 && origin.kind === 'small')
+    || (next?.ante === 1 && next.kind === 'big' && (!origin || origin.kind === 'small'));
+  const finalBossShop = next?.ante === 8 && next.kind === 'boss';
+  return {ante, firstShop, finalBossShop};
+}
+
+function interestImpact(state: GameStateV02, money: number, price: number) {
+  const deck = deckDefinition(value(state.observed.deckId) ?? '');
+  const vouchers = value(state.observed.outOfScope)?.vouchers;
+  if (!deck || !deck.income.interest) {
+    return {hasInterest: false, cap: 0, capDollars: 0, loss: 0, breaksMaxCap: false};
+  }
+  const cap = vouchers ? interestCap(vouchers) : 5;
+  const capDollars = 5 * cap;
+  const before = Math.min(cap, Math.max(0, Math.floor(money / 5)));
+  const after = Math.min(cap, Math.max(0, Math.floor((money - price) / 5)));
+  const loss = Math.max(0, before - after);
+  const breaksMaxCap = money >= capDollars && (money - price) < capDollars;
+  return {hasInterest: true, cap, capDollars, loss, breaksMaxCap};
+}
+
+function knownJokerSellSum(state: GameStateV02): number {
+  const owned = value(state.observed.jokers);
+  if (!owned) return 0;
+  let sum = 0;
+  for (const joker of owned) {
+    const sell = value(joker.sellValue);
+    if (sell !== undefined && sell > 0) sum += sell;
+  }
+  return sum;
+}
+
+function pct(prob: number): string {
+  return `${Math.round(prob * 100)}%`;
+}
+
+/** Pure, side-effect-free closed-form EV evaluation for one paid shop booster pack (1.0.1o-FULL pools).
+ * Never invents hidden pack contents; all estimates are probabilistic pool expectations over observed facts. */
+export function evaluatePackOfferEv(state: GameStateV02, offer: PackOffer, context: PackEvContext): PackEvAssessment | null {
+  const pack = BOOSTER_CATALOG.find(item => item.id === offer.catalogId);
+  const money = value(state.observed.money);
+  const price = value(offer.price);
+  if (!pack || money === undefined || price === undefined || price <= 0) return null;
+  const moneyAfter = money - price;
+  const family = pack.family as PackFamily;
+  const size = pack.size as PackSize;
+  const basePass = (reason: string, hitProbability = 0, expectedDirectCash = 0, interestCostNow = 0, netUtilityScore = -price): PackEvAssessment => ({
+    offerId: offer.offerId, catalogId: offer.catalogId, name: pack.name, family, size, price, moneyAfter,
+    interestCostNow, expectedDirectCash, hitProbability, netUtilityScore, recommended: false, tier: 'pass', reason,
+  });
+
+  if (context.objective?.need === 'save') return basePass('El objetivo actual prioriza ahorrar saldo.');
+  if (moneyAfter < 0) return basePass('No conviene endeudarse por un sobre de contenido oculto.');
+  if (context.objective?.purchaseReserve !== undefined && moneyAfter < context.objective.purchaseReserve) {
+    return basePass(`El saldo quedaría por debajo de la reserva de $${context.objective.purchaseReserve}.`);
+  }
+  const legal = applyPackAction(state, {type: 'buy_pack', offerId: offer.offerId}, {
+    expectedRevision: state.revision, updatedAt: state.updatedAt,
+  });
+  if (!legal.ok) return basePass('No es legal abrir este sobre con el estado actual.');
+
+  const {ante, firstShop, finalBossShop} = roundStateInfo(state);
+  const interest = interestImpact(state, money, price);
+  const effectiveCost = price + 2 * interest.loss;
+  const owned = value(state.observed.jokers);
+  const slots = value(state.observed.resources.jokerSlots);
+  const vouchers = value(state.observed.outOfScope)?.vouchers ?? [];
+  const deck = deckDefinition(value(state.observed.deckId) ?? '');
+  const stake = stakeDefinition(value(state.observed.stakeId) ?? '');
+
+  if (family === 'buffoon') {
+    if (!owned || slots === undefined || owned.length >= slots) {
+      return basePass('Sin huecos libres para comodines del sobre.', 0, 0, interest.loss);
+    }
+    const openSlots = slots - owned.length;
+    const rentalRate = stake?.rental ? PACK_POOL_CONSTANTS.goldStakeRentalRate : 0;
+    const baseUsefulRate = deck?.scoring === 'floor_average'
+      ? PACK_POOL_CONSTANTS.plasmaUsefulJokerRate
+      : PACK_POOL_CONSTANTS.cleanUsefulJokerRate;
+    const pNonRental = 1 - rentalRate ** pack.offered;
+    const pCardHit = baseUsefulRate * (1 - rentalRate);
+    const hitProbability = 1 - (1 - pCardHit) ** pack.offered;
+    const emptySlotUrgency = owned.length === 0 ? 11.5 : (owned.length === 1 && (ante === null || ante <= 2)) ? 8.0 : openSlots >= 2 ? 5.5 : 3.0;
+    const sizeMultiplier = pack.choose >= 2 ? 1.25 : 1.0;
+    const instabilityBonus = (context.simulated && context.baseStable === false) ? 4.0 : context.laterUnstable ? 2.5 : 0;
+    const netUtilityScore = hitProbability * emptySlotUrgency * sizeMultiplier + instabilityBonus - effectiveCost;
+    const blockedByCap = interest.breaksMaxCap && context.baseStable === true;
+    const blockedByEndgame = finalBossShop && context.baseStable === true;
+    const earlyEmpty = owned.length === 0 && (ante === null || ante <= 2);
+    const earlyThin = owned.length <= 1 && ante !== null && ante <= 2
+      && (interest.loss === 0 || (!context.simulated && moneyAfter >= 10) || (!interest.breaksMaxCap && moneyAfter >= 5));
+    const unstableNeed = context.simulated && context.baseStable === false;
+    const surplusGrowth = interest.loss === 0 && openSlots >= 2 && (context.laterUnstable === true || !context.simulated);
+    const strong = !blockedByCap && !blockedByEndgame && netUtilityScore > 0
+      && (earlyEmpty || unstableNeed || earlyThin || surplusGrowth);
+    const tier: PackEvTier = strong ? 'strong' : (!blockedByCap && !blockedByEndgame && netUtilityScore > 0 ? 'moderate' : 'pass');
+    const cleanNote = rentalRate > 0 ? `, ~${pct(pNonRental)} sin alquiler` : '';
+    const reason = `EV de pool (contenido oculto): ${pack.offered} comodines (~${pct(hitProbability)} de acierto útil${cleanNote}) con ${owned.length}/${slots} huecos.`;
+    return {
+      offerId: offer.offerId, catalogId: offer.catalogId, name: pack.name, family, size, price, moneyAfter,
+      interestCostNow: interest.loss, expectedDirectCash: 0, hitProbability, netUtilityScore,
+      recommended: tier === 'strong', tier, reason,
+    };
+  }
+
+  if (family === 'arcana') {
+    if (firstShop || money < 10) {
+      return basePass('En tienda 1 o con menos de $10 conviene priorizar comodines y base de interés.', 0, 0, interest.loss);
+    }
+    const sellSum = knownJokerSellSum(state);
+    const expectedDirectCash = arcanaDirectCashEv(pack.offered, pack.choose, moneyAfter, sellSum);
+    const econHitProb = hypergeomAtLeastOne(PACK_POOL_CONSTANTS.tarotPoolSize, 2, pack.offered);
+    const deckHitProb = hypergeomAtLeastOne(PACK_POOL_CONSTANTS.tarotPoolSize, PACK_POOL_CONSTANTS.highImpactTarots, pack.offered);
+    const deckScale = finalBossShop && context.baseStable ? 0.4 : 1.0;
+    const deckUtility = deckHitProb * (pack.choose >= 2 ? 4.8 : 2.6) * deckScale;
+    const netUtilityScore = expectedDirectCash + deckUtility - effectiveCost;
+    const selfFunding = expectedDirectCash >= effectiveCost;
+    const preservesCap = interest.loss === 0 && (!interest.hasInterest || moneyAfter >= interest.capDollars);
+    const fallbackMid = !context.simulated && ante !== null && ante >= 2 && moneyAfter >= 8 && interest.loss <= 1 && netUtilityScore >= 1.0;
+    const blocked = (interest.breaksMaxCap && context.baseStable === true && !selfFunding) || (finalBossShop && context.baseStable === true && !selfFunding);
+    const strong = !blocked && netUtilityScore > 0 && (selfFunding || preservesCap || fallbackMid);
+    const tier: PackEvTier = strong ? 'strong' : (!blocked && netUtilityScore > 0 ? 'moderate' : 'pass');
+    const cashTxt = expectedDirectCash >= 1 ? ` (~$${expectedDirectCash.toFixed(1)} esperados por Ermitaño/Templanza)` : '';
+    const reason = `EV de pool (contenido oculto): ${pack.offered} Tarots, ${pct(econHitProb)} de caja${cashTxt} y ${pct(deckHitProb)} de mejora de mazo.`;
+    return {
+      offerId: offer.offerId, catalogId: offer.catalogId, name: pack.name, family, size, price, moneyAfter,
+      interestCostNow: interest.loss, expectedDirectCash, hitProbability: Math.max(econHitProb, deckHitProb),
+      netUtilityScore, recommended: tier === 'strong', tier, reason,
+    };
+  }
+
+  if (family === 'celestial') {
+    const hasTelescope = vouchers.includes('v_telescope');
+    const hasConstellation = owned?.some(j => j.catalogId === 'constellation') ?? false;
+    if (firstShop && !hasTelescope && !hasConstellation) {
+      return basePass('En tienda 1 sin Telescopio ni Constelación conviene asegurar comodines o interés.', 0, 0, interest.loss);
+    }
+    const primaryHand = inferPrimaryHand(state);
+    const visibleHands = value(value(state.observed.jokerContext)?.visibleHands) ?? [];
+    const secretCount = visibleHands.filter(h => SECRET_HANDS.has(h)).length;
+    const poolSize = PACK_POOL_CONSTANTS.basePlanetPoolSize + secretCount;
+    const hasObservedPlays = Object.values(value(state.observed.jokerContext)?.handCounts ?? {}).some(f => f?.status === 'known' && f.value > 0);
+    const guaranteedPrimary = hasTelescope && (primaryHand !== null || hasObservedPlays || value(state.observed.deckId) === 'nebula');
+    const hitProbability = guaranteedPrimary || hasConstellation ? 1 : hypergeomAtLeastOne(poolSize, 1, pack.offered);
+    const primaryUtility = guaranteedPrimary ? (pack.choose >= 2 ? 10.5 : 8.5)
+      : hasConstellation ? (pack.choose >= 2 ? 10.0 : 7.5)
+      : primaryHand !== null ? (pack.choose >= 2 ? 13.0 : 10.5)
+      : 4.0;
+    const backupUtility = !guaranteedPrimary && !hasConstellation && primaryHand !== null
+      ? (1 - hitProbability) * (pack.choose >= 2 ? 3.0 : 1.5)
+      : 0;
+    const netUtilityScore = hitProbability * primaryUtility + backupUtility - effectiveCost;
+    const blockedByCap = interest.breaksMaxCap && context.baseStable === true;
+    const telescopeStrong = guaranteedPrimary && !blockedByCap
+      && (interest.loss === 0 || (!context.simulated && moneyAfter >= 5) || (context.simulated && context.baseStable === false));
+    const constellationStrong = hasConstellation && !blockedByCap && !finalBossShop
+      && (interest.loss === 0 || (interest.hasInterest && moneyAfter >= interest.capDollars));
+    const surplusScaling = primaryHand !== null && interest.loss === 0 && (!interest.hasInterest || moneyAfter >= interest.capDollars)
+      && (context.laterUnstable === true || (context.simulated && context.baseStable === false));
+    const strong = netUtilityScore > 0 && (telescopeStrong || constellationStrong || surplusScaling);
+    const tier: PackEvTier = strong ? 'strong' : (!blockedByCap && netUtilityScore > 0 ? 'moderate' : 'pass');
+    const handLabel = primaryHand ? HAND_NAMES[primaryHand] : 'tu mano principal';
+    const reason = guaranteedPrimary
+      ? `Telescopio garantiza ${handLabel} dentro del sobre (${pack.offered} planetas, regla exacta).`
+      : hasConstellation
+      ? `Constelación suma +${pack.choose >= 2 ? '0.2x' : '0.1x'} Mult garantizado al usar ${pack.choose >= 2 ? 'dos planetas' : 'un planeta'} del sobre.`
+      : `EV de pool (contenido oculto): ${pct(hitProbability)} de ver ${handLabel} (${pack.offered}/${poolSize}) sin romper interés.`;
+    return {
+      offerId: offer.offerId, catalogId: offer.catalogId, name: pack.name, family, size, price, moneyAfter,
+      interestCostNow: interest.loss, expectedDirectCash: 0, hitProbability, netUtilityScore,
+      recommended: tier === 'strong', tier, reason,
+    };
+  }
+
+  if (family === 'spectral') {
+    const handSize = value(state.observed.resources.handSize) ?? 8;
+    const extraHits = (moneyAfter <= 10 ? 1 : 0)
+      + (owned?.length === 1 ? 1 : 0)
+      + ((owned?.length ?? 0) >= 1 && handSize >= 7 ? 1 : 0);
+    const hits = Math.min(PACK_POOL_CONSTANTS.spectralPackPoolSize, PACK_POOL_CONSTANTS.baseHighImpactSpectrals + extraHits);
+    const hitProbability = hypergeomAtLeastOne(PACK_POOL_CONSTANTS.spectralPackPoolSize, hits, pack.offered);
+    const expectedDirectCash = (pack.offered / PACK_POOL_CONSTANTS.spectralPackPoolSize) * PACK_POOL_CONSTANTS.immolateCash;
+    const utility = expectedDirectCash + hitProbability * (pack.choose >= 2 ? 7.5 : 4.8);
+    const netUtilityScore = utility - effectiveCost;
+    const blocked = (interest.breaksMaxCap && context.baseStable === true) || (finalBossShop && context.baseStable === true);
+    const earlyOpportunity = ante !== null && ante <= 2 && (owned?.length ?? 0) <= 2 && moneyAfter >= 0;
+    const surplusOpportunity = interest.loss === 0 && (!interest.hasInterest || moneyAfter >= interest.capDollars);
+    const strong = !blocked && netUtilityScore > 0 && (surplusOpportunity || earlyOpportunity);
+    const tier: PackEvTier = strong ? 'strong' : (!blocked && netUtilityScore > 0 ? 'moderate' : 'pass');
+    const reason = `EV de pool (contenido oculto): ${pack.offered} Espectrales (~${pct(hitProbability)} de sello/Inmolación/Aura/Críptido).`;
+    return {
+      offerId: offer.offerId, catalogId: offer.catalogId, name: pack.name, family, size, price, moneyAfter,
+      interestCostNow: interest.loss, expectedDirectCash, hitProbability, netUtilityScore,
+      recommended: tier === 'strong', tier, reason,
+    };
+  }
+
+  // Standard Pack: deck dilution makes EV negative unless Hologram turns every added card into permanent +0.25x Mult.
+  const hasHologram = owned?.some(j => j.catalogId === 'hologram') ?? false;
+  if (!hasHologram) {
+    return basePass('Añadir naipes aleatorios diluye el mazo; EV negativo sin Holograma.', 0, 0, interest.loss);
+  }
+  const hitProbability = 1;
+  const netUtilityScore = (pack.choose >= 2 ? 10.0 : 7.0) - effectiveCost;
+  const blocked = (interest.breaksMaxCap && context.baseStable === true) || (finalBossShop && context.baseStable === true);
+  const strong = !blocked && netUtilityScore > 0
+    && (interest.loss === 0 || (context.simulated && context.baseStable === false) || context.laterUnstable === true);
+  const tier: PackEvTier = strong ? 'strong' : (!blocked && netUtilityScore > 0 ? 'moderate' : 'pass');
+  const reason = `Holograma garantiza +${pack.choose >= 2 ? '0.5x' : '0.25x'} Mult permanente al añadir cartas del sobre.`;
+  return {
+    offerId: offer.offerId, catalogId: offer.catalogId, name: pack.name, family, size, price, moneyAfter,
+    interestCostNow: interest.loss, expectedDirectCash: 0, hitProbability, netUtilityScore,
+    recommended: tier === 'strong', tier, reason,
+  };
+}
+
+/** Rank all affordable legal paid packs in the current shop by closed-form pool EV. */
+export function evaluateShopPackEvs(state: GameStateV02, context: PackEvContext): PackEvAssessment[] {
+  const shop = value(state.observed.shop);
+  if (!shop?.packOffers?.length) return [];
+  const list: PackEvAssessment[] = [];
+  for (const offer of shop.packOffers) {
+    const assessed = evaluatePackOfferEv(state, offer, context);
+    if (assessed) list.push(assessed);
+  }
+  list.sort((a, b) =>
+    (Number(b.tier === 'strong') - Number(a.tier === 'strong'))
+    || (b.netUtilityScore - a.netUtilityScore)
+    || (a.interestCostNow - b.interestCostNow)
+    || (a.price - b.price)
+  );
+  return list;
+}
+
+/** Best strongly-recommended paid booster pack, or null if none clears its pool EV & interest gates. */
+export function bestPackEvRecommendation(state: GameStateV02, context: PackEvContext): PackEvAssessment | null {
+  const ranked = evaluateShopPackEvs(state, context);
+  const top = ranked[0];
+  return top && top.recommended ? top : null;
+}

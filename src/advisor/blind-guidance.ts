@@ -11,10 +11,11 @@ import {bossDefinition} from '../catalog/bosses.js';
 import {tagDefinition} from '../catalog/tags.js';
 import {tagStrategyProfile} from '../catalog/tag-strategy.js';
 import type {TagStrategyProfile} from '../catalog/tag-strategy.js';
+import {interestCap} from '../catalog/economy-vouchers.js';
 import {projectSkipBlind,selectionScenarioState} from '../rules/tags.js';
-import {projectCashout} from '../rules/economy.js';
+import {GOLDEN_ROUND_INCOME,projectCashout} from '../rules/economy.js';
 import {BLIND_POLICY} from './blind-decision.js';
-import {assessBlindTag,decideConfiguredSkipTag,isAutomaticPlayTag} from './blind-tag-guidance.js';
+import {assessBlindTag,decideConfiguredSkipTag,immediateMoneyTagIncome,isAutomaticPlayTag} from './blind-tag-guidance.js';
 import {estimateBlindSurvival} from './next-blind-survival.js';
 import type {BlindSurvivalEstimate} from './next-blind-survival.js';
 import type {EvaluateBlindSurvival} from './skip-tag-strategy.js';
@@ -137,6 +138,21 @@ function sampledNextBlind(state:GameStateV02,tagId:string,stateToken:string,eval
  return {...estimate};
 }
 
+function estimatedMaxPlayCashout(state:GameStateV02,blind:{reward:Fact<number>}):number|null {
+ const reward=value(blind.reward),hands=value(state.observed.resources.handsPerRound),money=value(state.observed.money);
+ const deck=deckDefinition(value(state.observed.deckId)??'');
+ if(reward===null||hands===null||money===null||!deck)return null;
+ const unusedHands=Math.max(0,hands-1)*deck.income.perHand;
+ const discards=value(state.observed.resources.discardsPerRound)??0;
+ const unusedDiscards=!deck.income.interest&&deck.income.perDiscard?discards*deck.income.perDiscard:0;
+ const vouchers=value(state.observed.outOfScope)?.vouchers??[];
+ const jokers=value(state.observed.jokers)??[];
+ const moons=jokers.filter(joker=>joker.catalogId==='to_the_moon').length;
+ const interest=deck.income.interest?Math.min(interestCap(vouchers),Math.max(0,Math.floor(money/5)))*(1+moons):0;
+ const golden=jokers.filter(joker=>joker.catalogId==='golden_joker').length*GOLDEN_ROUND_INCOME;
+ return reward+unusedHands+unusedDiscards+interest+golden;
+}
+
 /** Read-only advice. A sampled round is a model with concrete assumptions, not a confirmed run. */
 export function guideBlindChoice(input:unknown,options:BlindGuidanceOptions={},evaluate?:EvaluateBlindSurvival):Result<BlindGuidance> {
  const checked=validateState(input);if(!checked.ok)return checked;
@@ -157,11 +173,14 @@ export function guideBlindChoice(input:unknown,options:BlindGuidanceOptions={},e
  if(blind?.kind==='boss'){
   recommend('conditional','play',policy.boss,'La ciega jefe se juega','La Jefe no admite salto; esta orientación no demuestra que puedas superarla.');result.sacrifices=[];return {ok:true,value:result};
  }
- // Explicit tag rules need only the facts in their own condition. Legacy
- // simulation, declared risk and queue overrides must not veto their verdict.
+ // Explicit tag rules need only the facts in their own condition. Throwback and
+ // decaying jokers still surface when a configured rule would otherwise default to play.
  const configured=decideConfiguredSkipTag(state,blind,tagId,evaluate);
  if(configured){
-  recommend('conditional',configured.skip?'skip':'play',policy.tagRule,configured.skip?'Salta':'Juega',configured.reason);
+  const preferred=configured.preferred!==undefined?configured.preferred:(configured.skip?'skip':'play');
+  const status=configured.status??(preferred===null?'tradeoff':'conditional');
+  const title=preferred==='skip'?'Salta':preferred==='play'?'Juega':'Compara antes de decidir';
+  recommend(status,preferred,policy.tagRule,title,configured.reason);
   result.survival={status:'not_evaluated',risk:'unknown',source:null};
   result.conditions.push(...(profile?.conditions??[]));
   if(configured.bossEstimate){
@@ -171,15 +190,68 @@ export function guideBlindChoice(input:unknown,options:BlindGuidanceOptions={},e
     result.limitations.push('La estimación del jefe usa rondas de ejemplo con tu composición actual.');
    }
   }
+  const ownedJokers=value(state.observed.jokers);
+  const changing=ownedJokers?.filter(joker=>temporary[joker.catalogId]||value(joker.stickers)?.some(sticker=>sticker==='perishable'||sticker==='rental'))??[];
+  if(changing.length){
+   for(const joker of changing)result.reasons.push(temporary[joker.catalogId]??`${joker.catalogId} tiene un modificador que puede consumir recursos o caducar.`);
+   if(preferred==='play')result.sacrifices.push('Jugar también puede consumir efectos temporales o perecederos de tu composición.');
+  }
+  if(preferred==='play'&&ownedJokers?.some(joker=>joker.catalogId==='throwback')){
+   const skips=value(value(state.observed.jokerContext)?.blindsSkipped);
+   result.reasons.push(`Throwback se beneficia del total de saltos${skips===null?' (total sin registrar)':` (actualmente ${skips})`}; no se convierte ese crecimiento en dinero ni en puntuación garantizada.`);
+   recommend('tradeoff',null,policy.persistent,'El salto también desarrolla Throwback','Saltar desarrolla Throwback y concede la etiqueta. Compara ese crecimiento con el cobro y la tienda antes de elegir.');
+  }
+  result.reasons=[...new Set(result.reasons)];result.conditions=[...new Set(result.conditions)];
   return {ok:true,value:result};
  }
  if(state.rulesetId!==ENGINE_RULESET||value(state.observed.gameVersion)!==GAME_VERSION||value(state.observed.gamePlatform)!=='pc-steam'||value(state.observed.modsPresent)!==false||!stakeDefinition(value(state.observed.stakeId)??'')||!deckDefinition(value(state.observed.deckId)??'')||!blind||blind.ante<1||blind.ante>8){
   recommend('abstain',null,policy.compatibility,'Revisa el contexto de la ciega','Falta un contexto compatible de versión, baraja, dificultad o ciega; no se presupone su equivalencia.');return {ok:true,value:result};
  }
  if(settings.requireObserved){recommend('abstain',null,policy.strict,'Falta evidencia de partida','El modo estricto conserva la abstención: estas reglas y la orientación heurística todavía no están contrastadas en una partida.');return {ok:true,value:result};}
- if(isAutomaticPlayTag(tagId)){
+ const counterPayout=immediateMoneyTagIncome(state,tagId);
+ const counterMaxPlay=counterPayout?estimatedMaxPlayCashout(state,blind):null;
+ const counterBeatsPlay=counterPayout!==null&&counterMaxPlay!==null&&counterPayout.dollars>counterMaxPlay;
+ if(tagId==='tag_handy'&&!counterBeatsPlay){
+  const ownedJokers=value(state.observed.jokers);
+  if(ownedJokers?.some(joker=>joker.catalogId==='throwback')){
+   const skips=value(value(state.observed.jokerContext)?.blindsSkipped);
+   result.reasons.push(`Throwback se beneficia del total de saltos${skips===null?' (total sin registrar)':` (actualmente ${skips})`}.`);
+   recommend('tradeoff',null,policy.persistent,'El salto también desarrolla Throwback','Saltar desarrolla Throwback; compara ese crecimiento con conservar el cobro y la tienda.');
+   return {ok:true,value:result};
+  }
+  const reason=counterPayout&&counterMaxPlay!==null
+   ?`${counterPayout.label} aporta $${counterPayout.dollars} (${counterPayout.counterNote}), que no supera el cobro estimado de hasta $${counterMaxPlay} más la tienda.`
+   :'Handy solo aporta dinero. Juega para cobrar y visitar la tienda.';
+  recommend('conditional','play',policy.tagRule,'Juega',reason);
+  result.survival={status:'not_evaluated',risk:'unknown',source:null};
+  return {ok:true,value:result};
+ }
+ if(isAutomaticPlayTag(tagId)&&!counterBeatsPlay){
+  const ownedJokers=value(state.observed.jokers);
+  if(ownedJokers?.some(joker=>joker.catalogId==='throwback')){
+   const skips=value(value(state.observed.jokerContext)?.blindsSkipped);
+   result.reasons.push(`Throwback se beneficia del total de saltos${skips===null?' (total sin registrar)':` (actualmente ${skips})`}.`);
+   recommend('tradeoff',null,policy.persistent,'El salto también desarrolla Throwback','Saltar desarrolla Throwback; compara ese crecimiento con conservar el cobro y la tienda.');
+   return {ok:true,value:result};
+  }
   recommend('conditional','play',policy.autoPlay,'Juega esta ciega',`${result.tag.name} está en la lista de JUGAR automático.`);
   result.survival={status:'not_evaluated',risk:'unknown',source:null};
+  return {ok:true,value:result};
+ }
+ if(counterBeatsPlay&&counterPayout&&counterMaxPlay!==null){
+  result.reasons.push(`${counterPayout.label}: aporta $${counterPayout.dollars} inmediatos (${counterPayout.counterNote}), frente a un cobro estimado de hasta $${counterMaxPlay} jugando.`);
+  result.conditions.push('Recibir dinero inmediato al saltar omite la visita ordinaria a tienda.');
+  const ownedJokers=value(state.observed.jokers);
+  if(ownedJokers?.some(joker=>joker.catalogId==='throwback'))result.reasons.push('Saltar también desarrolla Throwback (+0.25x por salto).');
+  if(settings.nextBlindPlan==='ready'){
+   recommend('conditional','skip',policy.economySkip,'Me inclino por saltar',`${counterPayout.label} aporta $${counterPayout.dollars} inmediatos (${counterPayout.counterNote}) frente a un cobro de hasta $${counterMaxPlay} jugando, y declaras que puedes afrontar la siguiente ciega sin esta tienda.`);
+  }else if(settings.nextBlindPlan==='need_shop'){
+   recommend('conditional','play',policy.shopNeeded,'Juega para llegar a la tienda',`Si ganas, puedes reforzarte en la tienda aunque ${counterPayout.label} dé $${counterPayout.dollars} inmediatos.`);
+  }else{
+   result.askNextBlindPlan=true;
+   recommend('tradeoff',null,policy.rewardTradeoff,'¿Puedes saltar esta tienda?',`${counterPayout.label} aporta $${counterPayout.dollars} inmediatos (${counterPayout.counterNote}). Si ganas jugando, el cobro llegaría hasta $${counterMaxPlay} más la tienda. Saltaría si ya puedes con la siguiente ciega.`);
+  }
+  result.reasons=[...new Set(result.reasons)];result.conditions=[...new Set(result.conditions)];
   return {ok:true,value:result};
  }
  const money=value(state.observed.money),reward=value(blind.reward),deck=value(state.observed.deckId),jokers=value(state.observed.jokers),context=value(state.observed.jokerContext),queue=value(context?.tags);

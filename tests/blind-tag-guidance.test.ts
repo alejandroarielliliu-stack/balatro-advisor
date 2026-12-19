@@ -44,7 +44,7 @@ test('fixed tags and exact ante boundaries apply even when survival, queue and r
   assert.equal(forecast(tag,2,'big'),'play',tag);
   assert.equal(forecast(tag,3,'small'),'play',tag);
  }
- assert.equal(forecast('tag_coupon',2,'big'),'skip');
+ assert.equal(forecast('tag_coupon',1,'small'),'skip');
  assert.equal(forecast('tag_coupon',3,'small'),'play');
  assert.equal(forecast('tag_uncommon',1,'small'),'skip');
  assert.equal(forecast('tag_uncommon',1,'big'),'play');
@@ -67,12 +67,15 @@ test('Investment and Holographic use the registered boss and reverse their scori
  for(const {size,investment,holographic} of [{size:8,investment:'skip',holographic:'play'},{size:4,investment:'play',holographic:'skip'}] as const){
   run.observed.deck=known({cards:cards(size)});
   setBlind(run,1,'small','tag_investment');assert.equal(recommend(run).preferred,investment);
-  setBlind(run,1,'big','tag_holo');assert.equal(recommend(run).preferred,holographic);
+  setBlind(run,1,'small','tag_holo');assert.equal(recommend(run).preferred,holographic);
  }
+ // Holographic on Big Blind triggers after the boss, so insufficient boss score must play for the pre-boss shop.
+ setBlind(run,1,'big','tag_holo');assert.equal(recommend(run).preferred,'play');
  run.observed.visibleBoss={status:'unknown',reason:'Jefe desconocido.'};
- assert.equal(recommend(run).preferred,'play','unknown score is not a shortage');
+ setBlind(run,1,'small','tag_holo');assert.equal(recommend(run).preferred,'play','unknown score is not a shortage');
  setBlind(run,2,'big','tag_holo');assert.equal(recommend(run).preferred,'play');
- setBlind(run,2,'big','tag_investment');assert.equal(recommend(run).preferred,'play');
+ setBlind(run,2,'big','tag_investment');assert.equal(recommend(run).preferred,null,'unknown boss on ante <= 2 is an explicit tradeoff');
+ setBlind(run,3,'small','tag_investment');assert.equal(recommend(run).preferred,'play');
 });
 
 test('the background estimate receives the registered boss only when it can affect the advice',()=>{
@@ -92,7 +95,7 @@ test('the background estimate receives the registered boss only when it can affe
  assert.equal(report.bossEstimate?.status,'estimated');
  setBlind(run,1,'small','tag_boss');
  assert.equal(success(guideBlindChoice(run,{},()=>{throw Error('El Psíquico se evalúa por su efecto');})).recommendation.preferred,'play');
- run.observed.visibleBoss=known({ante:1,kind:'boss',bossId:known('the_window'),target:known(600),reward:known(5)});
+ run.observed.visibleBoss=known({ante:1,kind:'boss',bossId:known('the_pillar'),target:known(600),reward:known(5)});
  setBlind(run,1,'small','tag_holo');
  assert.equal(success(guideBlindChoice(run,{},()=>{throw Error('El efecto queda fuera de cobertura');})).recommendation.preferred,'play');
 });
@@ -113,9 +116,15 @@ test('Orbital uses the observed hand for this blind and the principal feasible h
 test('Negative uses exactly the Double count; Double looks for a concrete Anaglyph use',()=>{
  for(const count of [0,1,2,3]){
   const run=state();
-  setBlind(run,8,'big','tag_negative');
+  setBlind(run,7,'big','tag_negative');
   run.observed.jokerContext=known({tags:known([...Array<string>(count).fill('tag_double'),'tag_coupon'])});
   assert.equal(recommend(run).preferred,count>=2?'skip':'play');
+ }
+ {
+  const terminal=state();
+  setBlind(terminal,8,'big','tag_negative');
+  terminal.observed.jokerContext=known({tags:known(['tag_double','tag_double','tag_double'])});
+  assert.equal(recommend(terminal).preferred,'play','Ante 8 Big has no shop before the final boss');
  }
  for(const [deck,preferred] of [['red','play'],['anaglyph','skip']] as const){
   const run=state(deck);

@@ -85,7 +85,7 @@ test('an affordable unknown offer prevents marking a winner and closed packs sta
 
 test('an unsupported boss still leaves an actionable and legal $0 Bootstraps recommendation',()=>{
  const s=setup(standardDeck(),9);
- const boss={ante:1,kind:'boss' as const,bossId:known('the_club'),target:known(600),reward:known(5)};
+ const boss={ante:1,kind:'boss' as const,bossId:known('the_pillar'),target:known(600),reward:known(5)};
  s.observed.nextBlind=known(boss);
  s.observed.visibleBoss=known(boss);
  s.observed.shop=known({...stock,cardOffers:[{...offer('bootstraps',0),couponed:true},offer('diet_cola',6)],
@@ -206,7 +206,7 @@ test('Free ($0) booster packs beat holding, prioritizing Celestial over Standard
 
  // Fallback path (unsupported boss) also recommends a $0 Celestial Pack over holding.
  const unsupported=setup(standardDeck(),28);
- unsupported.observed.nextBlind=known({ante:1,kind:'boss',bossId:known('the_club'),target:known(600),reward:known(5)});
+ unsupported.observed.nextBlind=known({ante:1,kind:'boss',bossId:known('the_pillar'),target:known(600),reward:known(5)});
  unsupported.observed.shop=known({
   ...stock,
   packOffers:[{offerId:'cel-free',catalogId:'celestial-normal',price:known(0),couponed:true}],

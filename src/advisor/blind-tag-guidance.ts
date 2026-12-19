@@ -21,7 +21,13 @@ const fixedPlayReasons:Readonly<Partial<Record<TagId,string>>>={
  tag_charm:'Juega para cobrar y ver la tienda. El contenido del sobre de tarot es incierto.'
 };
 
-/** Speed and Garbage keep their previous automatic play rule. */
+/** Tags whose effect requires a future shop or subsequent skip; unusable when skipping Ante 8 Big Blind under an Ante 8 goal. */
+const ANTE8_BIG_NO_SHOP_TAGS:ReadonlySet<TagId>=new Set([
+ 'tag_voucher','tag_coupon','tag_d_six','tag_uncommon','tag_rare',
+ 'tag_foil','tag_holo','tag_polychrome','tag_negative','tag_double'
+]);
+
+/** Speed and Garbage keep their automatic play fallback when observed counters do not beat playing. */
 export const AUTO_PLAY_BLIND_TAGS:ReadonlySet<TagId>=new Set(['tag_skip','tag_garbage']);
 
 export function isAutomaticPlayTag(tagId:string|null):boolean {
@@ -29,25 +35,64 @@ export function isAutomaticPlayTag(tagId:string|null):boolean {
  return definition!==undefined&&AUTO_PLAY_BLIND_TAGS.has(definition.id);
 }
 
+/** Observed counter-based immediate payout for Handy, Garbage and Speed tags. Never invents unknown counters. */
+export function immediateMoneyTagIncome(state:GameStateV02,tagId:string|null):{dollars:number;label:string;counterNote:string}|null {
+ if(tagId==='tag_handy'){
+  const hands=value(state.skipTagTotals?.handsPlayed);
+  if(hands===null||hands<=0)return null;
+  return {dollars:hands,label:'Etiqueta manual',counterNote:`${hands} manos jugadas registradas`};
+ }
+ if(tagId==='tag_garbage'){
+  const discards=value(state.skipTagTotals?.unusedDiscards);
+  if(discards===null||discards<=0)return null;
+  return {dollars:discards,label:'Etiqueta de basura',counterNote:`${discards} descartes sin usar registrados`};
+ }
+ if(tagId==='tag_skip'){
+  const skips=value(value(state.observed.jokerContext)?.blindsSkipped);
+  if(skips===null)return null;
+  const total=skips+1;
+  return {dollars:5*total,label:'Etiqueta veloz',counterNote:`${total} saltos incluidos este`};
+ }
+ return null;
+}
+
 export interface ConfiguredSkipTagDecision {
  skip:boolean;
+ preferred?:'play'|'skip'|null;
+ status?:'conditional'|'tradeoff';
  reason:string;
  bossEstimate?:BlindSurvivalEstimate;
 }
 
 const value=<T>(fact:Fact<T>|undefined):T|null=>fact?.status==='known'?fact.value:null;
-const play=(reason:string):ConfiguredSkipTagDecision=>({skip:false,reason});
-const skip=(reason:string):ConfiguredSkipTagDecision=>({skip:true,reason});
+const play=(reason:string):ConfiguredSkipTagDecision=>({skip:false,preferred:'play',status:'conditional',reason});
+const skip=(reason:string):ConfiguredSkipTagDecision=>({skip:true,preferred:'skip',status:'conditional',reason});
+const tradeoff=(reason:string):ConfiguredSkipTagDecision=>({skip:false,preferred:null,status:'tradeoff',reason});
 const early=(blind:BlindInfo)=>blind.ante===1||blind.ante===2&&blind.kind==='small';
 const timingUnknown='Registra el ante y la ciega para saber si la etiqueta está en su ventana de salto.';
 
-function decideDouble(state:GameStateV02,blind:BlindInfo|null):ConfiguredSkipTagDecision {
+function decideDouble(state:GameStateV02,blind:BlindInfo|null,evaluate?:EvaluateBlindSurvival):ConfiguredSkipTagDecision {
+ // Only plan around a reward already visible on the upcoming Big Blind; never presume a future roll.
+ const upcoming=blind?.kind==='small'&&blind.ante<8?state.blindTags?.find(tag=>tag.ante===blind.ante&&tag.kind==='big'):undefined;
+ const nextTag=value(upcoming?.tag);
+ if(nextTag==='tag_investment'&&blind&&blind.ante<=2){
+  const boss=assessBossScore(state,evaluate);
+  if(boss.status==='sufficient'){
+   return {
+    ...skip(`Duplicar Inversión en la Grande visible aporta $${TAG_EFFECTS.investment.dollars*2} al vencer al jefe, y tu puntuación ya lo cubre.`),
+    ...(boss.estimate?{bossEstimate:boss.estimate}:{})
+   };
+  }
+ }
+ if(nextTag==='tag_voucher'&&blind&&blind.ante<8){
+  const budget=assessSkipBudget(state,'tag_voucher',45);
+  if(budget.skip){
+   return skip(`Duplicar el Vale visible en la Grande añade dos vales extra. ${budget.reason}`);
+  }
+ }
  if(value(state.observed.deckId)!=='anaglyph')return play('Double exige otro salto. Conserva el cobro y la tienda.');
  const tags=value(value(state.observed.jokerContext)?.tags);
  if(tags===null)return play('Confirma tus etiquetas dobles antes de decidir si te conviene acumular otra.');
- // Only plan around a reward already visible, and do not presume a future roll.
- const upcoming=blind?.kind==='small'?state.blindTags?.find(tag=>tag.ante===blind.ante&&tag.kind==='big'):undefined;
- const nextTag=value(upcoming?.tag);
  const doubles=tags.filter(tag=>tag==='tag_double').length;
  if(nextTag==='tag_negative'&&doubles===1&&blind&&blind.ante<8){
   return skip('Pasas a dos Double Tags para la Negativa visible en la siguiente ciega.');
@@ -59,20 +104,51 @@ function decideDouble(state:GameStateV02,blind:BlindInfo|null):ConfiguredSkipTag
  return play('Anaglifo gana una Double al vencer al jefe. Conserva la tienda hasta ver cómo aprovechar otra.');
 }
 
-/** User policy. No next-blind simulation or risk override for rules that only
- * depend on a tag, a recorded ante, or the number of Double Tags. */
+/** User policy. Explicit tag rules apply structural guards (such as Ante 8 Big Blind
+ * having no shop before the final boss) and reuse boss/budget projections where relevant. */
 export function decideConfiguredSkipTag(state:GameStateV02,blind:BlindInfo|null,tagId:string|null,evaluate?:EvaluateBlindSurvival):ConfiguredSkipTagDecision|null {
  if(!tagId||blind?.kind==='boss')return null;
  const tag=tagDefinition(tagId);
  if(!tag)return null;
+ if(blind?.ante===8&&blind.kind==='big'&&ANTE8_BIG_NO_SHOP_TAGS.has(tag.id)){
+  return play('En la Ciega grande del ante 8 no hay otra tienda antes del jefe final. Juega esta ciega.');
+ }
+ if(tag.id==='tag_handy'&&immediateMoneyTagIncome(state,'tag_handy')!==null){
+  // Defer to contextual cashflow comparison in guideBlindChoice when handsPlayed is observed.
+  return null;
+ }
  const fixed=Object.hasOwn(fixedPlayReasons,tag.id)?fixedPlayReasons[tag.id]:undefined;
  if(fixed)return play(fixed);
 
  switch(tag.id){
-  case 'tag_coupon':
+  case 'tag_coupon': {
    if(!blind)return play(timingUnknown);
-   return blind.ante<=2?skip('El Cupón hace gratis las cartas y los sobres iniciales de la próxima tienda.')
-    :play('El Cupón se reserva para los antes 1 y 2. Juega para conservar esta tienda.');
+   if(blind.ante>2)return play('El Cupón se reserva para los antes 1 y 2. Juega para conservar esta tienda.');
+   if(blind.ante===1&&blind.kind==='small')return skip('El Cupón hace gratis las cartas y los sobres iniciales de la próxima tienda.');
+   const boss=assessBossScore(state,evaluate);
+   if(boss.status==='sufficient'){
+    return {
+     ...skip(blind.kind==='big'
+      ?'Tu puntuación cubre al jefe; el Cupón hará gratis las cartas y sobres iniciales de la siguiente tienda.'
+      :'Tu puntuación cubre al jefe del ante 2; saltar lleva el Cupón a la tienda tras la Ciega grande.'),
+     ...(boss.estimate?{bossEstimate:boss.estimate}:{})
+    };
+   }
+   if(boss.status==='insufficient'){
+    return {
+     ...play(blind.kind==='big'
+      ?'Te falta puntuación para el jefe y el Cupón solo llegaría después de vencerlo. Juega para reforzarte en esta tienda.'
+      :'Te falta puntuación para el jefe del ante 2. Juega para conservar esta tienda intermedia.'),
+     ...(boss.estimate?{bossEstimate:boss.estimate}:{})
+    };
+   }
+   return {
+    ...tradeoff(blind.kind==='big'
+     ?'El Cupón llega tras el jefe. Registra el jefe para comprobar si puedes saltarla.'
+     :'El Cupón deja cartas y sobres gratis. Registra el jefe para valorar si saltarla.'),
+    ...(boss.estimate?{bossEstimate:boss.estimate}:{})
+   };
+  }
   case 'tag_buffoon':
    if(!blind)return play(timingUnknown);
    return early(blind)?skip('El Mega Bufón ofrece jokers para reforzarte antes de la siguiente ciega.')
@@ -85,11 +161,24 @@ export function decideConfiguredSkipTag(state:GameStateV02,blind:BlindInfo|null,
    if(!blind)return play(timingUnknown);
    return blind.ante===1&&blind.kind==='small'?skip('Un joker inusual gratis en la próxima tienda puede arrancar tu partida.')
     :play('Solo se salta por Uncommon en la Pequeña del ante 1. Conserva esta tienda.');
-  case 'tag_investment':
+  case 'tag_investment': {
+   if(!blind)return play(timingUnknown);
+   if(blind.ante>2)return play('La ventana de Inversión termina en el ante 2. Conserva esta tienda.');
+   const boss=assessBossScore(state,evaluate);
+   if(boss.status==='unknown'){
+    return {
+     ...tradeoff(`Inversión da $${TAG_EFFECTS.investment.dollars} al vencer al jefe. Registra el jefe para confirmar si tu equipo ya lo cubre.`),
+     ...(boss.estimate?{bossEstimate:boss.estimate}:{})
+    };
+   }
+   const decision=boss.status==='sufficient'
+    ?skip(`Tu puntuación alcanza para el jefe. Si lo vences, cobras $${TAG_EFFECTS.investment.dollars}.`)
+    :play(`Tu puntuación queda corta para el jefe. Refuérzate antes de buscar los $${TAG_EFFECTS.investment.dollars}.`);
+   return {...decision,...(boss.estimate?{bossEstimate:boss.estimate}:{})};
+  }
   case 'tag_holo': {
    if(!blind)return play(timingUnknown);
-   const investment=tag.id==='tag_investment';
-   if(!early(blind))return play(`La ventana de ${investment?'Inversión':'Holográfica'} termina en la Pequeña del ante 2. Conserva esta tienda.`);
+   if(!early(blind))return play('La ventana de Holográfica termina en la Pequeña del ante 2. Conserva esta tienda.');
    const boss=assessBossScore(state,evaluate);
    if(boss.status==='unknown'){
     const emptyJokers=value(state.observed.jokers)?.length===0;
@@ -98,14 +187,13 @@ export function decideConfiguredSkipTag(state:GameStateV02,blind:BlindInfo|null,
      ...(boss.estimate?{bossEstimate:boss.estimate}:{})
     };
    }
-   const decision=investment
-    ?boss.status==='sufficient'?skip(`Tu puntuación alcanza para el jefe. Si lo vences, cobras $${TAG_EFFECTS.investment.dollars}.`)
-     :play(`Tu puntuación queda corta para el jefe. Refuérzate antes de buscar los $${TAG_EFFECTS.investment.dollars}.`)
-    :boss.status==='insufficient'?skip(blind.kind==='big'
-     ?'Te falta puntuación para el jefe. La edición de +10 multi llega en la tienda después del jefe.'
-     :'Te falta puntuación para el jefe. La edición holográfica aporta +10 multi en la próxima tienda.')
-     :play('Tu puntuación alcanza para el jefe. Juega para conservar el cobro y la tienda.');
-   return {...decision,...(boss.estimate?{bossEstimate:boss.estimate}:{})};
+   if(boss.status==='insufficient'){
+    const decision=blind.kind==='big'
+     ?play('Te falta puntuación para el jefe y la edición holográfica solo llegaría después de vencerlo. Juega para reforzarte en esta tienda.')
+     :skip('Te falta puntuación para el jefe. La edición holográfica aporta +10 multi en la próxima tienda.');
+    return {...decision,...(boss.estimate?{bossEstimate:boss.estimate}:{})};
+   }
+   return {...play('Tu puntuación alcanza para el jefe. Juega para conservar el cobro y la tienda.'),...(boss.estimate?{bossEstimate:boss.estimate}:{})};
   }
   case 'tag_voucher':
   case 'tag_d_six':
@@ -129,7 +217,7 @@ export function decideConfiguredSkipTag(state:GameStateV02,blind:BlindInfo|null,
     :play(`Tienes ${doubles} Double Tags. Negativa requiere al menos dos para recomendar el salto.`);
   }
   case 'tag_double':
-   return decideDouble(state,blind);
+   return decideDouble(state,blind,evaluate);
   default:
    return null;
  }
