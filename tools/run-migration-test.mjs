@@ -1,4 +1,4 @@
-import {openWorkspace,reloadWorkspace,openRecordTools} from './workspace-navigation.mjs';
+import {openWorkspace,reloadWorkspace,openRecordTools,keepWriterIn} from './workspace-navigation.mjs';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
 import {spawn} from 'node:child_process';
@@ -94,7 +94,7 @@ try{
   pass('migration-'+failure+'-quota-failure','Failure '+failure+' leaves exact active confirmed-1 recoverable; explicit retry succeeds',{originalActiveBytesPreserved:true,retrySchema:'confirmed-2'});
  }
 
- const locking=await session();await load(locking.p,fixture());const writerBefore=await raw(locking.p);const second=await locking.context.newPage();second.on('pageerror',e=>pageErrors.push(e.message));await openWorkspace(second,new URL('#table',origin).href);await second.waitForFunction(()=>document.querySelector('#ownership')?.textContent.includes('Modo lectura'));await go(second,'archive');assert.equal(await second.locator('#run-migrate').isDisabled(),true);assert.equal(await raw(second),writerBefore);const locks=await second.evaluate(()=>navigator.locks.query());assert.ok(locks.held.some(x=>x.name==='balatro-advisor-confirmed-writer-v1'));
+ const locking=await session();await load(locking.p,fixture());const writerBefore=await raw(locking.p);const second=await locking.context.newPage();second.on('pageerror',e=>pageErrors.push(e.message));await openWorkspace(second,new URL('#table',origin).href);await keepWriterIn(locking.p,second);await go(second,'archive');assert.equal(await second.locator('#run-migrate').isDisabled(),true);assert.equal(await raw(second),writerBefore);const locks=await second.evaluate(()=>navigator.locks.query());assert.ok(locks.held.some(x=>x.name==='balatro-advisor-confirmed-writer-v1'));
  await migrate(locking.p);await second.waitForFunction(k=>JSON.parse(localStorage.getItem(k)).schemaVersion==='confirmed-2',key);assert.equal((await record(second)).schemaVersion,'confirmed-2');assert.match(await second.locator('#ownership').textContent(),/Modo lectura/);await locking.context.close();
  pass('same-key-same-writer-lock','Read-only tab cannot migrate; existing writer lock name and active key remain stable and V2 change is received',{activeKey:key,lock:'balatro-advisor-confirmed-writer-v1',readonlyMigrationDisabled:true});
 

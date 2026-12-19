@@ -105,66 +105,44 @@ try{
  pass('continue-routes-legacy-run-to-archive-without-writing');await resume.context.close();
 
  const access=(page,text)=>page.waitForFunction(text=>document.querySelector('#ownership')?.textContent.includes(text),text);
- const storage=async page=>{await page.evaluate(()=>location.hash='archive');await page.locator('.storage-status > summary').click();};
+ const storage=async page=>{await page.evaluate(()=>location.hash='archive');if(!await page.locator('.storage-status').evaluate(e=>e.open))await page.locator('.storage-status > summary').click();};
  const transfer=await session({saved:fixture});
- const pending=await transfer.context.newPage();pending.on('pageerror',e=>report.pageErrors.push(e.message));
- await pending.goto(origin);await access(pending,'Modo lectura');await setup(pending);
- assert.equal(await pending.locator('#setup-play').isDisabled(),true);
- await pending.locator('#setup-tab-continue').click();assert.equal(await pending.locator('#setup-play').isEnabled(),true);
- assert.equal(await raw(pending),fixture,'A competing tab can consult the saved run without acquiring its writer');
- await storage(pending);await pending.getByRole('button',{name:'Solicitar control'}).click();await access(pending,'Esperando control');
- await pending.evaluate(()=>location.hash='setup');await pending.locator('#run-setup').waitFor({state:'visible'});
- await deck(pending,'yellow');await pending.locator('#setup-seeded').check();await pending.locator('#setup-seed').fill('LOCK-TRANSFER');
- assert.equal(await pending.locator('#setup-play').isDisabled(),true);assert.match(await pending.locator('#setup-error').innerText(),/Esperando/);
- assert.deepEqual(await pending.evaluate(async()=>{const {held,pending}=await navigator.locks.query();return {held:held.length,queued:pending.length};}),{held:1,queued:1});
- await transfer.page.close();await access(pending,'Esta pestaña tiene');
- assert.equal(await pending.locator('#setup-play').isEnabled(),true);
- assert.equal(await pending.locator('#setup-error').textContent(),'');
- assert.equal(await pending.locator('#setup-deck-dots input:checked').inputValue(),'yellow');
- assert.equal(await pending.locator('#setup-seed').inputValue(),'LOCK-TRANSFER');
- assert.equal(await raw(pending),fixture);await start(pending);
- assert.equal((await current(pending)).state.seed,'LOCK-TRANSFER');assert.equal(await writes(pending),1);
- pass('an-open-setup-follows-a-writer-handoff-and-preserves-the-draft');await transfer.context.close();
-
- const returning=await session({saved:fixture});
- const reader=await returning.context.newPage();reader.on('pageerror',e=>report.pageErrors.push(e.message));
- await reader.goto(origin);await access(reader,'Modo lectura');await setup(reader);
- await reader.evaluate(()=>window.dispatchEvent(new Event('focus')));await access(reader,'Modo lectura');
- assert.equal(await reader.locator('#setup-play').isDisabled(),true);
- await returning.page.close();await reader.evaluate(()=>window.dispatchEvent(new Event('focus')));await access(reader,'Esta pestaña tiene');
- assert.equal(await reader.locator('#setup-play').isEnabled(),true);
- await storage(reader);await reader.getByRole('button',{name:'Liberar control'}).click();
- await reader.evaluate(()=>location.hash='setup');await reader.locator('#run-setup').waitFor({state:'visible'});
- await reader.evaluate(()=>window.dispatchEvent(new Event('focus')));await access(reader,'Modo lectura');
- assert.equal(await reader.locator('#setup-play').isDisabled(),true);
- assert.equal(await reader.evaluate(async()=>(await navigator.locks.query()).held.length),0);
- assert.equal(await raw(reader),fixture);assert.equal(await writes(reader),0);
- pass('returning-to-a-tab-retries-without-stealing-or-overriding-a-deliberate-release');await returning.context.close();
-
- const takeover=await session({saved:fixture});
- const second=await takeover.context.newPage();second.on('pageerror',e=>report.pageErrors.push(e.message));
- await second.goto(origin);await access(second,'Modo lectura');await setup(second);
+ const second=await transfer.context.newPage();second.on('pageerror',e=>report.pageErrors.push(e.message));
+ await second.goto(origin);await access(second,'Esta pestaña tiene');await access(transfer.page,'Modo lectura');
+ await setup(second);
+ assert.equal(await second.locator('#setup-play').isEnabled(),true,'A newly opened tab immediately gets writer control without extra buttons');
+ assert.equal(await second.locator('#setup-error').textContent(),'');
+ await deck(second,'yellow');await second.locator('#setup-seeded').check();await second.locator('#setup-seed').fill('LOCK-TRANSFER');
+ // Focusing the first tab transfers control back cleanly while preserving the draft in the second tab.
+ await transfer.page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+ await access(transfer.page,'Esta pestaña tiene');await access(second,'Modo lectura');
  assert.equal(await second.locator('#setup-play').isDisabled(),true);
- assert.equal(await second.locator('#setup-take-control').isVisible(),true,'Setup offers an inline button to take writer control');
- assert.equal(await writes(second),0);
- await second.locator('#setup-take-control').click();
- await access(second,'Esta pestaña tiene');
- await access(takeover.page,'Modo lectura');
+ await second.locator('#setup-tab-continue').click();assert.equal(await second.locator('#setup-play').isEnabled(),true);
+ await second.locator('#setup-tab-new').click();
+ assert.equal(await raw(second),fixture,'Tab handoffs never write to storage');
+ // Returning focus to the second tab restores control automatically and preserves its draft.
+ await second.evaluate(()=>window.dispatchEvent(new Event('focus')));
+ await access(second,'Esta pestaña tiene');await access(transfer.page,'Modo lectura');
  assert.equal(await second.locator('#setup-play').isEnabled(),true);
  assert.equal(await second.locator('#setup-error').textContent(),'');
- assert.equal(await second.locator('#setup-take-control').isVisible(),false);
- assert.equal(await raw(second),fixture,'Taking control does not mutate stored bytes');
- assert.equal(await writes(second),0);
+ assert.equal(await second.locator('#setup-deck-dots input:checked').inputValue(),'yellow');
+ assert.equal(await second.locator('#setup-seed').inputValue(),'LOCK-TRANSFER');
+ assert.equal(await raw(second),fixture);assert.equal(await writes(second),0);
  await start(second);
- assert.equal(await writes(second),1);
- // Returning to the first tab on #blind shows the read-only banner and allows one-click takeover back.
- await takeover.page.evaluate(()=>location.hash='blind');
- await takeover.page.locator('#blind-readonly-banner').waitFor({state:'visible'});
- await takeover.page.locator('#blind-take-control').click();
- await access(takeover.page,'Esta pestaña tiene');
- await access(second,'Modo lectura');
- await takeover.page.locator('#blind-readonly-banner').waitFor({state:'hidden'});
- pass('inline-take-control-transfers-writer-cleanly-from-setup-and-blind');await takeover.context.close();
+ assert.equal((await current(second)).state.seed,'LOCK-TRANSFER');assert.equal(await writes(second),1);
+ pass('active-tab-automatically-takes-control-and-preserves-open-setup-draft');await transfer.context.close();
+
+ const deliberate=await session({saved:fixture}),dp=deliberate.page;
+ await storage(dp);await dp.getByRole('button',{name:'Liberar control'}).click();await access(dp,'Modo lectura');
+ await dp.evaluate(()=>location.hash='setup');await dp.locator('#run-setup').waitFor({state:'visible'});
+ await dp.evaluate(()=>window.dispatchEvent(new Event('focus')));await access(dp,'Modo lectura');
+ assert.equal(await dp.locator('#setup-play').isDisabled(),true);
+ assert.equal(await dp.evaluate(async()=>(await navigator.locks.query()).held.length),0);
+ assert.equal(await raw(dp),fixture);assert.equal(await writes(dp),0);
+ await storage(dp);await dp.getByRole('button',{name:'Solicitar control'}).click();await access(dp,'Esta pestaña tiene');
+ await dp.evaluate(()=>location.hash='setup');await dp.locator('#run-setup').waitFor({state:'visible'});
+ assert.equal(await dp.locator('#setup-play').isEnabled(),true);
+ pass('deliberate-release-remains-readonly-until-requested');await deliberate.context.close();
 
  for(const viewport of [{width:844,height:390},{width:390,height:844},{width:568,height:320}]){
   const mobile=await session({viewport}),m=mobile.page;await setup(m);await deck(m,'blue');await m.locator('#setup-seeded').check();await m.locator('#setup-seed').fill('MOBILE');

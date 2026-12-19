@@ -1,4 +1,4 @@
-import {openWorkspace,reloadWorkspace} from './workspace-navigation.mjs';
+import {openWorkspace,reloadWorkspace,keepWriterIn} from './workspace-navigation.mjs';
 import assert from 'node:assert/strict';
 import {chromium,firefox} from 'playwright';
 import {mkdir,writeFile,readFile} from 'node:fs/promises';
@@ -79,18 +79,18 @@ try{
     await page.evaluate(()=>Storage.prototype.setItem=window.originalSetItem);await reloadWorkspace(page);await page.waitForFunction(()=>document.querySelector('#ownership').textContent.includes('Esta pestaña tiene'));
   });
   const second=await context.newPage();second.on('pageerror',e=>errors.push(e.message));
-  await check('dos pestañas: exclusión real, solicitud en espera, liberación y nuevo propietario',async()=>{
-    await openWorkspace(second,new URL('#table',base).href);await second.waitForFunction(()=>document.querySelector('#ownership').textContent.includes('Modo lectura'));
+  await check('dos pestañas: exclusión real, cesión automática al enfocar y nuevo propietario',async()=>{
+    await openWorkspace(second,new URL('#table',base).href);await keepWriterIn(page,second);
     await go(second,'archive');assert.equal(await second.getByRole('button',{name:'Guardar actualización que transcribí'}).isDisabled(),true);
-    await storage(second);await second.getByRole('button',{name:'Solicitar control'}).click();await second.waitForFunction(()=>document.querySelector('#ownership').textContent.includes('Esperando control'));
-    const locks=await second.evaluate(()=>navigator.locks.query());assert.equal(locks.held.length,1);assert.equal(locks.pending.length,1);
-    await storage(page);await page.getByRole('button',{name:'Liberar control'}).click();await second.waitForFunction(()=>document.querySelector('#ownership').textContent.includes('Esta pestaña tiene'));
+    await storage(second);await second.getByRole('button',{name:'Solicitar control'}).click();await second.waitForFunction(()=>document.querySelector('#ownership').textContent.includes('Esta pestaña tiene'));
+    await page.waitForFunction(()=>document.querySelector('#ownership').textContent.includes('Modo lectura'));
+    const locks=await second.evaluate(()=>navigator.locks.query());assert.equal(locks.held.length,1);assert.equal(locks.pending.length,0);
     await go(page,'archive');assert.equal(await page.getByRole('button',{name:'Guardar actualización que transcribí'}).isDisabled(),true);
     await go(second,'table');const before=await raw(second);await second.locator('#money').fill('6');assert.equal(await raw(second),before);await second.locator('#money').press('Tab');await revision(second,observationCount+4);
     await page.waitForFunction(()=>document.querySelector('#money').value==='6');assert.equal((await state(page)).state.revision,observationCount+4);
   });
   await check('cierre del escritor libera bloqueo y permite continuar',async()=>{
-    await storage(page);await page.getByRole('button',{name:'Solicitar control'}).click();await second.close();await page.waitForFunction(()=>document.querySelector('#ownership').textContent.includes('Esta pestaña tiene'));
+    await second.close();await page.evaluate(()=>window.dispatchEvent(new Event('focus')));await page.waitForFunction(()=>document.querySelector('#ownership').textContent.includes('Esta pestaña tiene'));
     assert.equal((await page.evaluate(()=>navigator.locks.query())).held.length,1);
   });
   await check('demostración independiente sin escritura y revisión visual escritorio/móvil emulado',async()=>{

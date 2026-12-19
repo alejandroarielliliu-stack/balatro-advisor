@@ -1,4 +1,4 @@
-import {openWorkspace,reloadWorkspace} from './workspace-navigation.mjs';
+import {openWorkspace,reloadWorkspace,keepWriterIn} from './workspace-navigation.mjs';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
 import {spawn} from 'node:child_process';
@@ -176,7 +176,7 @@ try{
  assert.equal(await v.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
  await v.screenshot({path:dir+'/mobile-hand-picker.png',fullPage:false});await saveHand(v);
  content=entries((await record(v)).state);before=await raw(v);await clickTarget(v,content[0].entryId,'8S');assert.equal(await v.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);await panel(v).screenshot({path:dir+'/mobile-preview.png'});await v.screenshot({path:dir+'/mobile-page.png',fullPage:false});await choice(v,content[0].entryId).click();assert.equal(await v.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);await v.screenshot({path:dir+'/mobile-confirmation.png',fullPage:false});await v.locator('#dialog-cancel').click();assert.equal(await raw(v),before);
- const reader=await mobile.context.newPage();watch(reader);await openWorkspace(reader,new URL('#archive',origin.href).href);await reader.waitForFunction(()=>document.querySelector('#ownership')?.textContent.includes('Modo lectura'));await panel(reader).waitFor({state:'visible'});await clickTarget(reader,content[0].entryId,'8S');assert.match(await reader.locator(`[data-pack-entry="${content[0].entryId}"] .tarot-preview`).innerText(),/Acero/);assert.equal(await choice(reader,content[0].entryId).isDisabled(),true);assert.equal(await reader.locator('#pack-skip').isDisabled(),true);assert.equal(await reader.locator('#pack-hand-open').isDisabled(),true);assert.equal(await raw(reader),before);
+ const reader=await mobile.context.newPage();watch(reader);await openWorkspace(reader,new URL('#archive',origin.href).href);await keepWriterIn(v,reader);await panel(reader).waitFor({state:'visible'});await clickTarget(reader,content[0].entryId,'8S');assert.match(await reader.locator(`[data-pack-entry="${content[0].entryId}"] .tarot-preview`).innerText(),/Acero/);assert.equal(await choice(reader,content[0].entryId).isDisabled(),true);assert.equal(await reader.locator('#pack-skip').isDisabled(),true);assert.equal(await reader.locator('#pack-hand-open').isDisabled(),true);assert.equal(await raw(reader),before);
  pass('mobile390-readonly-target-preview-no-writes',{mobileOverflow:false,readerPreview:true,readerWritesAllowed:false,physicalAndroid:false},{mobileOverflow:false,readerPreview:true,readerWritesAllowed:false,physicalAndroid:false});await mobile.context.close();
 
  assert.equal(report.cases.length,10);assert.deepEqual(report.pageErrors,[]);report.status='passed';await writeFile(dir+'/report.json',JSON.stringify(report,null,2)+'\n');console.log('PASS Arcana',report.cases.length,'browser groups; synthetic observations, not gameplay');

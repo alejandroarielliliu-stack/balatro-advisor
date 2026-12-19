@@ -1,4 +1,4 @@
-import {openWorkspace,reloadWorkspace} from './workspace-navigation.mjs';
+import {openWorkspace,reloadWorkspace,keepWriterIn} from './workspace-navigation.mjs';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
 import {spawn} from 'node:child_process';
@@ -106,7 +106,7 @@ try{
  pass('unknown-hand-abstains-without-inventing-targets',{recommendation:'abstain',suggestedTargets:0,realHand:'unknown',writes:0},{recommendation:'abstain',suggestedTargets:0,realHand:(await record(n)).state.phaseData.context.heldCardIds.status,writes:0});await unknownSession.context.close();
 
  // 7. A read-only second tab may inspect/select projections but not confirm.
- const owner=await session(),o=owner.page;before=await raw(o);const reader=await owner.context.newPage();watch(reader);await openWorkspace(reader,new URL('#archive',origin.href).href);await reader.waitForFunction(()=>document.querySelector('#ownership')?.textContent.includes('Modo lectura'));await panel(reader).waitFor({state:'visible'});await suggest(reader,'chariot');assert.equal(await choice(reader,'chariot').isDisabled(),true);assert.equal(await reader.locator('#pack-skip').isDisabled(),true);assert.equal(await raw(reader),before);assert.equal(await writes(reader),0);
+ const owner=await session(),o=owner.page;before=await raw(o);const reader=await owner.context.newPage();watch(reader);await openWorkspace(reader,new URL('#archive',origin.href).href);await keepWriterIn(o,reader);await panel(reader).waitFor({state:'visible'});await suggest(reader,'chariot');assert.equal(await choice(reader,'chariot').isDisabled(),true);assert.equal(await reader.locator('#pack-skip').isDisabled(),true);assert.equal(await raw(reader),before);assert.equal(await writes(reader),0);
  pass('readonly-tab-can-compare-without-real-action',{suggestionSelectable:true,confirmationAllowed:false,writes:0},{suggestionSelectable:true,confirmationAllowed:false,writes:0});await owner.context.close();
 
  // 8. 390px is desktop mobile emulation, not a physical Android assertion.

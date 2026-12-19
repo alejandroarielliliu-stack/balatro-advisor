@@ -50,3 +50,11 @@ export async function reloadWorkspace(page,options){
  if(recordToolsOpen)await openRecordTools(page);
  return response;
 }
+
+/** Newly opened tabs automatically take writer control; focusing `owner` hands it back so `reader` stays read-only. */
+export async function keepWriterIn(owner,reader){
+ await reader.waitForFunction(()=>document.querySelector('#ownership')?.textContent.includes('Esta pestaña tiene'));
+ await owner.evaluate(()=>window.dispatchEvent(new Event('focus')));
+ await owner.waitForFunction(()=>document.querySelector('#ownership')?.textContent.includes('Esta pestaña tiene'));
+ await reader.waitForFunction(()=>document.querySelector('#ownership')?.textContent.includes('Modo lectura'));
+}

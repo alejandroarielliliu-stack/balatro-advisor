@@ -1,4 +1,4 @@
-import {openWorkspace,reloadWorkspace,openRecordTools} from './workspace-navigation.mjs';
+import {openWorkspace,reloadWorkspace,openRecordTools,keepWriterIn} from './workspace-navigation.mjs';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
 import {spawn} from 'node:child_process';
@@ -138,7 +138,7 @@ try{
 
  // 10. A genuine second tab is read-only, and an unrelated empty profile does
  // not infer that typing money meant starting or continuing a real run.
- const owner=await session(),reader=await owner.context.newPage();watch(reader);await openWorkspace(reader,new URL('#table',origin.href).href);await reader.waitForFunction(()=>document.querySelector('#ownership')?.textContent.includes('Modo lectura'));await go(reader,'table');await shelf(reader);before=await raw(owner.page);count=await writes(reader);if(!await reader.locator('#money').isDisabled()){await editMoney(reader,33);await reader.locator('#basic-save-status').waitFor({state:'visible'});}assert.equal(await raw(owner.page),before);assert.equal(await writes(reader),count);await reader.close();await owner.context.close();
+ const owner=await session(),reader=await owner.context.newPage();watch(reader);await openWorkspace(reader,new URL('#table',origin.href).href);await keepWriterIn(owner.page,reader);await go(reader,'table');await shelf(reader);before=await raw(owner.page);count=await writes(reader);if(!await reader.locator('#money').isDisabled()){await editMoney(reader,33);await reader.locator('#basic-save-status').waitFor({state:'visible'});}assert.equal(await raw(owner.page),before);assert.equal(await writes(reader),count);await reader.close();await owner.context.close();
  const emptyContext=await browser.newContext(),empty=await emptyContext.newPage();watch(empty);await openWorkspace(empty,new URL('#table',origin.href).href);await ready(empty);await go(empty,'table');await editMoney(empty,19);assert.equal(await raw(empty),null);await emptyContext.close();
  pass('reader-and-uninitialized-run-cannot-autosave',{readerWrites:0,initializesOnTyping:false},{readerWrites:0,initializesOnTyping:false});
 

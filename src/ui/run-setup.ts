@@ -94,11 +94,7 @@ export function mountRunSetup(menu:HTMLElement,bridge:RunStartBridge){
  const play=el('button','JUGAR','setup-play');play.id='setup-play';play.type='button';
  const back=el('a','Volver','setup-back');back.id='setup-back';back.href='#menu';
  const error=el('p','','setup-error');error.id='setup-error';error.setAttribute('role','alert');
- const takeControl=el('button','Usar aquí','setup-take-control');takeControl.id='setup-take-control';takeControl.type='button';takeControl.hidden=true;
- takeControl.setAttribute('aria-label','Usar esta pestaña para guardar la partida');
- takeControl.onclick=()=>bridge.takeControl?.();
- const notice=el('div','','setup-notice');notice.append(error,takeControl);
- const actions=el('div','','setup-start-row');actions.append(seedToggle,play);panel.append(tabs,content,actions,back,notice);
+ const actions=el('div','','setup-start-row');actions.append(seedToggle,play);panel.append(tabs,content,actions,back,error);
  let open=false,tab:Tab='new',deck=0,stake=0,initialized=false,starting=false,pasteRevision=0;
  seed.oninput=()=>{pasteRevision++;if(!play.disabled)error.textContent='';};
  paste.onclick=async()=>{
@@ -126,8 +122,7 @@ export function mountRunSetup(menu:HTMLElement,bridge:RunStartBridge){
  let renderedSnapshot='';
  function refreshNewPlay(snapshot:RunStartSnapshot){
   const limitation=!deckDefinition(decks[deck]![0])?'Esta baraja todavía no permite iniciar una partida.':runStartBlocker(snapshot);
-  const canTakeControl=Boolean(bridge.takeControl&&!snapshot.writable&&snapshot.writeSupported&&!snapshot.loadFailed&&!snapshot.dirty);
-  play.disabled=!!limitation;error.textContent=limitation??'';takeControl.hidden=!canTakeControl;play.setAttribute('aria-describedby','setup-error');
+  play.disabled=!!limitation;error.textContent=limitation??'';play.setAttribute('aria-describedby','setup-error');
  }
  function refresh(){
   if(!open||tab==='challenges')return;
@@ -137,7 +132,7 @@ export function mountRunSetup(menu:HTMLElement,bridge:RunStartBridge){
   else render(snapshot);
  }
  function render(snapshot=bridge.snapshot()){
-  pasteRevision++;renderedSnapshot=snapshotKey(snapshot);error.textContent='';takeControl.hidden=true;
+  pasteRevision++;renderedSnapshot=snapshotKey(snapshot);error.textContent='';
   for(const [id,b] of buttons){const active=id===tab;b.setAttribute('aria-selected',String(active));b.tabIndex=active?0:-1;}content.setAttribute('aria-labelledby','setup-tab-'+tab);
   fresh.hidden=tab!=='new';summary.hidden=tab==='new';seedToggle.hidden=tab!=='new';
   seedRow.hidden=!seeded.checked;seed.disabled=!seeded.checked;

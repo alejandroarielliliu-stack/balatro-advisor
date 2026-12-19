@@ -45,8 +45,36 @@ export class WriterLock {
     if(!this.automatic || !this.supported || this.owned || this.waiting)return;
     const generation=++this.generation;
     this.waiting=true;this.pending=new AbortController();this.changed();
-    const options:LockOptions=wait ? {mode:'exclusive',signal:this.pending.signal} : {mode:'exclusive',ifAvailable:true};
-    void navigator.locks.request(LOCK_NAME,options,async lock=>{
+    void navigator.locks.request(LOCK_NAME,{mode:'exclusive',ifAvailable:true},async lock=>{
+      if(generation!==this.generation)return;
+      this.clearStealTimer();
+      this.waiting=false;this.pending=null;
+      if(!lock){
+        // Another tab currently holds the lock: automatically hand control over to this active tab.
+        this.takeOver();
+        return;
+      }
+      await new Promise<void>(resolve=>{
+        this.releaseCurrent=resolve;
+        this.owned=true;this.changed();
+      });
+      if(generation===this.generation){this.owned=false;this.releaseCurrent=null;this.changed();}
+    }).catch(()=>{if(generation===this.generation){this.clearStealTimer();this.waiting=false;this.pending=null;this.releaseCurrent=null;this.owned=false;this.changed();}});
+  }
+  /** Cooperative transfer: asks any previous writer tab to yield cleanly via BroadcastChannel,
+   * falling back to Web Locks `steal: true` if that tab is frozen/unresponsive. */
+  private takeOver(){
+    if(!this.automatic || !this.supported || this.owned || this.waiting)return;
+    const generation=++this.generation;
+    this.waiting=true;this.pending=new AbortController();this.changed();
+    this.broadcast({type:'takeover-request',from:this.tabId});
+    this.clearStealTimer();
+    this.stealTimer=setTimeout(()=>{
+      this.stealTimer=null;
+      if(generation!==this.generation||this.owned||!this.waiting)return;
+      this.steal();
+    },250);
+    void navigator.locks.request(LOCK_NAME,{mode:'exclusive',signal:this.pending.signal},async lock=>{
       if(generation!==this.generation)return;
       this.clearStealTimer();
       this.waiting=false;this.pending=null;
@@ -57,21 +85,6 @@ export class WriterLock {
       });
       if(generation===this.generation){this.owned=false;this.releaseCurrent=null;this.changed();}
     }).catch(()=>{if(generation===this.generation){this.clearStealTimer();this.waiting=false;this.pending=null;this.releaseCurrent=null;this.owned=false;this.changed();}});
-  }
-  /** Explicit user-initiated transfer: asks any active writer tab to yield cleanly,
-   * falling back to Web Locks `steal: true` only if the previous tab is frozen/unresponsive. */
-  takeOver(){
-    if(!this.supported || this.owned)return;
-    this.automatic=true;
-    this.broadcast({type:'takeover-request',from:this.tabId});
-    if(!this.waiting)this.acquire(true);
-    const generation=this.generation;
-    this.clearStealTimer();
-    this.stealTimer=setTimeout(()=>{
-      this.stealTimer=null;
-      if(generation!==this.generation||this.owned||!this.waiting)return;
-      this.steal();
-    },300);
   }
   private steal(){
     if(!this.supported||this.owned)return;

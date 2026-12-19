@@ -1,4 +1,4 @@
-import {openWorkspace,reloadWorkspace,openRecordTools} from './workspace-navigation.mjs';
+import {openWorkspace,reloadWorkspace,openRecordTools,keepWriterIn} from './workspace-navigation.mjs';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
 import {spawn} from 'node:child_process';
@@ -324,7 +324,7 @@ try{
  const writer=await session(),writerId=await add(writer.page);
  before=await raw(writer.page);
  const reader=await writer.context.newPage();watch(reader);await openWorkspace(reader,new URL('#table',origin.href).href);
- await reader.waitForFunction(()=>document.querySelector('#ownership')?.textContent.includes('Modo lectura'));
+ await keepWriterIn(writer.page,reader);
  await go(reader,'table');await hydrated(reader);await tile(reader,writerId).waitFor();
  count=await writes(reader);await openVoucher(reader,writerId);
  assert.equal(await reader.locator(`[data-voucher-confirm="${writerId}"]`).isDisabled(),true);

@@ -28,14 +28,12 @@ export interface RunStartBridge {
   /** null means accepted/pending confirmation; onStarted runs only after save. */
   requestStart(request:RunStartRequest,onStarted:()=>void):string|null;
   exportCurrent():void;
-  takeControl?():void;
 }
 export interface RunStartDependencies {
   context():RunStartContext;
   save(state:GameStateV02,expectedRaw:string|null,replacing:boolean):boolean;
   confirmStart(options:{replacing:boolean;profileRequired:boolean},confirm:(profileConfirmed:boolean)=>boolean):void;
   exportCurrent():void;
-  takeControl?():void;
   reportError(text:string):void;
   error():string;
   runId():string;
@@ -47,7 +45,7 @@ export function runStartBlocker(context:RunStartSnapshot):string|null {
   if(context.dirty)return 'Hay una transcripción pendiente. Termínala o recarga antes de iniciar otra partida.';
   if(!context.writeSupported)return 'Este navegador no permite guardar partidas en esta página.';
   if(context.writePending)return 'Esperando el control de escritura de esta partida.';
-  if(!context.writable)return 'Modo lectura: otra pestaña tiene el control.';
+  if(!context.writable)return 'Esta pestaña está en modo de lectura. Solicita el control en Registro.';
   return null;
 }
 
@@ -81,7 +79,6 @@ export function createRunStartBridge(dependencies:RunStartDependencies):RunStart
       if(context.record&&!request.replaceConfirmed||!request.profileConfirmed){dependencies.confirmStart({replacing:context.record!==null,profileRequired:!request.profileConfirmed},save);return null;}
       return save(true)?null:dependencies.error()||'No se pudo guardar la nueva partida. La copia anterior se conserva.';
     },
-    exportCurrent:()=>dependencies.exportCurrent(),
-    ...(dependencies.takeControl?{takeControl:()=>dependencies.takeControl?.()}:{})
+    exportCurrent:()=>dependencies.exportCurrent()
   };
 }

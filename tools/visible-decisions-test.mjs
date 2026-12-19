@@ -1,4 +1,4 @@
-import {openWorkspace,openRecordTools} from './workspace-navigation.mjs';
+import {openWorkspace,openRecordTools,keepWriterIn} from './workspace-navigation.mjs';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
 import {spawn} from 'node:child_process';
@@ -57,7 +57,7 @@ try{
 
  const full=await session('DV-SHOP-03');await shelf(full.p);assert.equal(await row(full.p,'buy:abstract').getAttribute('data-operation-status'),'illegal');assert.match(await row(full.p,'buy:abstract').innerText(),/espacio|hueco/i);assert.equal(await row(full.p,'replace:abstract:owned-joker').getAttribute('data-operation-status'),'provisional');await full.context.close();
  const partial=await session('DV-SHOP-05');await shelf(partial.p);before=await raw(partial.p);count=await writes(partial.p);assert.equal(await row(partial.p,'buy:joker').locator('.comparison-after').innerText(),'—');assert.equal(await row(partial.p,'buy:abstract').locator('.comparison-after').innerText(),'$16');
- const reader=await partial.context.newPage();await openWorkspace(reader,new URL('#table',origin).href);await reader.waitForFunction(()=>document.querySelector('#ownership')?.textContent.includes('Modo lectura'));await shelf(reader);await open(reader,'buy:abstract');assert.equal(await reader.locator('#shop-alternative-confirm').isDisabled(),true);await unchanged(partial.p,before,count);await reader.close();await partial.context.close();
+ const reader=await partial.context.newPage();await openWorkspace(reader,new URL('#table',origin).href);await keepWriterIn(partial.p,reader);await shelf(reader);await open(reader,'buy:abstract');assert.equal(await reader.locator('#shop-alternative-confirm').isDisabled(),true);await unchanged(partial.p,before,count);await reader.close();await partial.context.close();
  pass('full-slots-and-unknown-price-limit-only-affected-branches-reader-can-consult');
 
  const failed=await session('DV-SHOP-02');await shelf(failed.p);before=await raw(failed.p);await open(failed.p,'sell:owned-green');await failed.p.locator('#shop-alternative-confirm').click();await failed.p.locator('#performed').check();await failed.p.evaluate(()=>window.__failVisibleSave=true);await failed.p.locator('#dialog-accept').click();assert.equal(await raw(failed.p),before);assert.equal(await failed.p.locator('#confirmation').isVisible(),true);await failed.p.locator('#dialog-cancel').click();await failed.p.evaluate(()=>window.__failVisibleSave=false);

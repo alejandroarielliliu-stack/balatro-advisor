@@ -829,7 +829,10 @@ try{
  await openOffer(c,redOffer.offerId);await c.locator('#shop-joker-counters').click();assert.equal(await c.locator('[data-counter="mult"]').inputValue(),'9');await c.locator('.shop-joker-cancel-modifier').click();
  await closeInline(c);assert.equal(await raw(c),customizedRaw,'Canceling a counter edit leaves the saved offer unchanged');
  const reader=await customized.context.newPage();reader.on('pageerror',error=>report.pageErrors.push(error.message));await reader.goto(origin);
- await reader.waitForFunction(()=>location.hash==='#menu'&&document.querySelector('#ownership')?.textContent.includes('Modo lectura'));
+ await reader.waitForFunction(()=>location.hash==='#menu'&&document.querySelector('#ownership')?.textContent.includes('Esta pestaña tiene'));
+ await c.evaluate(()=>window.dispatchEvent(new Event('focus')));
+ await c.waitForFunction(()=>document.querySelector('#ownership')?.textContent.includes('Esta pestaña tiene'));
+ await reader.waitForFunction(()=>document.querySelector('#ownership')?.textContent.includes('Modo lectura'));
  await continueRun(reader);await openOffer(reader,redOffer.offerId);
  for(const id of ['shop-joker-edition','shop-joker-stickers','shop-joker-counters','game-shop-buy','game-shop-remove'])assert.equal(await activeEditor(reader).locator('#'+id).isDisabled(),true,'Reader cannot '+id);
  assert.equal(await raw(reader),customizedRaw);await closeInline(reader);await reader.close();
