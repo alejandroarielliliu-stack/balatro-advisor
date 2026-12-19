@@ -151,6 +151,7 @@ function updateOwnership(){
   const badge=document.querySelector('.local-badge');if(badge)badge.textContent=lock.owned?'● Local':'◌ Solo lectura';
   area.append(node('span',!lock.supported?'Solo lectura: este navegador no ofrece Web Locks en este origen. Usa un navegador compatible en localhost.':lock.owned?'Esta pestaña tiene el control de escritura.':lock.waiting?'Esperando control: libera la pestaña escritora o ciérrala.':'Modo lectura: otra pestaña puede tener el control de escritura.'));
   area.append(button(lock.owned?'Liberar control':lock.waiting?'Cancelar solicitud':'Solicitar control',()=>lock.owned||lock.waiting?lock.release():lock.acquire(true)));
+  if(!lock.owned&&lock.supported)area.append(button('Tomar control aquí',()=>lock.takeOver()));
   if(!lock.owned && $('confirmation')?.hasAttribute('open')){$<HTMLDialogElement>('confirmation').close();dialogAction=null;}
   document.querySelectorAll<HTMLButtonElement>('[data-write]').forEach(b=>b.disabled=!lock.owned||loadFailed||b.dataset.localDisabled==='true');
   refreshBlindScreen();
@@ -892,6 +893,8 @@ window.addEventListener('pagehide',()=>lock.suspend());
 window.addEventListener('pageshow',()=>lock.acquire());
 window.addEventListener('focus',()=>lock.acquire());
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')lock.acquire();});
+document.addEventListener('freeze',()=>lock.suspend());
+document.addEventListener('resume',()=>lock.acquire());
 const boundsHost=node('div');boundsHost.id='bounds';$('advice').after(boundsHost);
 const boundsButton=button('Comprobar límite de puntuación',()=>{
   if(dirty){message('Guarda los datos transcritos antes de comprobar el límite.',true);return;}
@@ -945,7 +948,7 @@ const runStartBridge=createRunStartBridge({
     if(profileRequired){const declaration=checkbox('setup-profile','Steam 1.0.1o-FULL · sin mods');profile=declaration.input;body.append(declaration.wrap);}
     openDialog(replacing?'Iniciar otra partida':'Registrar nueva partida',body,replacing?'Sí, iniciar otra partida':'Iniciar partida',()=>confirm(profile?.checked??true));
   },
-  exportCurrent:()=>$('export').click(),reportError:text=>message(text,true),error:()=>$('message').textContent??'',runId:uuid,now
+  exportCurrent:()=>$('export').click(),takeControl:()=>lock.takeOver(),reportError:text=>message(text,true),error:()=>$('message').textContent??'',runId:uuid,now
 });
 function gameShopBinding(binding:Pick<GameState,'runId'|'revision'>):string|null{
  if(!record||record.state.runId!==binding.runId||record.state.revision!==binding.revision)return 'La partida cambió. Abre de nuevo la oferta.';
@@ -987,6 +990,7 @@ function observedDiffPatch(before:GameState['observed'],after:GameState['observe
 const blindScreen=mountBlindScreen({
  openCollection:(trigger,onClose)=>openGameCollection(trigger,onClose),
  compareBlind:()=>$('run-compare-blind')?.click(),
+ takeControl:()=>lock.takeOver(),
  snapshot:()=>({state:record?structuredClone(record.state):null,history:record?structuredClone(record.history):[],writable:lock.owned&&!loadFailed,dirty}),
  diagnosis:runDiagnosis.read,
  observeTag:(kind,tag,binding,orbitalHand)=>{

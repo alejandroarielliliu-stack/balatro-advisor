@@ -80,6 +80,7 @@ export interface BlindScreenOptions {
  openCollection(trigger:HTMLElement,onClose?:()=>void):void;
  compareBlind():void;
  lost():void;
+ takeControl?():void;
 }
 /** A presentation of recorded observations. Opening it never plays or skips a blind. */
 export function mountBlindScreen(options:BlindScreenOptions){
@@ -161,7 +162,13 @@ export function mountBlindScreen(options:BlindScreenOptions){
  deck.onclick=()=>openBlindDeckDialog({snapshot:options.snapshot,changeCard:options.changeDeckCard});
  const tagTray=el('ul','','blind-tag-tray');tagTray.id='blind-tags';tagTray.hidden=true;tagTray.setAttribute('aria-label','Etiquetas acumuladas');
  const error=el('p','','blind-screen-error');error.id='blind-screen-error';error.setAttribute('role','alert');
- const menu=el('a','Menú','blind-menu-link');menu.href='#menu';stage.append(side,tray,consumables,cards,deck,tagTray,error,menu);
+ const readonlyBanner=el('div','','blind-readonly-banner');readonlyBanner.id='blind-readonly-banner';readonlyBanner.setAttribute('role','status');readonlyBanner.hidden=true;
+ const readonlyText=el('span','Modo lectura');
+ const takeControlBtn=el('button','Usar aquí','blind-take-control');takeControlBtn.id='blind-take-control';takeControlBtn.type='button';
+ takeControlBtn.setAttribute('aria-label','Tomar el control de escritura en esta pestaña');
+ takeControlBtn.onclick=()=>options.takeControl?.();
+ readonlyBanner.append(readonlyText,takeControlBtn);
+ const menu=el('a','Menú','blind-menu-link');menu.href='#menu';stage.append(side,tray,consumables,cards,deck,tagTray,error,readonlyBanner,menu);
  const cashout=mountRoundCashout(stage,{submit:options.cashout,lost:options.lost}),cashoutPanel=stage.querySelector<HTMLElement>('#round-cashout')!;cashoutPanel.hidden=true;
  const runSummary=mountRunSummaryOverlay(stage,{
   onNewRun:()=>{location.hash='setup';},
@@ -491,6 +498,7 @@ export function mountBlindScreen(options:BlindScreenOptions){
   if(enteringBlinds){clearTimeout(blindTransitionTimer);host.classList.add('shop-to-blind');shopPanel.hidden=false;cards.inert=true;blindTransitionTimer=setTimeout(()=>{if(!cards.getAnimations().some(animation=>animation.playState==='paused'))finishBlindTransition();},1500);}
   if(animate)host.classList.add('blind-to-cashout');else if(!settling)host.classList.remove('blind-to-cashout');
   const current=value(state.observed.nextBlind),origin=state.schemaVersion==='0.2'&&state.phase==='shop'?value(state.phaseData.origin):value(pack?.shopOrigin),anteValue=origin?.ante??current?.ante,deckId=value(state.observed.deckId)??'',stakeId=value(state.observed.stakeId)??'',writable=snapshot.writable&&!snapshot.dirty;
+  readonlyBanner.hidden=snapshot.writable||snapshot.dirty||!options.takeControl;
   runSummary.refresh(state,snapshot.history,writable);
   if(finished){closeOwnedInlineControls();hideBalatroTooltip();mobileDrag.cancel();}
   const history=historyTargets(snapshot.history);undo.disabled=!writable||!history.undo;redo.disabled=!writable||!history.redo;

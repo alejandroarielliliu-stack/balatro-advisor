@@ -141,6 +141,31 @@ try{
  assert.equal(await raw(reader),fixture);assert.equal(await writes(reader),0);
  pass('returning-to-a-tab-retries-without-stealing-or-overriding-a-deliberate-release');await returning.context.close();
 
+ const takeover=await session({saved:fixture});
+ const second=await takeover.context.newPage();second.on('pageerror',e=>report.pageErrors.push(e.message));
+ await second.goto(origin);await access(second,'Modo lectura');await setup(second);
+ assert.equal(await second.locator('#setup-play').isDisabled(),true);
+ assert.equal(await second.locator('#setup-take-control').isVisible(),true,'Setup offers an inline button to take writer control');
+ assert.equal(await writes(second),0);
+ await second.locator('#setup-take-control').click();
+ await access(second,'Esta pestaña tiene');
+ await access(takeover.page,'Modo lectura');
+ assert.equal(await second.locator('#setup-play').isEnabled(),true);
+ assert.equal(await second.locator('#setup-error').textContent(),'');
+ assert.equal(await second.locator('#setup-take-control').isVisible(),false);
+ assert.equal(await raw(second),fixture,'Taking control does not mutate stored bytes');
+ assert.equal(await writes(second),0);
+ await start(second);
+ assert.equal(await writes(second),1);
+ // Returning to the first tab on #blind shows the read-only banner and allows one-click takeover back.
+ await takeover.page.evaluate(()=>location.hash='blind');
+ await takeover.page.locator('#blind-readonly-banner').waitFor({state:'visible'});
+ await takeover.page.locator('#blind-take-control').click();
+ await access(takeover.page,'Esta pestaña tiene');
+ await access(second,'Modo lectura');
+ await takeover.page.locator('#blind-readonly-banner').waitFor({state:'hidden'});
+ pass('inline-take-control-transfers-writer-cleanly-from-setup-and-blind');await takeover.context.close();
+
  for(const viewport of [{width:844,height:390},{width:390,height:844},{width:568,height:320}]){
   const mobile=await session({viewport}),m=mobile.page;await setup(m);await deck(m,'blue');await m.locator('#setup-seeded').check();await m.locator('#setup-seed').fill('MOBILE');
   for(const selector of ['.run-setup-panel','#setup-tab-new','#setup-tab-continue','#setup-tab-challenges','#setup-seed','#setup-play','#setup-back']){const box=await m.locator(selector).boundingBox();assert.ok(box&&box.x>=-1&&box.y>=-1&&box.x+box.width<=viewport.width+1&&box.y+box.height<=viewport.height+1,'Unclipped setup control '+selector+' '+JSON.stringify({viewport,box}));}

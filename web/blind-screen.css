@@ -2287,3 +2287,38 @@ dialog.balatro-modal-dialog::backdrop {
   display: grid;
   gap: 5px;
 }
+.blind-readonly-banner {
+  position: absolute;
+  top: 8px;
+  right: 12px;
+  z-index: 8;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 9px;
+  border: 2px solid #b5c2d0;
+  border-radius: 7px;
+  background: #26363bf0;
+  color: #ffe6a5;
+  font: 14px/1 'Balatro Pixel', monospace;
+  box-shadow: 0 3px #141f23;
+}
+.blind-readonly-banner[hidden] {
+  display: none;
+}
+.blind-stage button.blind-take-control {
+  min-height: 0;
+  height: 22px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 5px;
+  background: #3ca96a;
+  color: #fff;
+  font: 13px/1 'Balatro Pixel', monospace;
+  box-shadow: 0 2px #1c3a2a;
+  cursor: pointer;
+}
+.blind-stage button.blind-take-control:hover:not(:disabled) {
+  background: #48bf7a;
+  color: #fff;
+}

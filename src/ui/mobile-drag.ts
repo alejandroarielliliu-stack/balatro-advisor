@@ -220,7 +220,7 @@ export function mountMobileDrag(options: MobileDragControllerOptions) {
  let committing = false;
  let suppressClickUntil = 0;
  let suppressClickTarget: HTMLElement | null = null;
- let lastDragEndAt = 0;
+ let lastDragEndAt = -Infinity;
 
  function clearVisuals(): void {
   delete host.dataset.mobileDragging;
