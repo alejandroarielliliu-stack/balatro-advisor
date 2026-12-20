@@ -486,3 +486,163 @@ test('Sweep-v2 Round 3 fixes: surplus resource vouchers buy directly, full-slot 
  const rStencil=assessRunWithShopPlans(sStencil);
  assert.equal(rStencil.shop?.kind,'reroll');
 });
+
+test('Sweep-v3 & Lote-03 fixes (run-diagnosis-1.7): P7a ignores unknown pendingTags, Baseball/dead-Stencil swap tiers, Photograph $1 interest loss, no premature scaling sale, and zero-Mult Seed Money / Red Card guards',()=>{
+ const makeFallbackShop=(ante:number,kind:'small'|'big'|'boss',balance:number):GameStateV02=>{
+  const s=setup(standardDeck(),balance);
+  s.observed.deck=unknown;
+  s.observed.nextBlind=known({ante,kind,bossId:known(kind==='boss'?'crimson_heart':'none'),target:known(ante>=8?100000:5000),reward:known(kind==='boss'?5:4)});
+  s.observed.lastCleared=known({ante:kind==='small'?Math.max(1,ante-1):ante,kind:kind==='small'?'boss':kind==='big'?'small':'big'});
+  if(s.phase==='shop')s.phaseData={origin:structuredClone(s.observed.lastCleared)};
+  return s;
+ };
+
+ // 1. P7a buys Paint Brush ($10) at $38 even when pendingTags is unknown after an earlier blind skip.
+ const sUnknownTags=makeFallbackShop(3,'big',38);
+ sUnknownTags.observed.jokers=known([
+  freshJokerInstance('shortcut','j-1','base',sUnknownTags),
+  freshJokerInstance('stencil','j-2','base',sUnknownTags),
+  freshJokerInstance('crazy','j-3','base',sUnknownTags),
+ ]);
+ assert.equal(sUnknownTags.observed.jokerContext?.status,'known');
+ sUnknownTags.observed.jokerContext.value.tags=unknown;
+ sUnknownTags.observed.shop=known({
+  ...stock,
+  cardOffers:[offer('loyalty_card',5)],
+  voucherOffers:[{offerId:'v-pb',catalogId:'v_paint_brush',price:known(10)}],
+ });
+ const rPb=assessRunWithShopPlans(sUnknownTags);
+ assert.equal(rPb.shop?.kind,'plan');
+ if(rPb.shop?.kind==='plan')assert.deepEqual(rPb.shop.visiblePurchase,{offerId:'v-pb',kind:'voucher'});
+
+ // 2. Full-slot swap keeps Baseball Card (Tier 3 xMult) and sells cheap Sly Joker (Tier 1) for Hologram.
+ const sBaseball=makeFallbackShop(4,'boss',38);
+ sBaseball.observed.jokers=known([
+  freshJokerInstance('sly','j-1','base',sBaseball),
+  freshJokerInstance('mad','j-2','base',sBaseball),
+  freshJokerInstance('baseball','j-3','base',sBaseball),
+  freshJokerInstance('ramen','j-4','base',sBaseball),
+  freshJokerInstance('photograph','j-5','base',sBaseball),
+ ]);
+ sBaseball.observed.shop=known({...stock,cardOffers:[offer('hologram',7)]});
+ const rBase=assessRunWithShopPlans(sBaseball);
+ assert.equal(rBase.shop?.kind,'plan');
+ if(rBase.shop?.kind==='plan')assert.equal(rBase.shop.title,'Vende Sly Joker → Compra Hologram');
+
+ // 3. Core xMult (Photograph $5 at $29 in Ante 3 with 4/5 slots) allows $1 interest loss instead of holding.
+ const sPhoto=makeFallbackShop(3,'boss',29);
+ sPhoto.observed.jokers=known([
+  freshJokerInstance('ramen','j-1','base',sPhoto),
+  freshJokerInstance('joker','j-2','base',sPhoto),
+  freshJokerInstance('gros_michel','j-3','base',sPhoto),
+  freshJokerInstance('bull','j-4','base',sPhoto),
+ ]);
+ sPhoto.observed.shop=known({...stock,cardOffers:[offer('juggler',4),offer('photograph',5)]});
+ const rPhoto=assessRunWithShopPlans(sPhoto);
+ assert.equal(rPhoto.shop?.kind,'plan');
+ if(rPhoto.shop?.kind==='plan')assert.equal(rPhoto.shop.title,'Compra Photograph');
+
+ // 4. Ante 2 build with 0 Mult jokers does NOT lock into Seed Money for +$1 gain AND buys Red Card over Seance compare stall.
+ const sNoMult=makeFallbackShop(2,'big',46);
+ sNoMult.observed.jokers=known([
+  freshJokerInstance('banner','j-1','base',sNoMult),
+  freshJokerInstance('business','j-2','base',sNoMult),
+  freshJokerInstance('sixth_sense','j-3','base',sNoMult),
+ ]);
+ sNoMult.observed.shop=known({
+  ...stock,
+  cardOffers:[offer('campfire',9)],
+  voucherOffers:[{offerId:'v-sm',catalogId:'v_seed_money',price:known(10)}],
+ });
+ const rNoMult=assessRunWithShopPlans(sNoMult);
+ assert.equal(rNoMult.shop?.kind,'plan');
+ if(rNoMult.shop?.kind==='plan')assert.equal(rNoMult.shop.title,'Compra Campfire');
+
+ const sRedCard=makeFallbackShop(2,'boss',34);
+ sRedCard.observed.jokers=known([freshJokerInstance('runner','j-1','base',sRedCard)]);
+ sRedCard.observed.shop=known({...stock,cardOffers:[offer('seance',6),offer('red_card',5)]});
+ const rRedCard=assessRunWithShopPlans(sRedCard);
+ assert.equal(rRedCard.shop?.kind,'plan');
+ if(rRedCard.shop?.kind==='plan')assert.equal(rRedCard.shop.title,'Compra Red Card');
+
+ // 5. Ante 1 simulated shop with open slots never sells Fortune Teller solely to cross a $5 interest tier.
+ const sFT=setup(standardDeck(),14);
+ sFT.observed.nextBlind=known({ante:1,kind:'boss',bossId:known('the_psychic'),target:known(600),reward:known(5)});
+ sFT.observed.jokers=known([freshJokerInstance('fortune_teller','j-ft','base',sFT)]);
+ sFT.observed.shop=known({...stock,cardOffers:[]});
+ const rFT=assessRunWithShopPlans(sFT);
+ assert.notEqual(rFT.shop?.kind==='plan'?rFT.shop.title:'','Vende Fortune Teller');
+});
+
+test('Lote-04 fixes (run-diagnosis-1.7): time-consistent swaps never sell Rocket for Ancient/Baron/Obelisk, buys Reroll Surplus in surplus, scales reroll cap with Flash/cash, and reinforces 2/5 Ante 2 pre-Boss',()=>{
+ const makeFallbackShop=(ante:number,kind:'small'|'big'|'boss',balance:number):GameStateV02=>{
+  const s=setup(standardDeck(),balance);
+  s.observed.deck=unknown;
+  s.observed.nextBlind=known({ante,kind,bossId:known(kind==='boss'?'the_pillar':'none'),target:known(ante>=8?100000:5000),reward:known(kind==='boss'?5:4)});
+  s.observed.lastCleared=known({ante:kind==='small'?Math.max(1,ante-1):ante,kind:kind==='small'?'boss':kind==='big'?'small':'big'});
+  if(s.phase==='shop')s.phaseData={origin:structuredClone(s.observed.lastCleared)};
+  return s;
+ };
+
+ // 1. Full 5/5 roster with Rocket + Ancient Joker/Baron/Obelisk on shelf does NOT sell Rocket just to abandon step 2.
+ const sTrapSwap=makeFallbackShop(6,'boss',66);
+ sTrapSwap.observed.jokers=known([
+  freshJokerInstance('rocket','j-1','base',sTrapSwap),
+  freshJokerInstance('ride_the_bus','j-2','base',sTrapSwap),
+  freshJokerInstance('flash','j-3','base',sTrapSwap),
+  freshJokerInstance('photograph','j-4','base',sTrapSwap),
+  freshJokerInstance('red_card','j-5','base',sTrapSwap),
+ ]);
+ assert.equal(sTrapSwap.observed.jokerContext?.status,'known');
+ sTrapSwap.observed.jokerContext.value.visibleRerollCost=known(7);
+ sTrapSwap.observed.jokerContext.value.rerollCost=known(7);
+ sTrapSwap.observed.shop=known({...stock,cardOffers:[offer('ancient',8),offer('baron',8)]});
+ const rTrap=assessRunWithShopPlans(sTrapSwap);
+ assert.equal(rTrap.shop?.kind,'reroll','Must reroll instead of selling Rocket for conditional Ancient/Baron');
+
+ // 2. Surplus scaling voucher (Reroll Surplus $10 at $59) is bought directly instead of rerolling past it.
+ const sRerollSurplus=makeFallbackShop(3,'big',59);
+ sRerollSurplus.observed.jokers=known([
+  freshJokerInstance('rocket','j-1','base',sRerollSurplus),
+  freshJokerInstance('mail','j-2','base',sRerollSurplus),
+  freshJokerInstance('mystic_summit','j-3','base',sRerollSurplus),
+  freshJokerInstance('ride_the_bus','j-4','base',sRerollSurplus),
+  freshJokerInstance('flash','j-5','base',sRerollSurplus),
+ ]);
+ sRerollSurplus.observed.shop=known({
+  ...stock,
+  voucherOffers:[{offerId:'v-rs',catalogId:'v_reroll_surplus',price:known(10)}],
+ });
+ const rRs=assessRunWithShopPlans(sRerollSurplus);
+ assert.equal(rRs.shop?.kind,'plan');
+ if(rRs.shop?.kind==='plan')assert.deepEqual(rRs.shop.visiblePurchase,{offerId:'v-rs',kind:'voucher'});
+
+ // 3. High surplus ($59) with $8 reroll (and Flash Card) rerolls instead of excess_cash_hold.
+ const sHighReroll=makeFallbackShop(5,'boss',59);
+ sHighReroll.observed.jokers=known([
+  freshJokerInstance('rocket','j-1','base',sHighReroll),
+  freshJokerInstance('mystic_summit','j-2','base',sHighReroll),
+  freshJokerInstance('ride_the_bus','j-3','base',sHighReroll),
+  freshJokerInstance('flash','j-4','base',sHighReroll),
+  freshJokerInstance('photograph','j-5','base',sHighReroll),
+ ]);
+ assert.equal(sHighReroll.observed.jokerContext?.status,'known');
+ sHighReroll.observed.jokerContext.value.visibleRerollCost=known(8);
+ sHighReroll.observed.jokerContext.value.rerollCost=known(8);
+ sHighReroll.observed.shop=known({...stock,cardOffers:[offer('mime',5)]});
+ assert.equal(assessRunWithShopPlans(sHighReroll).shop?.kind,'reroll');
+
+ // 4. Ante 2 pre-Boss thin roster (2/5: Vampire + Abstract at $26) buys cheap ready Foil Joker ($4 -> $22) instead of holding.
+ const sPreBoss=makeFallbackShop(2,'boss',26);
+ sPreBoss.observed.jokers=known([
+  freshJokerInstance('vampire','j-1','base',sPreBoss),
+  freshJokerInstance('abstract_joker','j-2','base',sPreBoss),
+ ]);
+ sPreBoss.observed.shop=known({...stock,cardOffers:[{...offer('joker',4),edition:known('foil')}]});
+ const rPreBoss=assessRunWithShopPlans(sPreBoss);
+ assert.equal(rPreBoss.shop?.kind,'plan');
+ if(rPreBoss.shop?.kind==='plan'){
+  assert.equal(rPreBoss.shop.title,'Compra Joker');
+  assert.equal(rPreBoss.shop.moneyAfter,22);
+ }
+});

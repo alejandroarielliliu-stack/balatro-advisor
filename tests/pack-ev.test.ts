@@ -305,4 +305,30 @@ test('pack-ev Spectral & Standard: Spectral strong early/surplus & blocked at An
   packOffers:[{offerId:'spec-late',catalogId:'spectral-normal',price:known(4)}],
  });
  assert.equal(bestPackEvRecommendation(specAnte8Full,{simulated:false}),null);
+
+ // Ante 6 with 5/5 full jokers and rich cash ($81): Spectral Pack is also blocked to avoid late-game destruction traps.
+ const specAnte6Full=shopState({
+  money:81,ante:6,originKind:'small',nextKind:'big',
+  jokers:['rocket','mystic_summit','ride_the_bus','flash','photograph'],
+  packOffers:[{offerId:'spec-a6',catalogId:'spectral-normal',price:known(4)}],
+ });
+ assert.equal(bestPackEvRecommendation(specAnte6Full,{simulated:false}),null);
+
+ // Ante 2 pre-Boss fallback with thin 2/5 roster at $25: opens Buffoon Pack ($4 -> $21) to survive Ante 2 Boss.
+ const bufPreBoss=shopState({
+  money:25,ante:2,originKind:'big',nextKind:'boss',
+  jokers:['banner','crazy'],
+  packOffers:[{offerId:'buf-a2',catalogId:'buffoon-normal',price:known(4)}],
+ });
+ assert.equal(bestPackEvRecommendation(bufPreBoss,{simulated:false})?.offerId,'buf-a2');
+
+ // Ante 4 fallback with large surplus ($45) and committed Two Pair (even with unknown/modified deck): opens Celestial Pack.
+ const celSurplus=shopState({
+  money:45,ante:4,originKind:'small',nextKind:'big',
+  jokers:['rocket','ride_the_bus','flash','photograph'],
+  handCounts:{two_pair:12},
+  packOffers:[{offerId:'cel-surplus',catalogId:'celestial-normal',price:known(4)}],
+ });
+ celSurplus.observed.deck={status:'unknown',reason:'Mazo modificado.'};
+ assert.equal(bestPackEvRecommendation(celSurplus,{simulated:false})?.offerId,'cel-surplus');
 });

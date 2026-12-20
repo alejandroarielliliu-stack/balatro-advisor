@@ -34,7 +34,7 @@ import {FIT_PROFILES} from './fit-profiles.js';
 import {QUICK_SHOP_POLICY} from './quick-shop-policy.js';
 import {inferPrimaryHand} from './skip-tag-strategy.js';
 
-export const RUN_DIAGNOSIS_POLICY='run-diagnosis-1.6-cx2';
+export const RUN_DIAGNOSIS_POLICY='run-diagnosis-1.7';
 export type RunPriority='survival'|'consistency'|'economy'|'scaling'|'optimization';
 type Samples=32|64|128;
 type Estimate=Extract<BlindSurvivalEstimate,{status:'estimated'}>;
@@ -190,19 +190,26 @@ const ECON_VOUCHERS:ReadonlySet<string>=new Set(['v_seed_money','v_money_tree'])
 const PERSISTENT_RESOURCE_VOUCHERS:ReadonlySet<string>=new Set([
  'v_paint_brush','v_palette','v_grabber','v_nacho_tong','v_wasteful','v_recyclomancy'
 ]);
+const SURPLUS_SCALING_VOUCHERS:ReadonlySet<string>=new Set([
+ 'v_reroll_surplus','v_reroll_glut','v_overstock_norm','v_overstock_plus',
+ 'v_clearance_sale','v_liquidation','v_telescope'
+]);
 const SIM_IMPACT_VOUCHERS:ReadonlySet<string>=new Set([
  ...PERSISTENT_RESOURCE_VOUCHERS,...ECON_VOUCHERS,'v_antimatter','v_observatory'
 ]);
 const FREE_OFFER_AVOID_JOKERS:ReadonlySet<string>=new Set(['stencil']);
 const TIER3_XMULT_JOKERS:ReadonlySet<string>=new Set([
  'blueprint','brainstorm','constellation','hologram','cavendish','blackboard','card_sharp',
- 'ramen','photograph','steel_joker','drivers_license','campfire','canio','yorick','triboulet',
+ 'ramen','photograph','steel_joker','drivers_license','campfire','baseball','canio','yorick','triboulet',
  'baron','bloodstone','ancient','idol','lucky_cat','vampire','glass','hit_the_road','obelisk',
  'throwback','acrobat','duo','trio','family','order','tribe'
 ]);
 const LATE_UPGRADE_XMULT_JOKERS:ReadonlySet<string>=new Set([
  'blueprint','brainstorm','constellation','hologram','cavendish','blackboard','card_sharp',
- 'ramen','triboulet','canio','yorick'
+ 'ramen','baseball','triboulet','canio','yorick'
+]);
+const SCALING_MULT_JOKERS:ReadonlySet<string>=new Set([
+ 'supernova','fortune_teller','red_card','green_joker','ride_the_bus','spare_trousers','flash'
 ]);
 const TIER2_SCALING_JOKERS:ReadonlySet<string>=new Set([
  'supernova','fortune_teller','red_card','green_joker','ride_the_bus','spare_trousers',
@@ -231,13 +238,27 @@ function shopAnte(state:GameStateV02):number|null {
  return origin?.ante??value(state.observed.nextBlind)?.ante??value(state.observed.lastCleared)?.ante??null;
 }
 
+function hasMultOrXMultJoker(owned:readonly {catalogId:string}[]):boolean {
+ return owned.some(j=>{
+  if(TIER3_XMULT_JOKERS.has(j.catalogId)||SCALING_MULT_JOKERS.has(j.catalogId))return true;
+  const artId=ALL_JOKER_FACTS[j.catalogId]?.artId;
+  const profile=artId?FIT_PROFILES[artId]:undefined;
+  return profile?.roles.some(role=>role==='mult'||role==='xmult')??false;
+ });
+}
+
 function jokerFallbackTier(catalogId:string,state:GameStateV02,ante:number|null):number {
+ if(catalogId==='stencil'){
+  const owned=value(state.observed.jokers),slots=value(state.observed.resources.jokerSlots);
+  if(owned&&slots!==undefined&&owned.length>=slots)return 0;
+  return 2;
+ }
  if(TIER3_XMULT_JOKERS.has(catalogId))return 3;
  if(TIER2_SCALING_JOKERS.has(catalogId))return 2;
  if(ECON_JOKERS.has(catalogId))return isFinalBossShop(state)?0:1;
  if(TIER0_UTILITY_JOKERS.has(catalogId))return 0;
  // Temporary decaying jokers (Popcorn/Ice Cream/Seltzer) drop to tier 0 by Ante 4+.
- if((catalogId==='popcorn'||catalogId==='ice_cream'||catalogId==='seltzer')&&ante!==null&&ante>=4)return 0;
+ if((catalogId==='popcorn'||catalogId==='ice_cream'||catalogId==='selzer')&&ante!==null&&ante>=4)return 0;
  return 1;
 }
 
@@ -379,9 +400,18 @@ function freeShelfOffer(state:GameStateV02,available?:ShopOption[],purchases?:Ma
  };
 }
 
+const UNIVERSAL_CORE_XMULT_JOKERS:ReadonlySet<string>=new Set([
+ 'blueprint','brainstorm','constellation','hologram','cavendish','blackboard','card_sharp',
+ 'ramen','photograph','baseball','steel_joker','drivers_license','throwback','acrobat','duo',
+ 'triboulet','canio','yorick'
+]);
+function isUniversalCoreXMult(catalogId:string,balanceAfter:number):boolean {
+ return UNIVERSAL_CORE_XMULT_JOKERS.has(catalogId)||(catalogId==='campfire'&&balanceAfter>=20);
+}
+
 function findCoreShelfJoker(
  state:GameStateV02,
- available:ShopOption[],
+ options:ShopOption[],
  purchases:Map<string,number>,
  interestReserve:number|null,
  objective?:ShopPlan
@@ -397,20 +427,25 @@ function findCoreShelfJoker(
  const finalBoss=isFinalBossShop(state)&&!ownsCashScalingJoker(state);
  const primaryHand=observedPrimaryHand(state);
  const primaryPlayed=primaryHand?value(value(state.observed.jokerContext)?.handCounts?.[primaryHand])??0:0;
+ const tarotsUsed=value(value(state.observed.jokerContext)?.tarotsUsed)??0;
  const ranked:Array<{option:ShopOption;catalogId:string;balanceAfter:number;priority:number}>=[];
- for(const option of available){
-  if(option.kind!=='joker'||option.price===null)continue;
+ for(const option of options){
+  if(option.kind!=='joker'||option.price===null||!purchases.has(option.id))continue;
+  // Core xMult jokers (e.g. Photograph, Blackboard) are still worth buying when owning Bull/Bootstraps.
+  if(option.fit?.signals.some(s=>s.kind==='conflict'&&s.id!=='spending-money-scalers'))continue;
   const offer=shelf.cardOffers.find(c=>c.offerId===option.id);
-  if(!offer||offer.kind!=='joker')continue;
+  if(!offer||offer.kind!=='joker'||value(offer.stickers)?.includes('rental'))continue;
   const balanceAfter=purchases.get(option.id);
   if(balanceAfter===undefined||balanceAfter<0)continue;
-  const isCoreXMult=LATE_UPGRADE_XMULT_JOKERS.has(offer.catalogId)
-   ||offer.catalogId==='photograph'||offer.catalogId==='steel_joker'||offer.catalogId==='drivers_license'
-   ||(offer.catalogId==='supernova'&&primaryPlayed>=8);
+  if(objective?.purchaseReserve!==undefined&&balanceAfter<objective.purchaseReserve)continue;
+  const isCoreXMult=isUniversalCoreXMult(offer.catalogId,balanceAfter)
+   ||(offer.catalogId==='supernova'&&primaryPlayed>=8)
+   ||(offer.catalogId==='fortune_teller'&&tarotsUsed>=8);
   if(!isCoreXMult)continue;
   const loss=interestLost(state,money,balanceAfter);
   const fitsBudget=finalBoss||(interestReserve!==null&&balanceAfter>=interestReserve)
    ||(ante!==null&&ante<=2&&balanceAfter>=10&&loss<=1)
+   ||(balanceAfter>=15&&loss<=1)
    ||(loss===0);
   if(!fitsBudget)continue;
   const prio=(LATE_UPGRADE_XMULT_JOKERS.has(offer.catalogId)?100:80)+(option.fit?.score??0)-option.price;
@@ -466,7 +501,7 @@ function findFallbackJokerSwap(
    if(value(boughtOffer.stickers)?.includes('rental'))continue;
    if(afterOwned.some(j=>j.catalogId===boughtOffer.catalogId))continue;
    const opt=optionById.get(boughtOffer.offerId);
-   if(opt?.fit?.signals.some(s=>s.kind==='conflict'))continue;
+   if(opt?.fit?.signals.some(s=>s.kind==='conflict'&&s.id!=='spending-money-scalers'))continue;
    const price=value(boughtOffer.price);
    if(price===undefined)continue;
    let balanceAfter:number|undefined;
@@ -480,17 +515,20 @@ function findFallbackJokerSwap(
    if(typeof balanceAfter!=='number'||balanceAfter<0)continue;
    if(objective?.purchaseReserve!==undefined&&balanceAfter<objective.purchaseReserve)continue;
    const boughtTier=jokerFallbackTier(boughtOffer.catalogId,state,ante);
+   // Keep 2-step sell->buy swaps strictly time-consistent with findCoreShelfJoker so step 2 never abandons the buy.
+   const coreUpgrade=isUniversalCoreXMult(boughtOffer.catalogId,balanceAfter);
    const strongScalingBuy=boughtTier===2&&((boughtOffer.catalogId==='supernova'&&primaryPlayed>=10)
     ||(boughtOffer.catalogId==='fortune_teller'&&tarotsUsed>=8));
-   const qualifies=(boughtTier===3&&soldTier<=1)
-    ||(boughtTier===3&&soldTier===2&&ante!==null&&ante>=7&&LATE_UPGRADE_XMULT_JOKERS.has(boughtOffer.catalogId))
+   const qualifies=(coreUpgrade&&soldTier<=1)
+    ||(coreUpgrade&&soldTier===2&&ante!==null&&ante>=7&&LATE_UPGRADE_XMULT_JOKERS.has(boughtOffer.catalogId))
     ||(strongScalingBuy&&soldTier===0);
    if(!qualifies)continue;
    const loss=interestLost(state,money,balanceAfter);
    const fitsBudget=finalBoss||(interestReserve!==null&&balanceAfter>=interestReserve)
     ||(loss===0)||(ante!==null&&ante>=7&&balanceAfter>=15);
    if(!fitsBudget)continue;
-   const gain=(boughtTier-soldTier)*100+(LATE_UPGRADE_XMULT_JOKERS.has(boughtOffer.catalogId)?25:0)+(opt?.fit?.score??0)-(soldTier*10)+Math.min(12,sellCash)-price;
+   const sellBonus=soldTier===0?Math.min(12,sellCash):-sellCash;
+   const gain=(boughtTier-soldTier)*100+(LATE_UPGRADE_XMULT_JOKERS.has(boughtOffer.catalogId)?25:0)+(opt?.fit?.score??0)-(soldTier*10)+sellBonus-price;
    if(!bestSwap||gain>bestSwap.gain){
     bestSwap={soldName:jokerName(sold.catalogId),boughtName:jokerName(boughtOffer.catalogId),balanceAfter,gain,price};
    }
@@ -1070,6 +1108,25 @@ function cashOnlySale(state:GameStateV02,base:RatedPlan,best:RatedPlan):boolean 
  return a!==null&&b!==null&&b-a<=after-before;
 }
 
+/** Avoid liquidating a scaling/xMult Joker (or the only Joker while unstable)
+ * with empty slots just to nudge 1-round cashout/interest without buying a
+ * replacement or improving simulated survival. */
+function prematureScalingSale(state:GameStateV02,base:RatedPlan,best:RatedPlan):boolean {
+ const {actions,bossSale}=best.candidate;
+ if(bossSale||!actions.some(a=>a.type==='sell')||actions.some(a=>a.type==='buy'))return false;
+ if(safetyGap(best.metrics,base.metrics)>0
+  ||best.threat&&base.threat&&safetyGap(best.threat.metrics,base.threat.metrics)>0)return false;
+ const owned=value(state.observed.jokers),slots=value(state.observed.resources.jokerSlots);
+ if(!owned||slots===undefined||owned.length>=slots)return false;
+ const soldJokers=actions.flatMap(a=>a.type==='sell'?owned.filter(j=>j.instanceId===a.instanceId):[]);
+ if(!soldJokers.length)return false;
+ return soldJokers.some(j=>{
+  if(value(j.stickers)?.includes('rental'))return false;
+  if(TIER2_SCALING_JOKERS.has(j.catalogId)||TIER3_XMULT_JOKERS.has(j.catalogId))return true;
+  return owned.length===1&&!stable(base.metrics);
+ });
+}
+
 function recommendedPlan(state:GameStateV02,base:RatedPlan,ranked:RatedPlan[],incomplete:boolean,budgetExhausted=false,objective?:ShopPlan):{shop:ShopRecommendation;preferred:RankedShopPlan|null}{
  const [leader]=ranked;
  const leaderKey=leader?actionSetKey(leader.candidate):'';
@@ -1137,6 +1194,23 @@ function recommendedPlan(state:GameStateV02,base:RatedPlan,ranked:RatedPlan[],in
  if(cashOnlySale(state,base,best)){
   if(budgetExhausted)return compare('Cálculo incompleto','Faltan planes por simular. Evita vender solo para convertir el valor de reventa en efectivo.');
   return hold('Conserva tus comodines. La venta solo adelanta efectivo y no mejora el interés ni el margen simulado.');
+ }
+ if(prematureScalingSale(state,base,best)){
+  const nonSelling=ranked.filter(item=>item!==base&&!item.candidate.bossSale
+   &&!item.candidate.actions.some(a=>a.type==='sell')
+   &&survived(item.metrics)>0&&rankPlan(item,base)>0);
+  if(nonSelling[0]){
+   const alt=nonSelling[0],altPref=toShopPlan(state,alt),firstAlt=alt.candidate.actions[0];
+   const altKinds={buy:'joker',buy_voucher:'voucher',buy_playing_card:'playing_card',buy_consumable:'consumable',buy_use_consumable:'consumable'} as const;
+   const altKind=firstAlt&&Object.hasOwn(altKinds,firstAlt.type)?altKinds[firstAlt.type as keyof typeof altKinds]:undefined;
+   const altPurchase=firstAlt&&altKind&&'offerId' in firstAlt?{offerId:firstAlt.offerId,kind:altKind}:undefined;
+   return {shop:{kind:'plan',title:altPref.steps.join(' → '),moneyAfter:altPref.balance,partial:incomplete,
+    reason:'Conserva tus comodines escalables con espacio libre; ejecuta la mejora sin liquidarlos.',
+    ...(altPurchase?{visiblePurchase:altPurchase}:{})},preferred:altPref};
+  }
+  const evPack=packEvShopChoice(state,packCtx);
+  if(evPack)return {shop:evPack,preferred:null};
+  return hold('Conserva tus comodines escalables mientras haya ranuras libres: venderlos solo por efectivo a corto plazo reduce el techo de la partida.');
  }
  const tiedOnSalesAndCash=closePeers.length>1&&preferFewerSalesAndMoreCash(best,closePeers[1]!)===0;
  const before=base.metrics,after=best.metrics,preferred=toShopPlan(state,best);
@@ -1259,27 +1333,38 @@ function availableDirectUses(state:GameStateV02,plans:ShopSequencePlan[],objecti
  * sticker, budget and conflict checks. Do not spend on a utility role solely
  * because it is first on the shelf. */
 function surplusScorer(state:GameStateV02,available:ShopOption[],purchases:Map<string,number>,
- reserve:number,objective?:ShopPlan):ShopRecommendation|null {
+ reserve:number,objective?:ShopPlan,allowZeroLossEmergency=false):ShopRecommendation|null {
  const owned=value(state.observed.jokers),slots=value(state.observed.resources.jokerSlots);
- const shelf=value(state.observed.shop);
- if(!owned||slots===undefined||slots<=owned.length||!shelf||objective?.need==='economy'
+ const shelf=value(state.observed.shop),money=value(state.observed.money);
+ if(!owned||slots===undefined||slots<=owned.length||!shelf||money===undefined||objective?.need==='economy'
   ||owned.some(j=>j.catalogId==='stencil'))return null;
+ const needsMult=!hasMultOrXMultJoker(owned);
  const picks=available.flatMap(option=>{
   const {fit,price}=option,after=purchases.get(option.id);
-  if(option.kind!=='joker'||!fit||price===null||price<=0||after===undefined||after<reserve
+  if(option.kind!=='joker'||!fit||price===null||price<=0||after===undefined
    ||!fit.roles.some(role=>QUICK_SHOP_POLICY.scoringRoles.includes(role)))return [];
   const offer=shelf.cardOffers.find(card=>card.offerId===option.id);
   const stickers=value(offer?.stickers),profile=FIT_PROFILES[fit.id];
   if(!stickers||stickers.includes('eternal')||stickers.includes('rental')||!profile)return [];
+  const inSurplus=after>=reserve;
+  const nextKind=value(state.observed.nextBlind)?.kind;
+  const loss=interestLost(state,money,after);
+  const zeroLossNeed=allowZeroLossEmergency&&objective?.purchaseReserve===undefined
+   &&after>=15
+   &&fit.roles.some(role=>role==='mult'||role==='xmult')
+   &&(loss===0||(nextKind==='boss'&&owned.length<=2&&price<=5&&loss<=1));
+  if(!inSurplus&&!zeroLossNeed)return [];
   const ready=fit.readiness==='ready';
+  const scalingMult=inSurplus&&offer!==undefined&&SCALING_MULT_JOKERS.has(offer.catalogId)&&fit.readiness!=='unavailable';
   // For a missing deck, a cheap, reversible bet on common ranks/pairs can
   // use a spare slot. Never claim the required cards are present.
-  const trial=fit.readiness==='unknown'&&['odd','even','pair','faces'].includes(profile.condition)
+  const trial=inSurplus&&fit.readiness==='unknown'&&['odd','even','pair','faces'].includes(profile.condition)
    &&slots-owned.length>=2&&price<=4&&(shopAnte(state)??Infinity)<=4;
-  if(!ready&&!trial)return [];
-  return [{option,after,price,ready,detail:profile.detail,score:fit.score??0}];
+  if(!ready&&!scalingMult&&!trial)return [];
+  const multBoost=needsMult&&fit.roles.some(role=>role==='mult'||role==='xmult')?1:0;
+  return [{option,after,price,ready:ready||scalingMult,multBoost,detail:profile.detail,score:fit.score??0}];
  });
- const best=picks.sort((a,b)=>Number(b.ready)-Number(a.ready)||b.score-a.score||a.price-b.price
+ const best=picks.sort((a,b)=>b.multBoost-a.multBoost||Number(b.ready)-Number(a.ready)||b.score-a.score||a.price-b.price
   ||a.option.id.localeCompare(b.option.id))[0];
  if(!best)return null;
  const caution=best.ready?'':' No está confirmado que puedas activarlo en la próxima mano.';
@@ -1337,7 +1422,13 @@ function recommendVisibleShop(state:GameStateV02,plans:ShopSequencePlan[],reveal
  if(freeBooster)return freeBooster;
  const freeCard=freeShelfOffer(state,available,purchases);
  if(freeCard)return freeCard;
- const interestReserve=effectiveInterestReserve(state);
+ const rawInterestReserve=effectiveInterestReserve(state);
+ const ownedNow=state.observed.jokers.value;
+ const anteNow=shopAnte(state);
+ const lacksMult=!hasMultOrXMultJoker(ownedNow);
+ // Never let Seed Money / Money Tree ($50/$100) starve an Ante 2+ build that still has zero Mult/xMult jokers.
+ const interestReserve=rawInterestReserve!==null&&rawInterestReserve>25&&anteNow!==null&&anteNow>=2&&lacksMult
+  ?25:rawInterestReserve;
  const finalBoss=isFinalBossShop(state)&&!ownsCashScalingJoker(state);
  // P4 fallback: evaluate visible shelf economy jokers BEFORE $0 reroll so rerolling never deletes them.
  let bestEconVoucher:{offerId:string;title:string;moneyAfter:number;horizon:number;baseHorizon:number}|null=null;
@@ -1361,7 +1452,9 @@ function recommendVisibleShop(state:GameStateV02,plans:ShopSequencePlan[],reveal
      const v=shelf.voucherOffers?.find(item=>item.offerId===action.offerId);
      if(!v||!ECON_VOUCHERS.has(v.catalogId))continue;
      const h=projectEconomicHorizon(plan.state,balanceAfter,3,false);
-     if(h!==null&&h>baseHorizon&&(!bestEconVoucher||h>bestEconVoucher.horizon)){
+     // Don't lock into a $50/$100 interest cap in Ante 1-2 for a marginal gain while carrying zero Mult/xMult jokers.
+     const prematureCapJump=anteNow!==null&&anteNow<=2&&lacksMult&&(h!==null&&h-baseHorizon<=3);
+     if(h!==null&&h>baseHorizon&&!prematureCapJump&&(!bestEconVoucher||h>bestEconVoucher.horizon)){
       const title=VOUCHER_CATALOG.find(item=>item.id===v.catalogId)?.name??v.catalogId;
       bestEconVoucher={offerId:v.offerId,title,moneyAfter:balanceAfter,horizon:h,baseHorizon};
      }
@@ -1377,7 +1470,7 @@ function recommendVisibleShop(state:GameStateV02,plans:ShopSequencePlan[],reveal
   }
  }
  // Evaluate core shelf jokers, full-slot sell->buy upgrades, and synergistic Planets BEFORE $0 reroll & packs.
- const coreShelf=findCoreShelfJoker(state,available,purchases,interestReserve,objective);
+ const coreShelf=findCoreShelfJoker(state,options,purchases,interestReserve,objective);
  if(coreShelf)return coreShelf;
  const jokerSwap=findFallbackJokerSwap(state,plans,options,interestReserve,objective);
  if(jokerSwap)return jokerSwap;
@@ -1395,46 +1488,63 @@ function recommendVisibleShop(state:GameStateV02,plans:ShopSequencePlan[],reveal
  }
  const evPack=packEvShopChoice(state,{simulated:false,objective});
  if(evPack)return evPack;
- // P7a: buy high-impact persistent resource vouchers directly when strictly inside interest-cap surplus;
+ // P7a: buy high-impact persistent resource vouchers directly when strictly inside interest-cap surplus
+ // (inspecting visible offers directly so unknown pendingTags never hides a legal voucher purchase);
  // otherwise surface them as compare when recommendation tied and balance stays >= $15.
- const resourceVouchers=available.filter(option=>option.kind==='voucher'&&option.moneyAfter!==null
-  &&(PERSISTENT_RESOURCE_VOUCHERS.has(shelf.voucherOffers?.find(v=>v.offerId===option.id)?.catalogId??'')
-   ||shelf.voucherOffers?.find(v=>v.offerId===option.id)?.catalogId==='v_antimatter'));
- if(interestReserve!==null&&resourceVouchers.length){
-  const surplusVoucher=resourceVouchers.find(rv=>rv.moneyAfter!==null&&rv.moneyAfter>=interestReserve);
+ const ownedVouchers=value(state.observed.outOfScope)?.vouchers??[];
+ const resourceVouchers=(shelf.voucherOffers??[]).flatMap(v=>{
+  const isResource=PERSISTENT_RESOURCE_VOUCHERS.has(v.catalogId)||v.catalogId==='v_antimatter';
+  if(!isResource||ownedVouchers.includes(v.catalogId))return [];
+  const def=VOUCHER_CATALOG.find(item=>item.id===v.catalogId);
+  const price=value(v.price);
+  if(!def||!def.requires.every(req=>ownedVouchers.includes(req))||price===undefined)return [];
+  const moneyAfter=money-price;
+  if(moneyAfter<0||(objective?.purchaseReserve!==undefined&&moneyAfter<objective.purchaseReserve))return [];
+  return [{id:v.offerId,title:def.name,price,moneyAfter}];
+ });
+ const scalingVouchers=(shelf.voucherOffers??[]).flatMap(v=>{
+  if(!SURPLUS_SCALING_VOUCHERS.has(v.catalogId)||ownedVouchers.includes(v.catalogId))return [];
+  if(v.catalogId==='v_telescope'&&anteNow!==null&&anteNow>=7)return [];
+  const def=VOUCHER_CATALOG.find(item=>item.id===v.catalogId);
+  const price=value(v.price);
+  if(!def||!def.requires.every(req=>ownedVouchers.includes(req))||price===undefined)return [];
+  const moneyAfter=money-price;
+  if(moneyAfter<0||(objective?.purchaseReserve!==undefined&&moneyAfter<objective.purchaseReserve))return [];
+  return [{id:v.offerId,title:def.name,price,moneyAfter}];
+ });
+ if(interestReserve!==null){
+  const voucherReserve=Math.max(interestReserve,objective?.purchaseReserve??0);
+  const surplusVoucher=resourceVouchers.find(rv=>rv.moneyAfter>=voucherReserve)
+   ??(!finalBoss?scalingVouchers.find(sv=>sv.moneyAfter>=voucherReserve+5):undefined);
   if(surplusVoucher){
    return {
     kind:'plan',
     title:'Compra '+surplusVoucher.title,
-    moneyAfter:surplusVoucher.moneyAfter!,
+    moneyAfter:surplusVoucher.moneyAfter,
     partial:true,
-    reason:`${surplusVoucher.title} aporta una mejora permanente de recursos por $${surplusVoucher.price} sin perder interés (quedan $${surplusVoucher.moneyAfter}).`,
+    reason:`${surplusVoucher.title} aporta una mejora permanente por $${surplusVoucher.price} sin perder interés (quedan $${surplusVoucher.moneyAfter}).`,
     visiblePurchase:{offerId:surplusVoucher.id,kind:'voucher'},
    };
   }
  }
- if(recommendation.status==='tie'){
-  const compareVouchers=resourceVouchers.filter(rv=>rv.moneyAfter!==null&&rv.moneyAfter>=15);
-  if(compareVouchers.length===1){
-   const rv=compareVouchers[0]!;
-   return {kind:'compare',title:`Valora ${rv.title}`,
-    reason:`${rv.title} aporta una mejora permanente de recursos por $${rv.price} (te quedan $${rv.moneyAfter}). Compáralo con conservar el saldo.`};
-  }
- }
  // P7b. Never delegate the choice to a pilot guessing from display text.
  // Paid packs have already been evaluated above using their unopened pool.
+ const nextIsBoss=value(state.observed.nextBlind)?.kind==='boss';
+ const emergencyMultNeed=anteNow!==null&&anteNow>=2&&(lacksMult||ownedNow.length<=1||(nextIsBoss&&ownedNow.length<=2));
  if(interestReserve!==null){
   const reserve=Math.max(interestReserve,objective?.purchaseReserve??0);
   const surplus=money-reserve;
-  if(surplus>0){
-   const scorer=surplusScorer(state,available,purchases,reserve,objective);
+  if(surplus>0||emergencyMultNeed){
+   const scorer=surplusScorer(state,available,purchases,reserve,objective,emergencyMultNeed);
    if(scorer)return scorer;
+  }
+  if(surplus>0){
    // A reroll would erase both offers. Keep a genuine tradeoff visible
    // when no scoring effect is ready and there is room for alternatives.
    const slots=value(state.observed.resources.jokerSlots),owned=state.observed.jokers.value;
    if(slots!==undefined&&owned.length<slots&&!owned.some(j=>j.catalogId==='stencil')){
     const offers=available.filter(o=>o.kind==='joker'&&o.price!==null&&o.price<=surplus
-     &&o.fit&&o.fit.readiness!=='unavailable'&&o.fit.id!=='j_credit_card'
+     &&o.fit&&o.fit.readiness!=='unavailable'&&!['j_credit_card','j_seance','j_sixth_sense'].includes(o.fit.id)
      &&o.fit.roles.some(role=>role!=='utility'));
     if(offers.length>1){
      const limit=finalBoss?'para el jefe final':reserve>interestReserve?'sobre tu reserva de $'+reserve:'sobre el tope de interés de $'+reserve;
@@ -1452,11 +1562,22 @@ function recommendVisibleShop(state:GameStateV02,plans:ShopSequencePlan[],reveal
     if(isFinalBossShop(state)&&ownsCashScalingJoker(state)){
      return {kind:'hold',reason:'Tu puntuación depende del saldo. Conserva el dinero mientras no haya una mejora concreta que compense la pérdida.'};
     }
-    if(!finalBoss&&price<=7){
+    const hasFlash=ownedNow.some(j=>j.catalogId==='flash');
+    const maxSurplusReroll=hasFlash?10:surplus>=25?9:surplus>=18?8:7;
+    const postRerollFloor=reserve+(price>7?5:0);
+    if(!finalBoss&&price<=maxSurplusReroll&&moneyAfter>=postRerollFloor){
      const margin=reserve>interestReserve?'sobre tu reserva':'sobre el tope de interés';
      return {kind:'reroll',reason:`Tienes $${surplus} ${margin} de $${reserve}. Renueva por $${price} y busca un refuerzo con los $${moneyAfter} que quedan.`};
     }
    }
+  }
+ }
+ if(recommendation.status==='tie'){
+  const compareVouchers=resourceVouchers.filter(rv=>rv.moneyAfter>=15);
+  if(compareVouchers.length===1){
+   const rv=compareVouchers[0]!;
+   return {kind:'compare',title:`Valora ${rv.title}`,
+    reason:`${rv.title} aporta una mejora permanente de recursos por $${rv.price} (te quedan $${rv.moneyAfter}). Compáralo con conservar el saldo.`};
   }
  }
  // Only append conditional off-build Planet hint when no primary hand is confirmed and no surplus spend applies.

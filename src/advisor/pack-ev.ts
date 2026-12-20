@@ -168,13 +168,15 @@ export function evaluatePackOfferEv(state: GameStateV02, offer: PackOffer, conte
     const hitProbability = 1 - (1 - pCardHit) ** pack.offered;
     const emptySlotUrgency = owned.length === 0 ? 11.5 : (owned.length === 1 && (ante === null || ante <= 2)) ? 8.0 : openSlots >= 2 ? 5.5 : 3.0;
     const sizeMultiplier = pack.choose >= 2 ? 1.25 : 1.0;
-    const instabilityBonus = (context.simulated && context.baseStable === false) ? 4.0 : context.laterUnstable ? 2.5 : 0;
+    const preBossThin = !context.simulated && ante === 2 && value(state.observed.nextBlind)?.kind === 'boss' && owned.length <= 2;
+    const instabilityBonus = (context.simulated && context.baseStable === false) ? 4.0 : (context.laterUnstable || preBossThin) ? 2.5 : 0;
     const netUtilityScore = hitProbability * emptySlotUrgency * sizeMultiplier + instabilityBonus - effectiveCost;
     const blockedByCap = interest.breaksMaxCap && context.baseStable === true;
     const blockedByEndgame = finalBossShop && context.baseStable === true;
     const earlyEmpty = owned.length === 0 && (ante === null || ante <= 2);
-    const earlyThin = owned.length <= 1 && ante !== null && ante <= 2
-      && (interest.loss === 0 || (!context.simulated && moneyAfter >= 10) || (!interest.breaksMaxCap && moneyAfter >= 5));
+    const earlyThin = (owned.length <= 1 && ante !== null && ante <= 2
+      && (interest.loss === 0 || (!context.simulated && moneyAfter >= 10) || (!interest.breaksMaxCap && moneyAfter >= 5)))
+      || (preBossThin && interest.loss <= 1 && moneyAfter >= 15);
     const unstableNeed = context.simulated && context.baseStable === false;
     const surplusGrowth = interest.loss === 0 && openSlots >= 2 && (context.laterUnstable === true || !context.simulated);
     const strong = !blockedByCap && !blockedByEndgame && netUtilityScore > 0
@@ -221,7 +223,24 @@ export function evaluatePackOfferEv(state: GameStateV02, offer: PackOffer, conte
     if (firstShop && !hasTelescope && !hasConstellation) {
       return basePass('En tienda 1 sin Telescopio ni Constelación conviene asegurar comodines o interés.', 0, 0, interest.loss);
     }
-    const primaryHand = inferPrimaryHand(state);
+    let primaryHand = inferPrimaryHand(state);
+    if (!primaryHand) {
+      const bases = value(state.observed.handBases);
+      const counts = value(state.observed.jokerContext)?.handCounts;
+      const ranked = (Object.keys(HAND_NAMES) as Array<keyof typeof HAND_NAMES>).map(hand => {
+        const entry = bases && 'values' in bases
+          ? (bases.values as Record<string, Fact<{ level: number }> | undefined>)[hand]
+          : undefined;
+        return { hand, level: value(entry)?.level ?? 1, played: value(counts?.[hand]) ?? 0 };
+      }).sort((a, b) => (b.level - a.level) || (b.played - a.played));
+      const top = ranked[0], second = ranked[1];
+      if (top && top.level >= 2 && (!second || top.level > second.level)) primaryHand = top.hand;
+      else {
+        const byPlayed = [...ranked].sort((a, b) => (b.played - a.played) || (b.level - a.level));
+        const pTop = byPlayed[0], pSecond = byPlayed[1];
+        if (pTop && pTop.played >= 4 && (!pSecond || pTop.played >= pSecond.played + 2)) primaryHand = pTop.hand;
+      }
+    }
     const visibleHands = value(value(state.observed.jokerContext)?.visibleHands) ?? [];
     const secretCount = visibleHands.filter(h => SECRET_HANDS.has(h)).length;
     const poolSize = PACK_POOL_CONSTANTS.basePlanetPoolSize + secretCount;
@@ -242,7 +261,9 @@ export function evaluatePackOfferEv(state: GameStateV02, offer: PackOffer, conte
     const constellationStrong = hasConstellation && !blockedByCap && !finalBossShop
       && (interest.loss === 0 || (interest.hasInterest && moneyAfter >= interest.capDollars));
     const surplusScaling = primaryHand !== null && interest.loss === 0 && (!interest.hasInterest || moneyAfter >= interest.capDollars)
-      && (context.laterUnstable === true || (context.simulated && context.baseStable === false));
+      && (context.laterUnstable === true
+        || (context.simulated && context.baseStable === false)
+        || (!context.simulated && ante !== null && ante >= 3 && (!interest.hasInterest || moneyAfter >= interest.capDollars + 5)));
     const strong = netUtilityScore > 0 && (telescopeStrong || constellationStrong || surplusScaling);
     const tier: PackEvTier = strong ? 'strong' : (!blockedByCap && netUtilityScore > 0 ? 'moderate' : 'pass');
     const handLabel = primaryHand ? HAND_NAMES[primaryHand] : 'tu mano principal';
@@ -262,7 +283,7 @@ export function evaluatePackOfferEv(state: GameStateV02, offer: PackOffer, conte
     const handSize = value(state.observed.resources.handSize) ?? 8;
     const fullSlots = slots !== undefined && owned !== undefined && owned.length >= slots;
     const lateFullBlocked = (ante !== null && ante >= 8 && fullSlots)
-      || (ante !== null && ante >= 7 && fullSlots && (!interest.hasInterest || moneyAfter >= interest.capDollars + 15))
+      || (ante !== null && ante >= 6 && fullSlots && (!interest.hasInterest || moneyAfter >= interest.capDollars + 15))
       || (finalBossShop && fullSlots);
     const extraHits = (moneyAfter <= 10 ? 1 : 0)
       + (owned?.length === 1 ? 1 : 0)
