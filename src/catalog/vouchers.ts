@@ -14,6 +14,10 @@ export const VOUCHER_EFFECTS:Readonly<Record<string,Readonly<Partial<Record<'han
  v_telescope:{},
  v_directors_cut:{},v_retcon:{}
 };
+export const OWNED_ONLY_VOUCHER_EFFECTS:Readonly<Record<string,Readonly<Partial<Record<'hands'|'discards'|'handSize'|'jokerSlots',number>>>>>={
+ v_hieroglyph:{hands:-1},
+ v_petroglyph:{discards:-1},
+};
 export const supportsVoucher=(id:string)=>Object.hasOwn(VOUCHER_EFFECTS,id);
 /** Manual annotations may use the full catalogue without enabling their rules. */
 export function cataloguedVouchers(ids:readonly string[]){
@@ -23,12 +27,17 @@ export function supportedVouchers(ids:readonly string[]){
  return cataloguedVouchers(ids)&&ids.every(supportsVoucher);
 }
 export function supportedOwnedVouchers(ids:readonly string[]){
- return supportedVouchers(ids);
+ return cataloguedVouchers(ids)&&ids.every(id=>supportsVoucher(id)||Object.hasOwn(OWNED_ONLY_VOUCHER_EFFECTS,id));
 }
 /** Recompute from the deck, never repeatedly add to previously modified resources. */
 export function voucherResources(deckId:string,ids:readonly string[],stakeId='white'){
  const d=resolveDeck(deckId,stakeId), result={hands:d.hands,discards:d.discards,handSize:d.handSize,jokerSlots:d.jokerSlots};
- for(const id of new Set(ids))for(const [key,amount] of Object.entries(VOUCHER_EFFECTS[id]??{}))result[key as keyof typeof result]+=amount;
+ for(const id of new Set(ids)){
+  const effect=VOUCHER_EFFECTS[id]??OWNED_ONLY_VOUCHER_EFFECTS[id];
+  for(const [key,amount] of Object.entries(effect??{}))result[key as keyof typeof result]+=amount;
+ }
+ result.hands=Math.max(1,result.hands);
+ result.discards=Math.max(0,result.discards);
  return result;
 }
 

@@ -331,4 +331,25 @@ test('pack-ev Spectral & Standard: Spectral strong early/surplus & blocked at An
  });
  celSurplus.observed.deck={status:'unknown',reason:'Mazo modificado.'};
  assert.equal(bestPackEvRecommendation(celSurplus,{simulated:false})?.offerId,'cel-surplus');
+
+ // Hallucination triggers needs_outcome on open_pack, which must NOT mark booster packs illegal (#34/#53).
+ const withHalluc=shopState({
+  money:56,ante:2,originKind:'big',nextKind:'boss',
+  jokers:['delayed_grat','hallucination','smiley','stencil'],
+  packOffers:[
+   {offerId:'spec-jumbo',catalogId:'spectral-jumbo',price:known(6)},
+   {offerId:'buf-norm',catalogId:'buffoon-normal',price:known(4)},
+  ],
+ });
+ withHalluc.observed.deck={status:'unknown',reason:'Mazo modificado.'};
+ assert.equal(bestPackEvRecommendation(withHalluc,{simulated:false})?.offerId,'spec-jumbo');
+
+ // Ante 6 with 5/5 full jokers and Seed Money ($58 -> $54 >= $30): Spectral Pack stays blocked (lote04-p04 #176).
+ const specSeedMoney=shopState({
+  money:58,ante:6,originKind:'small',nextKind:'big',
+  jokers:['rocket','mystic_summit','ride_the_bus','flash','photograph'],
+  vouchers:['v_seed_money'],
+  packOffers:[{offerId:'spec-seed',catalogId:'spectral-normal',price:known(4)}],
+ });
+ assert.equal(bestPackEvRecommendation(specSeedMoney,{simulated:false}),null);
 });

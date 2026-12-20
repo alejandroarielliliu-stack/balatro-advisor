@@ -14,7 +14,21 @@ const voucherCost=10;
 const voucherBudget=reserve+voucherCost;
 const rerollBudget=15;
 const jokerBudget=10;
-const d6Budget=reserve+rerollBudget+jokerBudget;
+const ENDGAME_CORE_XMULT_JOKERS:ReadonlySet<string>=new Set([
+ 'blueprint','brainstorm','constellation','hologram','cavendish','blackboard','card_sharp',
+ 'photograph','baseball','steel_joker','drivers_license','triboulet','canio','yorick',
+ 'baron','bloodstone','ancient','idol','lucky_cat','vampire','glass','obelisk',
+ 'duo','trio','family','order','tribe'
+]);
+
+function effectiveReserveForD6(state:GameStateV02):number {
+ const deck=state.observed.deckId.status==='known'?deckDefinition(state.observed.deckId.value):undefined;
+ const vouchers=state.observed.outOfScope.status==='known'?state.observed.outOfScope.value.vouchers:undefined;
+ if(deck?.income.interest&&vouchers){
+  return Math.max(reserve,5*interestCap(vouchers));
+ }
+ return reserve;
+}
 
 /** Guaranteed conservative lower-bound cashout when outOfScope vouchers are unobserved
  * (unobserved vouchers can only raise the interest cap above 5). Never assumes 0 rentals on Gold Stake. */
@@ -109,16 +123,26 @@ export function assessSkipBudget(state:GameStateV02,tagId:'tag_voucher'|'tag_d_s
   if(rocketPending)return {skip:false,reason:`El cobro calculado llega a $${balance}. Falta el pago de Rocket para comprobar si llegas a $${target}.`};
   return {skip:false,reason:`Con $${money} llegarías a $${balance}${income} tras la siguiente ciega; faltan $${target-balance} para pagar el vale y guardar $${reserve}.`};
  }
- if(money===null)return {skip:false,reason:`Registra el saldo para comprobar si puedes reunir los $${d6Budget} del plan D6.`};
+ const d6Reserve=effectiveReserveForD6(state);
+ const d6Target=d6Reserve+rerollBudget+jokerBudget;
+ if(money===null)return {skip:false,reason:`Registra el saldo para comprobar si puedes reunir los $${d6Target} del plan D6.`};
  if(currentBlind?.ante===8&&currentBlind.kind==='big'){
   return {skip:false,reason:'En la Ciega grande del ante 8 no hay otra tienda antes del jefe final para usar D6.'};
  }
- if(money>=d6Budget)return {skip:true,reason:`Con $${money} puedes guardar $${reserve}, usar $${rerollBudget} en rerolls y $${jokerBudget} en jokers.`};
- const projection=projectNextShop(state,d6Budget);
- if(!projection)return {skip:false,reason:`Tienes $${money}. Falta calcular si el cobro de la próxima ciega te llevaría a $${d6Budget}.`};
+ const ownedJokers=state.observed.jokers.status==='known'?state.observed.jokers.value:null;
+ const jokerSlots=state.observed.resources.jokerSlots.status==='known'?state.observed.resources.jokerSlots.value:null;
+ if(currentBlind&&currentBlind.ante>=6&&ownedJokers&&jokerSlots!==null&&ownedJokers.length>=jokerSlots){
+  const coreCount=ownedJokers.filter(j=>ENDGAME_CORE_XMULT_JOKERS.has(j.catalogId)).length;
+  if(coreCount>=2){
+   return {skip:false,reason:'En juego tardío con el equipo completo y núcleo de multiplicadores activo, jugar conserva el cobro, los sobres y la tienda frente a D6.'};
+  }
+ }
+ if(money>=d6Target)return {skip:true,reason:`Con $${money} puedes guardar $${d6Reserve}, usar $${rerollBudget} en rerolls y $${jokerBudget} en jokers.`};
+ const projection=projectNextShop(state,d6Target);
+ if(!projection)return {skip:false,reason:`Tienes $${money}. Falta calcular si el cobro de la próxima ciega te llevaría a $${d6Target}.`};
  const {balance,jokerIncome,rocketPending,preserveDiscards}=projection;
  const income=jokerIncome>0?`, incluidos $${jokerIncome} de jokers`:'';
- if(balance>=d6Budget)return {skip:true,reason:`Si ganas la siguiente ciega${preserveDiscards?' sin descartar':''}, llegarías a $${balance}${income}. El plan D6 requiere $${d6Budget}.`};
- if(rocketPending)return {skip:false,reason:`El cobro calculado llega a $${balance}. Falta el pago de Rocket para comprobar si llegas a $${d6Budget}.`};
- return {skip:false,reason:`Si ganas la siguiente ciega, llegarías a $${balance}${income}. Faltan $${d6Budget-balance} para el plan D6.`};
+ if(balance>=d6Target)return {skip:true,reason:`Si ganas la siguiente ciega${preserveDiscards?' sin descartar':''}, llegarías a $${balance}${income}. El plan D6 requiere $${d6Target}.`};
+ if(rocketPending)return {skip:false,reason:`El cobro calculado llega a $${balance}. Falta el pago de Rocket para comprobar si llegas a $${d6Target}.`};
+ return {skip:false,reason:`Si ganas la siguiente ciega, llegarías a $${balance}${income}. Faltan $${d6Target-balance} para el plan D6.`};
 }

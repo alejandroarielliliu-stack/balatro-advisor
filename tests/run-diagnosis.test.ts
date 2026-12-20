@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {assessRun,assessRunWithShopPlans} from '../src/advisor/run-diagnosis.js';
-import {cardChips,standardDeck} from '../src/catalog/initial.js';
+import {cardChips,HAND_BASES,standardDeck} from '../src/catalog/initial.js';
 import type {Card} from '../src/catalog/initial.js';
 import {applyRunProgress} from '../src/run/progress.js';
 import {createNewRun} from '../src/run/start.js';
@@ -645,4 +645,126 @@ test('Lote-04 fixes (run-diagnosis-1.7): time-consistent swaps never sell Rocket
   assert.equal(rPreBoss.shop.title,'Compra Joker');
   assert.equal(rPreBoss.shop.moneyAfter,22);
  }
+});
+
+test('Lote-05 Tier-1 fixes (run-diagnosis-1.8): owned Hieroglyph unlocks Hermit/swaps/packs, Stencil guards Campfire, tied Planets buy at 0 loss, Telescope alignment, Hieroglyph voucher buy, and escalated reroll floor',()=>{
+ const makeFallbackShop=(ante:number,kind:'small'|'big'|'boss',balance:number):GameStateV02=>{
+  const s=setup(standardDeck(),balance);
+  s.observed.deck=unknown;
+  s.observed.nextBlind=known({ante,kind,bossId:known(kind==='boss'?'the_plant':'none'),target:known(ante>=8?100000:10000),reward:known(kind==='boss'?5:4)});
+  s.observed.lastCleared=known({ante:kind==='small'?Math.max(1,ante-1):ante,kind:kind==='small'?'boss':kind==='big'?'small':'big'});
+  if(s.phase==='shop')s.phaseData={origin:structuredClone(s.observed.lastCleared)};
+  return s;
+ };
+ const handBasesWith=(overrides:Partial<Record<keyof typeof HAND_BASES,{chips:number;mult:number;level:number}>>)=>{
+  const values=Object.fromEntries(Object.entries(HAND_BASES).map(([k,v])=>[k,known({...v,level:1})])) as Record<keyof typeof HAND_BASES,ReturnType<typeof known<{chips:number;mult:number;level:number}>>>;
+  for(const [k,v] of Object.entries(overrides))if(v)values[k as keyof typeof HAND_BASES]=known(v);
+  return known({values});
+ };
+
+ // 1. Owned v_hieroglyph no longer triggers unsupported_modifier: buys The Hermit ($3 -> +$17 net)!
+ const sHiero=makeFallbackShop(4,'big',37);
+ sHiero.observed.outOfScope=known({vouchers:['v_paint_brush','v_hieroglyph'],consumables:[],pendingTags:[],otherModifiers:[]});
+ sHiero.observed.resources.handsPerRound=known(3); // red deck 4 - 1 (hieroglyph) = 3
+ sHiero.observed.resources.handSize=known(9);
+ sHiero.observed.jokers=known([
+  freshJokerInstance('smiley','j-1','base',sHiero),
+  freshJokerInstance('photograph','j-2','base',sHiero),
+  freshJokerInstance('gros_michel','j-3','base',sHiero),
+  freshJokerInstance('stencil','j-4','base',sHiero),
+  freshJokerInstance('chaos','j-5','base',sHiero),
+ ]);
+ sHiero.observed.shop=known({...stock,cardOffers:[consumable('c_hermit','El ermitaño')]});
+ const rHermit=assessRunWithShopPlans(sHiero);
+ assert.equal(rHermit.shop?.kind,'plan');
+ if(rHermit.shop?.kind==='plan')assert.deepEqual(rHermit.shop.visiblePurchase,{offerId:'c_hermit',kind:'consumable'});
+
+ // 2. Owned v_hieroglyph + Hologram recommends Standard Pack ($4) instead of reroll/hold!
+ const sHoloStd=makeFallbackShop(6,'big',41);
+ sHoloStd.observed.outOfScope=known({vouchers:['v_paint_brush','v_hieroglyph','v_seed_money'],consumables:[],pendingTags:[],otherModifiers:[]});
+ sHoloStd.observed.resources.handsPerRound=known(3); // red deck 4 - 1 (hieroglyph) = 3
+ sHoloStd.observed.resources.handSize=known(9);
+ sHoloStd.observed.jokers=known([
+  freshJokerInstance('photograph','j-1','base',sHoloStd),
+  freshJokerInstance('blue_joker','j-2','base',sHoloStd),
+  freshJokerInstance('abstract_joker','j-3','base',sHoloStd),
+  freshJokerInstance('constellation','j-4','base',sHoloStd),
+  freshJokerInstance('hologram','j-5','base',sHoloStd),
+ ]);
+ sHoloStd.observed.shop=known({...stock,packOffers:[{offerId:'std-1',catalogId:'standard-normal',price:known(4)}]});
+ const rStd=assessRunWithShopPlans(sHoloStd);
+ assert.equal(rStd.shop?.kind,'pack');
+ if(rStd.shop?.kind==='pack')assert.equal(rStd.shop.offerId,'std-1');
+
+ // 3. Joker Stencil at 4/5 slots must NOT buy Campfire ($9) into slot 5/5 (dropping Stencil X2 -> X1).
+ const sStencil=makeFallbackShop(3,'boss',35);
+ sStencil.observed.jokers=known([
+  freshJokerInstance('smiley','j-1','base',sStencil),
+  freshJokerInstance('photograph','j-2','base',sStencil),
+  freshJokerInstance('stencil','j-3','base',sStencil),
+  freshJokerInstance('chaos','j-4','base',sStencil),
+ ]);
+ sStencil.observed.shop=known({...stock,cardOffers:[offer('campfire',9)]});
+ const rStencil=assessRunWithShopPlans(sStencil);
+ assert.notEqual(rStencil.shop?.kind==='plan'?rStencil.shop.visiblePurchase?.offerId:null,'campfire');
+
+ // 4. Tied top-level hands (Pair L3 & Two Pair L3) still buy Mercury ($3) at $30 with zero interest loss.
+ const sTied=makeFallbackShop(3,'boss',30);
+ sTied.observed.jokers=known([
+  freshJokerInstance('smiley','j-1','base',sTied),
+  freshJokerInstance('photograph','j-2','base',sTied),
+  freshJokerInstance('stencil','j-3','base',sTied),
+  freshJokerInstance('chaos','j-4','base',sTied),
+ ]);
+ sTied.observed.handBases=handBasesWith({pair:{chips:40,mult:4,level:3},two_pair:{chips:60,mult:4,level:3}});
+ sTied.observed.shop=known({...stock,cardOffers:[consumable('c_mercury','Mercurio')]});
+ const rTied=assessRunWithShopPlans(sTied);
+ assert.equal(rTied.shop?.kind,'plan');
+ if(rTied.shop?.kind==='plan')assert.deepEqual(rTied.shop.visiblePurchase,{offerId:'c_mercury',kind:'consumable'});
+
+ // 5. Escalated $7 reroll at $32 (owning Chaos) holds instead of draining down to $25 with $0 buying power.
+ const sRerollCap=makeFallbackShop(5,'big',32);
+ sRerollCap.observed.jokers=known([
+  freshJokerInstance('smiley','j-1','base',sRerollCap),
+  freshJokerInstance('photograph','j-2','base',sRerollCap),
+  freshJokerInstance('chaos','j-3','base',sRerollCap),
+  freshJokerInstance('abstract_joker','j-4','base',sRerollCap),
+  freshJokerInstance('hologram','j-5','base',sRerollCap),
+ ]);
+ assert.equal(sRerollCap.observed.jokerContext?.status,'known');
+ sRerollCap.observed.jokerContext.value.visibleRerollCost=known(7);
+ sRerollCap.observed.jokerContext.value.rerollCost=known(7);
+ sRerollCap.observed.shop=known({...stock,cardOffers:[offer('lusty_joker',5)]});
+ assert.equal(assessRunWithShopPlans(sRerollCap).shop?.kind,'hold');
+
+ // 6. Misaligned Telescope (most-played High Card L2 while Pair/Two Pair are L4) is NOT auto-bought.
+ const sTele=makeFallbackShop(5,'big',47);
+ sTele.observed.jokers=known([
+  freshJokerInstance('smiley','j-1','base',sTele),
+  freshJokerInstance('photograph','j-2','base',sTele),
+  freshJokerInstance('chaos','j-3','base',sTele),
+  freshJokerInstance('hologram','j-4','base',sTele),
+ ]);
+ sTele.observed.handBases=handBasesWith({two_pair:{chips:80,mult:5,level:4},pair:{chips:55,mult:5,level:4},high_card:{chips:15,mult:2,level:2}});
+ assert.equal(sTele.observed.jokerContext?.status,'known');
+ sTele.observed.jokerContext.value.handCounts={...sTele.observed.jokerContext.value.handCounts,high_card:known(10),two_pair:known(4),pair:known(3)};
+ sTele.observed.shop=known({...stock,voucherOffers:[{offerId:'v-tele',catalogId:'v_telescope',price:known(10)}]});
+ const rTele=assessRunWithShopPlans(sTele);
+ assert.notEqual(rTele.shop?.kind==='plan'?rTele.shop.visiblePurchase?.offerId:null,'v-tele');
+
+ // 7. Hieroglyph ($10) in Blue Deck (H=5) at Ante 4 with $40 surplus is recommended directly.
+ const sBuyHiero=makeFallbackShop(4,'small',40);
+ sBuyHiero.observed.deckId=known('blue');
+ sBuyHiero.observed.resources.handsPerRound=known(5);
+ sBuyHiero.observed.resources.discardsPerRound=known(3);
+ sBuyHiero.observed.jokers=known([
+  freshJokerInstance('smiley','j-1','base',sBuyHiero),
+  freshJokerInstance('photograph','j-2','base',sBuyHiero),
+  freshJokerInstance('stencil','j-3','base',sBuyHiero),
+  freshJokerInstance('chaos','j-4','base',sBuyHiero),
+ ]);
+ sBuyHiero.observed.shop=known({...stock,voucherOffers:[{offerId:'v-hiero',catalogId:'v_hieroglyph',price:known(10)}]});
+ const rBuyHiero=assessRunWithShopPlans(sBuyHiero);
+ assert.equal(rBuyHiero.shop?.kind,'plan');
+ if(rBuyHiero.shop?.kind==='plan')assert.deepEqual(rBuyHiero.shop.visiblePurchase,{offerId:'v-hiero',kind:'voucher'});
 });

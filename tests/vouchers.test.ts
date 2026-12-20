@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {parseState} from '../src/state/validation.js';
 import {known,success} from './helpers.js';
-import {voucherResources,supportedVouchers,cataloguedVouchers} from '../src/catalog/vouchers.js';
+import {voucherResources,supportedVouchers,supportedOwnedVouchers,cataloguedVouchers} from '../src/catalog/vouchers.js';
 import {VOUCHER_CATALOG} from '../src/catalog/voucher-catalog.js';
 import {beginRound,applyRoundEvent} from '../src/rules/round.js';
 import {scoreHand} from '../src/rules/scoring.js';
@@ -58,4 +58,16 @@ test('Tamaño 9/12 y huecos extra, sin adaptar ni inventar las cartas del plan',
  const anti=withVouchers(['v_blank','v_antimatter']);anti.observed.resources.jokerSlots=known(6);
  const held=success(applyShopAction(anti,{type:'hold'},{expectedRevision:anti.revision,updatedAt:anti.updatedAt}));assert.equal(held.freeSlots,6);
  anti.observed.resources.jokerSlots=known(5);assert.equal(applyShopAction(anti,{type:'hold'},{expectedRevision:anti.revision,updatedAt:anti.updatedAt}).ok,false);
+});
+test('Jeroglífico y Petroglifo ya adquiridos ajustan manos/descartes sin bloquear las reglas de tienda',()=>{
+ assert.equal(supportedVouchers(['v_hieroglyph']),false);
+ assert.equal(supportedOwnedVouchers(['v_hieroglyph']),true);
+ assert.equal(supportedOwnedVouchers(['v_hieroglyph','v_petroglyph']),true);
+ assert.equal(supportedOwnedVouchers(['v_petroglyph']),false);
+ assert.deepEqual(voucherResources('blue',['v_paint_brush','v_hieroglyph']),{hands:4,discards:3,handSize:9,jokerSlots:5});
+ assert.deepEqual(voucherResources('blue',['v_hieroglyph','v_petroglyph']),{hands:4,discards:2,handSize:8,jokerSlots:5});
+ const s=withVouchers(['v_paint_brush','v_hieroglyph']);
+ s.observed.resources.handsPerRound=known(4);
+ s.observed.resources.handSize=known(9);
+ assert.equal(applyShopAction(s,{type:'hold'},{expectedRevision:s.revision,updatedAt:s.updatedAt}).ok,true);
 });

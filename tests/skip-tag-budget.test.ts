@@ -130,3 +130,27 @@ test('D6 no presupone que El buey o El diente dejarán intacto el saldo',()=>{
   assert.equal(assessSkipBudget(state,'tag_d_six').skip,true,bossId);
  }
 });
+
+test('D6 respeta el tope de interés real de Seed Money y no salta en juego tardío con equipo 5/5 cerrado',()=>{
+ const seedRun=run();
+ seedRun.observed.money=known(49);
+ seedRun.observed.outOfScope=known({vouchers:['v_seed_money'],consumables:[],pendingTags:[],otherModifiers:[]});
+ seedRun.observed.nextBlind=known({ante:4,kind:'small',bossId:known('none'),target:known(6000),reward:known(3)});
+ seedRun.observed.visibleBoss=known({ante:4,kind:'boss',bossId:known('the_pillar'),target:known(12000),reward:known(5)});
+ // With Seed Money ($50 cap), D6 requires $50 + $15 + $10 = $75, not $50 ($62 projected -> $13 short).
+ const rSeed=assessSkipBudget(seedRun,'tag_d_six');
+ assert.equal(rSeed.skip,false);
+ assert.match(rSeed.reason,/Faltan \$13 para el plan D6/);
+
+ // Ante 7 with full 5/5 endgame roster (3 core xMults) must play even with $90 cash.
+ const lateFull=run();
+ lateFull.observed.money=known(90);
+ lateFull.observed.nextBlind=known({ante:7,kind:'small',bossId:known('none'),target:known(35_000),reward:known(3)});
+ lateFull.observed.visibleBoss=known({ante:7,kind:'boss',bossId:known('the_serpent'),target:known(70_000),reward:known(5)});
+ lateFull.observed.jokers=known([
+  joker('photograph'),joker('blue_joker'),joker('constellation'),joker('hologram'),joker('cavendish')
+ ]);
+ const rLate=assessSkipBudget(lateFull,'tag_d_six');
+ assert.equal(rLate.skip,false);
+ assert.match(rLate.reason,/equipo completo/);
+});

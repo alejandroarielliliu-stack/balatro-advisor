@@ -34,7 +34,7 @@ import {FIT_PROFILES} from './fit-profiles.js';
 import {QUICK_SHOP_POLICY} from './quick-shop-policy.js';
 import {inferPrimaryHand} from './skip-tag-strategy.js';
 
-export const RUN_DIAGNOSIS_POLICY='run-diagnosis-1.7';
+export const RUN_DIAGNOSIS_POLICY='run-diagnosis-1.8';
 export type RunPriority='survival'|'consistency'|'economy'|'scaling'|'optimization';
 type Samples=32|64|128;
 type Estimate=Extract<BlindSurvivalEstimate,{status:'estimated'}>;
@@ -409,6 +409,32 @@ function isUniversalCoreXMult(catalogId:string,balanceAfter:number):boolean {
  return UNIVERSAL_CORE_XMULT_JOKERS.has(catalogId)||(catalogId==='campfire'&&balanceAfter>=20);
 }
 
+const STENCIL_LAST_SLOT_OVERRIDE_JOKERS:ReadonlySet<string>=new Set([
+ 'blueprint','brainstorm','cavendish','hologram','constellation','triboulet','canio','yorick'
+]);
+
+function telescopeAlignedWithBuild(state:GameStateV02):boolean {
+ const counts=value(state.observed.jokerContext)?.handCounts;
+ const bases=value(state.observed.handBases);
+ if(!counts)return true;
+ const hands=Object.keys(HAND_NAMES) as Array<keyof typeof HAND_NAMES>;
+ const levelOf=(hand:keyof typeof HAND_NAMES)=>{
+  const entry=bases&&'values' in bases?(bases.values as Record<string,Fact<{level:number}>|undefined>)[hand]:undefined;
+  return value(entry)?.level??1;
+ };
+ let maxPlayed=0,maxLevel=1;
+ let mostPlayed:Array<keyof typeof HAND_NAMES>=[];
+ for(const hand of hands){
+  const lv=levelOf(hand);
+  if(lv>maxLevel)maxLevel=lv;
+  const played=value(counts[hand])??0;
+  if(played>maxPlayed){maxPlayed=played;mostPlayed=[hand];}
+  else if(played>0&&played===maxPlayed){mostPlayed.push(hand);}
+ }
+ if(maxPlayed===0||maxLevel<=1)return true;
+ return mostPlayed.some(hand=>levelOf(hand)>=maxLevel);
+}
+
 function findCoreShelfJoker(
  state:GameStateV02,
  options:ShopOption[],
@@ -428,6 +454,8 @@ function findCoreShelfJoker(
  const primaryHand=observedPrimaryHand(state);
  const primaryPlayed=primaryHand?value(value(state.observed.jokerContext)?.handCounts?.[primaryHand])??0:0;
  const tarotsUsed=value(value(state.observed.jokerContext)?.tarotsUsed)??0;
+ const ownsStencil=owned.some(j=>j.catalogId==='stencil');
+ const fillsLastStencilSlot=ownsStencil&&slots!==undefined&&slots-owned.length===1;
  const ranked:Array<{option:ShopOption;catalogId:string;balanceAfter:number;priority:number}>=[];
  for(const option of options){
   if(option.kind!=='joker'||option.price===null||!purchases.has(option.id))continue;
@@ -435,6 +463,9 @@ function findCoreShelfJoker(
   if(option.fit?.signals.some(s=>s.kind==='conflict'&&s.id!=='spending-money-scalers'))continue;
   const offer=shelf.cardOffers.find(c=>c.offerId===option.id);
   if(!offer||offer.kind!=='joker'||value(offer.stickers)?.includes('rental'))continue;
+  // Filling the final open slot drops Joker Stencil from X2 -> X1 (-50% Mult); only override for
+  // unconditional/permanent >=X2 scaling cores (never Campfire/conditional xMults).
+  if(fillsLastStencilSlot&&!STENCIL_LAST_SLOT_OVERRIDE_JOKERS.has(offer.catalogId))continue;
   const balanceAfter=purchases.get(option.id);
   if(balanceAfter===undefined||balanceAfter<0)continue;
   if(objective?.purchaseReserve!==undefined&&balanceAfter<objective.purchaseReserve)continue;
@@ -617,6 +648,32 @@ function findDirectPlanetPurchase(
       partial:true,
       reason:`${match.title} mejora tu mano principal (${HAND_NAMES[primaryHand]}) por $${match.price} (quedan $${match.balance}).`,
       visiblePurchase:{offerId:match.id,kind:'consumable'},
+     };
+    }
+   }
+  }
+ }else if(!(ante===1&&owned.length===0)){
+  // When two or more hands tie for the highest upgraded level (e.g. Pair L3 & Two Pair L3),
+  // still buy a cheap matching Planet if it costs zero interest above the cap.
+  const handBases=value(state.observed.handBases);
+  const handCounts=value(state.observed.jokerContext)?.handCounts;
+  if(handBases&&'values' in handBases){
+   const levelOf=(h:keyof typeof HAND_NAMES)=>value((handBases.values as Record<string,Fact<{level:number}>|undefined>)[h])?.level??1;
+   const maxLevel=Math.max(1,...(Object.keys(HAND_NAMES) as Array<keyof typeof HAND_NAMES>).map(levelOf));
+   if(maxLevel>=2){
+    const tiedMatches=planets
+     .filter(p=>levelOf(p.hand)===maxLevel&&interestLost(state,money,p.balance)===0
+      &&(finalBoss||(interestReserve!==null&&p.balance>=interestReserve)))
+     .sort((a,b)=>(value(handCounts?.[b.hand])??0)-(value(handCounts?.[a.hand])??0)||a.price-b.price);
+    const pick=tiedMatches[0];
+    if(pick){
+     return {
+      kind:'plan',
+      title:'Compra y usa '+pick.title,
+      moneyAfter:pick.balance,
+      partial:true,
+      reason:`${pick.title} sube ${HAND_NAMES[pick.hand]} (ya en nivel ${maxLevel}) por $${pick.price} sin perder interés (quedan $${pick.balance}).`,
+      visiblePurchase:{offerId:pick.id,kind:'consumable'},
      };
     }
    }
@@ -1492,8 +1549,11 @@ function recommendVisibleShop(state:GameStateV02,plans:ShopSequencePlan[],reveal
  // (inspecting visible offers directly so unknown pendingTags never hides a legal voucher purchase);
  // otherwise surface them as compare when recommendation tied and balance stays >= $15.
  const ownedVouchers=value(state.observed.outOfScope)?.vouchers??[];
+ const handsPerRoundNow=value(state.observed.resources.handsPerRound)??0;
+ const hieroglyphStrong=anteNow!==null&&anteNow>=2&&anteNow<=6&&handsPerRoundNow>=5;
  const resourceVouchers=(shelf.voucherOffers??[]).flatMap(v=>{
-  const isResource=PERSISTENT_RESOURCE_VOUCHERS.has(v.catalogId)||v.catalogId==='v_antimatter';
+  const isResource=PERSISTENT_RESOURCE_VOUCHERS.has(v.catalogId)||v.catalogId==='v_antimatter'
+   ||(v.catalogId==='v_hieroglyph'&&hieroglyphStrong);
   if(!isResource||ownedVouchers.includes(v.catalogId))return [];
   const def=VOUCHER_CATALOG.find(item=>item.id===v.catalogId);
   const price=value(v.price);
@@ -1504,7 +1564,7 @@ function recommendVisibleShop(state:GameStateV02,plans:ShopSequencePlan[],reveal
  });
  const scalingVouchers=(shelf.voucherOffers??[]).flatMap(v=>{
   if(!SURPLUS_SCALING_VOUCHERS.has(v.catalogId)||ownedVouchers.includes(v.catalogId))return [];
-  if(v.catalogId==='v_telescope'&&anteNow!==null&&anteNow>=7)return [];
+  if(v.catalogId==='v_telescope'&&((anteNow!==null&&anteNow>=7)||!telescopeAlignedWithBuild(state)))return [];
   const def=VOUCHER_CATALOG.find(item=>item.id===v.catalogId);
   const price=value(v.price);
   if(!def||!def.requires.every(req=>ownedVouchers.includes(req))||price===undefined)return [];
@@ -1563,8 +1623,11 @@ function recommendVisibleShop(state:GameStateV02,plans:ShopSequencePlan[],reveal
      return {kind:'hold',reason:'Tu puntuación depende del saldo. Conserva el dinero mientras no haya una mejora concreta que compense la pérdida.'};
     }
     const hasFlash=ownedNow.some(j=>j.catalogId==='flash');
-    const maxSurplusReroll=hasFlash?10:surplus>=25?9:surplus>=18?8:7;
-    const postRerollFloor=reserve+(price>7?5:0);
+    const hasChaos=ownedNow.some(j=>j.catalogId==='chaos');
+    const maxSurplusReroll=hasFlash?10
+     :hasChaos?(surplus>=25?8:surplus>=20?6:5)
+     :(surplus>=25?9:surplus>=18?8:7);
+    const postRerollFloor=reserve+(hasFlash?(price>7?5:0):(price>=7?10:price===6?5:0));
     if(!finalBoss&&price<=maxSurplusReroll&&moneyAfter>=postRerollFloor){
      const margin=reserve>interestReserve?'sobre tu reserva':'sobre el tope de interés';
      return {kind:'reroll',reason:`Tienes $${surplus} ${margin} de $${reserve}. Renueva por $${price} y busca un refuerzo con los $${moneyAfter} que quedan.`};
