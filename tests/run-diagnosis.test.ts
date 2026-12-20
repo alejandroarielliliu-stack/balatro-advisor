@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {assessRun,assessRunWithShopPlans} from '../src/advisor/run-diagnosis.js';
+import type {ShopRecommendation} from '../src/advisor/run-diagnosis.js';
 import {cardChips,HAND_BASES,standardDeck} from '../src/catalog/initial.js';
 import type {Card} from '../src/catalog/initial.js';
 import {applyRunProgress} from '../src/run/progress.js';
@@ -456,10 +457,10 @@ test('Sweep-v2 Round 3 fixes: surplus resource vouchers buy directly, full-slot 
   assert.equal(rSwap.shop.title,'Vende Egg → Compra Ramen');
  }
 
- // 3. P7b with 5/5 full slots skips Buffoon Pack ($4) in surplus and falls through to $5 reroll.
+ // 3. P7b with 5/5 full slots (without Red Card) skips Buffoon Pack ($4) in surplus and falls through to $5 reroll.
  const sFullBuffoon=makeFallbackShop(4,'big',42);
  sFullBuffoon.observed.jokers=known([
-  freshJokerInstance('red_card','j-1','base',sFullBuffoon),
+  freshJokerInstance('green_joker','j-1','base',sFullBuffoon),
   freshJokerInstance('blue_joker','j-2','base',sFullBuffoon),
   freshJokerInstance('constellation','j-3','base',sFullBuffoon),
   freshJokerInstance('campfire','j-4','base',sFullBuffoon),
@@ -767,4 +768,91 @@ test('Lote-05 Tier-1 fixes (run-diagnosis-1.8): owned Hieroglyph unlocks Hermit/
  const rBuyHiero=assessRunWithShopPlans(sBuyHiero);
  assert.equal(rBuyHiero.shop?.kind,'plan');
  if(rBuyHiero.shop?.kind==='plan')assert.deepEqual(rBuyHiero.shop.visiblePurchase,{offerId:'v-hiero',kind:'voucher'});
+});
+
+test('Lote-05 p02 fixes (run-diagnosis-1.9): unified scorer picks Hologram over Ice Cream, buys $1 Hologram playing cards, buys $2 Emperor/Priestess with 2 free slots, buys early Stencil X4, and never liquidates Mail-In Rebate with open slots',()=>{
+ const makeFallbackShop=(ante:number,kind:'small'|'big'|'boss',balance:number):GameStateV02=>{
+  const s=setup(standardDeck(),balance);
+  s.observed.deck=unknown;
+  s.observed.nextBlind=known({ante,kind,bossId:known(kind==='boss'?'the_water':'none'),target:known(ante>=8?100000:10000),reward:known(kind==='boss'?5:4)});
+  s.observed.lastCleared=known({ante:kind==='small'?Math.max(1,ante-1):ante,kind:kind==='small'?'boss':kind==='big'?'small':'big'});
+  if(s.phase==='shop')s.phaseData={origin:structuredClone(s.observed.lastCleared)};
+  return s;
+ };
+
+ // 1. Ice Cream ($6) must NEVER preempt Hologram ($5) in Ante 4 (#129), and decaying Ice Cream is skipped in Ante 5 with Blue Joker (#163).
+ const sHoloVsIce=makeFallbackShop(4,'boss',51);
+ sHoloVsIce.observed.jokers=known([
+  freshJokerInstance('blue_joker','j-1','base',sHoloVsIce),
+  freshJokerInstance('red_card','j-2','base',sHoloVsIce),
+  freshJokerInstance('gros_michel','j-3','base',sHoloVsIce),
+  freshJokerInstance('cloud_9','j-4','base',sHoloVsIce),
+ ]);
+ sHoloVsIce.observed.shop=known({...stock,cardOffers:[offer('ice_cream',5),offer('hologram',7)]});
+ const rHolo=assessRunWithShopPlans(sHoloVsIce);
+ assert.equal(rHolo.shop?.kind,'plan');
+ if(rHolo.shop?.kind==='plan')assert.deepEqual(rHolo.shop.visiblePurchase,{offerId:'hologram',kind:'joker'});
+
+ const sIceLate=makeFallbackShop(5,'big',43);
+ sIceLate.observed.jokers=known([
+  freshJokerInstance('blue_joker','j-1','base',sIceLate),
+  freshJokerInstance('red_card','j-2','base',sIceLate),
+  freshJokerInstance('cloud_9','j-3','base',sIceLate),
+  freshJokerInstance('hologram','j-4','base',sIceLate),
+ ]);
+ sIceLate.observed.shop=known({...stock,cardOffers:[offer('ice_cream',5)]});
+ assert.notEqual(assessRunWithShopPlans(sIceLate).shop?.kind==='plan'
+  ?(assessRunWithShopPlans(sIceLate).shop as Extract<ShopRecommendation,{kind:'plan'}>).visiblePurchase?.offerId:null,'ice_cream');
+
+ // 2. Magic Trick $1 playing card on shelf with Hologram is bought instead of hold/reroll (#164/#217/#242).
+ const sMagic=makeFallbackShop(6,'boss',44);
+ sMagic.observed.jokers=known([
+  freshJokerInstance('blue_joker','j-1','base',sMagic),
+  freshJokerInstance('red_card','j-2','base',sMagic),
+  freshJokerInstance('cloud_9','j-3','base',sMagic),
+  freshJokerInstance('hologram','j-4','base',sMagic),
+  freshJokerInstance('steel_joker','j-5','base',sMagic),
+ ]);
+ sMagic.observed.shop=known({...stock,cardOffers:[
+  offer('popcorn',4),
+  {offerId:'card-ks',catalogId:'S_K',label:'Base Card',kind:'unsupported',price:known(1),edition:known('base'),stickers:known([])},
+ ]});
+ const rMagic=assessRunWithShopPlans(sMagic);
+ assert.equal(rMagic.shop?.kind,'plan');
+ if(rMagic.shop?.kind==='plan')assert.deepEqual(rMagic.shop.visiblePurchase,{offerId:'card-ks',kind:'playing_card'});
+
+ // 3. Zero-risk discounted Emperor ($2) with 2 free consumable slots is bought & used (#145/#174).
+ const sEmp=makeFallbackShop(5,'small',33);
+ sEmp.observed.jokers=known([
+  freshJokerInstance('blue_joker','j-1','base',sEmp),
+  freshJokerInstance('red_card','j-2','base',sEmp),
+  freshJokerInstance('gros_michel','j-3','base',sEmp),
+  freshJokerInstance('cloud_9','j-4','base',sEmp),
+  freshJokerInstance('hologram','j-5','base',sEmp),
+ ]);
+ assert.equal(sEmp.observed.jokerContext?.status,'known');
+ sEmp.observed.jokerContext.value.consumables=known([]);
+ sEmp.observed.jokerContext.value.consumableSlots=known(2);
+ sEmp.observed.shop=known({...stock,cardOffers:[{...consumable('c_emperor','El emperador'),price:known(2)}]});
+ const rEmp=assessRunWithShopPlans(sEmp);
+ assert.equal(rEmp.shop?.kind,'plan');
+ if(rEmp.shop?.kind==='plan')assert.deepEqual(rEmp.shop.visiblePurchase,{offerId:'c_emperor',kind:'consumable'});
+
+ // 4. Early Joker Stencil ($8 -> X4 Mult) in Ante 1 at $16 with only Mail-In Rebate is bought (#18).
+ const sEarlyStencil=makeFallbackShop(1,'boss',16);
+ sEarlyStencil.observed.jokers=known([freshJokerInstance('mail','j-1','base',sEarlyStencil)]);
+ sEarlyStencil.observed.shop=known({...stock,cardOffers:[offer('burglar',6),offer('stencil',8)]});
+ const rEarlyStencil=assessRunWithShopPlans(sEarlyStencil);
+ assert.equal(rEarlyStencil.shop?.kind,'plan');
+ if(rEarlyStencil.shop?.kind==='plan')assert.deepEqual(rEarlyStencil.shop.visiblePurchase,{offerId:'stencil',kind:'joker'});
+
+ // 5. Mail-In Rebate is never sold for $2 with 3 open slots just to bump 1-round interest (#25).
+ const sMail=setup([card('A','S',500)],14);
+ sMail.observed.jokers=known([
+  freshJokerInstance('mail','j-mail','base',sMail),
+  freshJokerInstance('stencil','j-stencil','holographic',sMail),
+ ]);
+ sMail.observed.shop=known({...stock,cardOffers:[]});
+ const rMail=assessRunWithShopPlans(sMail);
+ assert.equal(rMail.shop?.kind,'hold');
 });

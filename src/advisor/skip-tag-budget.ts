@@ -21,6 +21,10 @@ const ENDGAME_CORE_XMULT_JOKERS:ReadonlySet<string>=new Set([
  'duo','trio','family','order','tribe'
 ]);
 
+const SHOP_SCALING_JOKERS:ReadonlySet<string>=new Set([
+ 'hologram','red_card','constellation','flash','campfire','perkeo'
+]);
+
 function effectiveReserveForD6(state:GameStateV02):number {
  const deck=state.observed.deckId.status==='known'?deckDefinition(state.observed.deckId.value):undefined;
  const vouchers=state.observed.outOfScope.status==='known'?state.observed.outOfScope.value.vouchers:undefined;
@@ -103,6 +107,15 @@ export function assessSkipBudget(state:GameStateV02,tagId:'tag_voucher'|'tag_d_s
   if(money===null)return {skip:false,reason:`Registra el saldo para comprobar si puedes pagar $${target-reserve} y guardar $${reserve}.`};
   if(currentBlind?.ante===8&&currentBlind.kind==='big'){
    return {skip:false,reason:'En la Ciega grande del ante 8 no hay otra tienda antes del jefe final para cobrar el vale.'};
+  }
+  const ownedJokers=state.observed.jokers.status==='known'?state.observed.jokers.value:null;
+  const jokerSlots=state.observed.resources.jokerSlots.status==='known'?state.observed.resources.jokerSlots.value:null;
+  if(currentBlind&&currentBlind.ante>=7&&ownedJokers&&jokerSlots!==null&&ownedJokers.length>=jokerSlots){
+   const hasShopScaler=ownedJokers.some(j=>SHOP_SCALING_JOKERS.has(j.catalogId));
+   const coreCount=ownedJokers.filter(j=>ENDGAME_CORE_XMULT_JOKERS.has(j.catalogId)).length;
+   if(hasShopScaler||coreCount>=2){
+    return {skip:false,reason:'En Ante 7-8 con el equipo completo y escalado de tienda activo, jugar conserva el cobro y los sobres frente a un vale aleatorio.'};
+   }
   }
   if(money>=target){
    return {skip:true,reason:target===voucherBudget

@@ -352,4 +352,29 @@ test('pack-ev Spectral & Standard: Spectral strong early/surplus & blocked at An
   packOffers:[{offerId:'spec-seed',catalogId:'spectral-normal',price:known(4)}],
  });
  assert.equal(bestPackEvRecommendation(specSeedMoney,{simulated:false}),null);
+
+ // Red Card (+3 Mult on skip) unlocks cheap $3-$4 packs even with full 5/5 slots or Standard Packs without Hologram (#92/#121).
+ const redCardFull=shopState({
+  money:38,ante:4,originKind:'small',nextKind:'big',
+  jokers:['blue_joker','red_card','gros_michel','stencil','cloud_9'],
+  vouchers:['v_clearance_sale'],
+  packOffers:[{offerId:'buf-red',catalogId:'buffoon-normal',price:known(3)}],
+ });
+ assert.equal(bestPackEvRecommendation(redCardFull,{simulated:false})?.offerId,'buf-red');
+ const redCardStd=shopState({
+  money:43,ante:3,originKind:'big',nextKind:'boss',
+  jokers:['blue_joker','red_card','stencil','cloud_9','golden_joker'],
+  vouchers:['v_clearance_sale'],
+  packOffers:[{offerId:'std-red',catalogId:'standard-jumbo',price:known(4)}],
+ });
+ assert.equal(bestPackEvRecommendation(redCardStd,{simulated:false})?.offerId,'std-red');
+
+ // Jumbo Buffoon ($4 with Clearance Sale <= $5 reroll) with 1 open slot (4/5) is strong (#80).
+ const jumboClearance=shopState({
+  money:37,ante:3,originKind:'small',nextKind:'big',
+  jokers:['trousers','stencil','cloud_9','golden_joker'],
+  vouchers:['v_clearance_sale'],
+  packOffers:[{offerId:'buf-jumbo',catalogId:'buffoon-jumbo',price:known(4)}],
+ });
+ assert.equal(bestPackEvRecommendation(jumboClearance,{simulated:false})?.offerId,'buf-jumbo');
 });

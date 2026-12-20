@@ -153,4 +153,16 @@ test('D6 respeta el tope de interés real de Seed Money y no salta en juego tard
  const rLate=assessSkipBudget(lateFull,'tag_d_six');
  assert.equal(rLate.skip,false);
  assert.match(rLate.reason,/equipo completo/);
+
+ // Ante 7 Small Blind with 5/5 full shop-scaling roster (Hologram + Red Card) must NOT skip for Voucher Tag (#233).
+ const lateVoucher=run();
+ lateVoucher.observed.money=known(34);
+ lateVoucher.observed.nextBlind=known({ante:7,kind:'small',bossId:known('none'),target:known(35_000),reward:known(3)});
+ lateVoucher.observed.visibleBoss=known({ante:7,kind:'boss',bossId:known('the_mark'),target:known(70_000),reward:known(5)});
+ lateVoucher.observed.jokers=known([
+  joker('blue_joker'),joker('red_card'),joker('cloud_9'),joker('hologram'),joker('steel_joker')
+ ]);
+ const rVouch=assessSkipBudget(lateVoucher,'tag_voucher');
+ assert.equal(rVouch.skip,false);
+ assert.match(rVouch.reason,/Ante 7-8/);
 });

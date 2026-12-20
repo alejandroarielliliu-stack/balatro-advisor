@@ -164,9 +164,23 @@ export function evaluatePackOfferEv(state: GameStateV02, offer: PackOffer, conte
   const knownCons = value(jc?.consumables);
   const consSlots = value(jc?.consumableSlots) ?? 2;
   const hallucinationBonus = (owned?.some(j => j.catalogId === 'hallucination') && knownCons !== undefined && knownCons.length < consSlots) ? 1.8 : 0;
+  const hasRedCard = owned?.some(j => j.catalogId === 'red_card') ?? false;
+  const redCardSkipFloor = hasRedCard && !finalBossShop && price <= 4 ? 5.6 : 0;
+  const redCardBonus = hasRedCard && !finalBossShop && price <= 4 ? 1.5 : 0;
+  const rerollCost = value(jc?.visibleRerollCost) ?? value(jc?.rerollCost) ?? 5;
 
   if (family === 'buffoon') {
     if (!owned || slots === undefined || owned.length >= slots) {
+      if (hasRedCard && redCardSkipFloor > 0 && !interest.breaksMaxCap && interest.loss === 0
+        && (!interest.hasInterest || moneyAfter >= interest.capDollars)) {
+        const netUtilityScore = redCardSkipFloor + hallucinationBonus - effectiveCost;
+        return {
+          offerId: offer.offerId, catalogId: offer.catalogId, name: pack.name, family, size, price, moneyAfter,
+          interestCostNow: interest.loss, expectedDirectCash: 0, hitProbability: 1, netUtilityScore,
+          recommended: netUtilityScore > 0, tier: netUtilityScore > 0 ? 'strong' : 'pass',
+          reason: 'Tarjeta roja garantiza +3 Mult permanente al omitir el sobre (y permite revisar si sale un Negativo).',
+        };
+      }
       return basePass('Sin huecos libres para comodines del sobre.', 0, 0, interest.loss);
     }
     const openSlots = slots - owned.length;
@@ -177,11 +191,16 @@ export function evaluatePackOfferEv(state: GameStateV02, offer: PackOffer, conte
     const pNonRental = 1 - rentalRate ** pack.offered;
     const pCardHit = baseUsefulRate * (1 - rentalRate);
     const hitProbability = 1 - (1 - pCardHit) ** pack.offered;
-    const emptySlotUrgency = owned.length === 0 ? 11.5 : (owned.length === 1 && (ante === null || ante <= 2)) ? 8.0 : openSlots >= 2 ? 5.5 : 3.0;
+    const cheapMultiOffer = interest.loss === 0 && (!interest.hasInterest || moneyAfter >= interest.capDollars)
+      && openSlots >= 1 && pack.offered >= 4 && price <= rerollCost;
+    const emptySlotUrgency = owned.length === 0 ? 11.5 : (owned.length === 1 && (ante === null || ante <= 2)) ? 8.0 : (openSlots >= 2 || cheapMultiOffer) ? 5.5 : 3.0;
     const sizeMultiplier = pack.choose >= 2 ? 1.25 : 1.0;
     const preBossThin = !context.simulated && ante === 2 && value(state.observed.nextBlind)?.kind === 'boss' && owned.length <= 2;
     const instabilityBonus = (context.simulated && context.baseStable === false) ? 4.0 : (context.laterUnstable || preBossThin) ? 2.5 : 0;
-    const netUtilityScore = hitProbability * emptySlotUrgency * sizeMultiplier + instabilityBonus + hallucinationBonus - effectiveCost;
+    const netUtilityScore = Math.max(
+      hitProbability * emptySlotUrgency * sizeMultiplier + instabilityBonus + redCardBonus,
+      redCardSkipFloor
+    ) + hallucinationBonus - effectiveCost;
     const blockedByCap = interest.breaksMaxCap && context.baseStable === true;
     const blockedByEndgame = finalBossShop && context.baseStable === true;
     const earlyEmpty = owned.length === 0 && (ante === null || ante <= 2);
@@ -189,7 +208,9 @@ export function evaluatePackOfferEv(state: GameStateV02, offer: PackOffer, conte
       && (interest.loss === 0 || (!context.simulated && moneyAfter >= 10) || (!interest.breaksMaxCap && moneyAfter >= 5)))
       || (preBossThin && interest.loss <= 1 && moneyAfter >= 15);
     const unstableNeed = context.simulated && context.baseStable === false;
-    const surplusGrowth = interest.loss === 0 && openSlots >= 2 && (context.laterUnstable === true || !context.simulated);
+    const redCardGrowth = redCardSkipFloor > 0 && interest.loss === 0 && (!interest.hasInterest || moneyAfter >= interest.capDollars);
+    const surplusGrowth = (interest.loss === 0 && openSlots >= 2 && (context.laterUnstable === true || !context.simulated))
+      || cheapMultiOffer || redCardGrowth;
     const strong = !blockedByCap && !blockedByEndgame && netUtilityScore > 0
       && (earlyEmpty || unstableNeed || earlyThin || surplusGrowth);
     const tier: PackEvTier = strong ? 'strong' : (!blockedByCap && !blockedByEndgame && netUtilityScore > 0 ? 'moderate' : 'pass');
@@ -212,7 +233,7 @@ export function evaluatePackOfferEv(state: GameStateV02, offer: PackOffer, conte
     const deckHitProb = hypergeomAtLeastOne(PACK_POOL_CONSTANTS.tarotPoolSize, PACK_POOL_CONSTANTS.highImpactTarots, pack.offered);
     const deckScale = finalBossShop && context.baseStable ? 0.4 : 1.0;
     const deckUtility = deckHitProb * (pack.choose >= 2 ? 4.8 : 2.6) * deckScale;
-    const netUtilityScore = expectedDirectCash + deckUtility + hallucinationBonus - effectiveCost;
+    const netUtilityScore = expectedDirectCash + deckUtility + hallucinationBonus + redCardBonus - effectiveCost;
     const selfFunding = expectedDirectCash >= effectiveCost;
     const preservesCap = interest.loss === 0 && (!interest.hasInterest || moneyAfter >= interest.capDollars);
     const fallbackMid = !context.simulated && ante !== null && ante >= 2 && moneyAfter >= 8 && interest.loss <= 1 && netUtilityScore >= 1.0;
@@ -265,7 +286,7 @@ export function evaluatePackOfferEv(state: GameStateV02, offer: PackOffer, conte
     const backupUtility = !guaranteedPrimary && !hasConstellation && primaryHand !== null
       ? (1 - hitProbability) * (pack.choose >= 2 ? 3.0 : 1.5)
       : 0;
-    const netUtilityScore = hitProbability * primaryUtility + backupUtility + hallucinationBonus - effectiveCost;
+    const netUtilityScore = hitProbability * primaryUtility + backupUtility + hallucinationBonus + redCardBonus - effectiveCost;
     const blockedByCap = interest.breaksMaxCap && context.baseStable === true;
     const telescopeStrong = guaranteedPrimary && !blockedByCap
       && (interest.loss === 0 || (!context.simulated && moneyAfter >= 5) || (context.simulated && context.baseStable === false));
@@ -323,9 +344,19 @@ export function evaluatePackOfferEv(state: GameStateV02, offer: PackOffer, conte
     };
   }
 
-  // Standard Pack: deck dilution makes EV negative unless Hologram turns every added card into permanent +0.25x Mult.
+  // Standard Pack: deck dilution makes EV negative unless Hologram (+0.25x Mult) or Red Card (+3 Mult on skip).
   const hasHologram = owned?.some(j => j.catalogId === 'hologram') ?? false;
   if (!hasHologram) {
+    if (hasRedCard && redCardSkipFloor > 0 && !interest.breaksMaxCap && interest.loss === 0
+      && (!interest.hasInterest || moneyAfter >= interest.capDollars)) {
+      const netUtilityScore = redCardSkipFloor + hallucinationBonus - effectiveCost;
+      return {
+        offerId: offer.offerId, catalogId: offer.catalogId, name: pack.name, family, size, price, moneyAfter,
+        interestCostNow: interest.loss, expectedDirectCash: 0, hitProbability: 1, netUtilityScore,
+        recommended: netUtilityScore > 0, tier: netUtilityScore > 0 ? 'strong' : 'pass',
+        reason: 'Tarjeta roja garantiza +3 Mult permanente al omitir el sobre (y te deja ver sellos/ediciones antes de omitir).',
+      };
+    }
     return basePass('Añadir naipes aleatorios diluye el mazo; EV negativo sin Holograma.', 0, 0, interest.loss);
   }
   const hitProbability = 1;
