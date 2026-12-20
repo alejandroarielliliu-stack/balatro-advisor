@@ -1,3 +1,6 @@
+import {cataloguedVouchers} from '../catalog/vouchers.js';
+import {validateState} from '../state/validation.js';
+import {PLANET_HANDS} from './planet.js';
 import {verifyOrScoreEfhiii} from '../reference/efhiii-scoring.js';
 import {fixedMainMult} from './fixed-main-mult.js';
 import {HAND_LEVEL_DELTAS,randomBeforeJoker,randomCard,randomHeld,randomMain} from './random-jokers.js';
@@ -6,7 +9,7 @@ import {generationBeforeJoker,generationCard,generationMain} from './generation-
 import {economicCard,baseballBonus,bankBalance} from './economic-jokers.js';
 import {booleanChance,effectKey} from './effect-choices.js';
 import {validateEffectChoices} from '../state/effect-choices.js';
-import type {EffectBonus,EffectChoice,FullJokerInput} from './full-joker-contract.js';
+import type {Consumable,EffectBonus,EffectChoice,FullJokerInput} from './full-joker-contract.js';
 import {handPatterns,suitMatches} from './hand-patterns.js';
 import {counterSpecs} from '../catalog/joker-counters.js';
 import {counterValue,updateCounter} from './joker-counters.js';
@@ -54,11 +57,50 @@ function classify(cards: Card[],ids:readonly string[]): { hand: HandId; scoring:
   return { hand, scoring: cards.filter(c => ranksScoring.has(c.rank)) };
 }
 
+const OBSERVATORY = 'v_observatory';
+const CONSUMABLES_PATH = '$.observed.jokerContext.consumables';
+
+function observatoryInventory(state: GameState) {
+  const extra = state.observed.outOfScope;
+  if (extra.status !== 'known' || !extra.value.vouchers.includes(OBSERVATORY)) return undefined;
+  const context = state.observed.jokerContext;
+  const items = context && need(context, '$.observed.jokerContext').consumables;
+  if (!items) fail(CONSUMABLES_PATH, 'unknown_data', 'Observatorio requiere el inventario de consumibles, aunque esté vacío.');
+  return need(items, CONSUMABLES_PATH);
+}
+
+// Steam 1.0.1o, Card:calculate_joker y state_events.lua. La bandeja se recorre
+// después de los comodines, antes del equilibrio de Plasma y sin redondear Mult.
+function applyObservatory(items: readonly Consumable[], hand: HandId, mult: number, trace: Trace[]) {
+  const seen = new Set<string>();
+  for (const [index, item] of items.entries()) {
+    const path = `${CONSUMABLES_PATH}.value[${index}]`;
+    if (seen.has(item.instanceId)) fail(path + '.instanceId', 'duplicate_id', 'El consumible ya figura en la bandeja.');
+    seen.add(item.instanceId);
+    if (item.kind !== 'planet') continue;
+
+    // Las anotaciones antiguas también usan identificadores sin el prefijo c_.
+    const id = item.catalogId.startsWith('c_') ? item.catalogId : 'c_' + item.catalogId;
+    const target = PLANET_HANDS[id];
+    if (!target || (item.handId !== undefined && item.handId !== target)) {
+      fail(path, 'incompatible_planet', 'No se puede confirmar la mano de este Planeta con el catálogo.');
+    }
+    if (target !== hand) continue;
+    const beforeMult = mult, xmult = 1.5;
+    mult = scalar(mult * xmult);
+    trace.push({ ruleId: 'score.base', label: 'Observatorio · Planeta retenido', values: {
+      voucher: OBSERVATORY, instanceId: item.instanceId, catalogId: item.catalogId, hand, beforeMult, xmult, mult,
+    } });
+  }
+  return mult;
+}
+
 export function scoreInternal(original: GameState, input: HandInput, trace: Trace[], use: (id: string) => void, hookDiscardResolved=false): HandScore {
   if (!input || typeof input !== 'object') fail('$hand', 'invalid_hand', 'Falta la mano concreta y sus descartes restantes.');
   const state=structuredClone(original),moneyBefore=state.observed.money.status==='known'?state.observed.money.value:undefined;
   const checkedChoices=validateEffectChoices(input.choices??[]);if(!checkedChoices.ok){const e=checkedChoices.errors[0]!;fail(e.path,e.code,e.message);}
   if(state.observed.deck.status==='known'&&'preset'in state.observed.deck.value)state.observed.deck=valueFact({cards:deckCards(state)});
+  const observatory = observatoryInventory(state);
   const physical = inventory(state);let jokers=effectiveJokers(physical);
   const baseResources=resources(state),blind=blindInfo(state);
   const bossSuit=SUIT_DEBUFF_BOSSES[blind.boss];
@@ -281,17 +323,36 @@ export function scoreInternal(original: GameState, input: HandInput, trace: Trac
     }
     finishJoker(actor);
   }
+  if (observatory) mult = applyObservatory(observatory, hand, mult, trace);
   ({chips,mult}=finalScoringFactors(state,chips,mult,trace,use));
   let score = safe(Math.floor(scalar(chips * mult)));
-  const reference=verifyOrScoreEfhiii(original,input);
-  if(reference.supported&&reference.score!==undefined){const local=score;if(reference.score===local){score=reference.score;trace.push({ruleId:'jokers.full',label:'Cálculo efhiii · coincidencia con desglose local',values:{score,source:reference.source}});}else trace.push({ruleId:'jokers.full',label:'Discrepancia efhiii: se conserva el cálculo contrastado con la fuente local',values:{local,efhiii:reference.score,source:reference.source}});}
+  // El adaptador de referencia siempre se construye con Observatory:false.
+  const reference = observatory ? undefined : verifyOrScoreEfhiii(original, input);
+  if(reference?.supported&&reference.score!==undefined){const local=score;if(reference.score===local){score=reference.score;trace.push({ruleId:'jokers.full',label:'Cálculo efhiii · coincidencia con desglose local',values:{score,source:reference.source}});}else trace.push({ruleId:'jokers.full',label:'Discrepancia efhiii: se conserva el cálculo contrastado con la fuente local',values:{local,efhiii:reference.score,source:reference.source}});}
   restoreDebuffs();
   trace.push({ ruleId: 'score.base', label: 'Fichas × Mult', values: { chips, mult, score } });
   return { hand, playedCardIds: [...input.cardIds], scoringCardIds: scoring.map(c => c.instanceId), chips, mult, score, greenAfter, countersAfter:Object.fromEntries(physical.filter(j=>Object.keys(counterSpecs(j.catalogId)).length).map(j=>[j.instanceId,structuredClone(j.counters)])),stateAfter:state,moneyDelta:moneyBefore!==undefined&&state.observed.money.status==='known'?state.observed.money.value-moneyBefore:0,generatedLocations };
 }
 export function scoreHand(input: unknown, hand: HandInput, options: EngineOptions = {}) {
-  return run<HandScore>(['base.configuration','score.base','hand.classification','blind.effects'], options,
-    (trace, use) => scoreInternal(stateInput(input,use), hand, trace, use));
+  const rules = ['base.configuration', 'score.base', 'hand.classification', 'blind.effects'];
+  const result = run<HandScore>(rules, options,
+    (trace, use) => scoreInternal(stateInput(input, use), hand, trace, use));
+  const issue = !result.ok && result.errors[0];
+  if (!issue || issue.code !== 'unsupported_modifier' || issue.path !== '$.observed.outOfScope') return result;
+
+  // Solo la puntuación implementa este vale. Conservar la validación común para
+  // cualquier otro modificador, y los requisitos de la lista completa de vales.
+  const checked = validateState(input);
+  if (!checked.ok) return result;
+  const state = checked.value, extra = state.observed.outOfScope;
+  if (extra.status !== 'known' || !extra.value.vouchers.includes(OBSERVATORY) || !cataloguedVouchers(extra.value.vouchers)) return result;
+  return run<HandScore>(rules, options, (trace, use) => {
+    const vouchers = extra.value.vouchers.filter(id => id !== OBSERVATORY);
+    state.observed.outOfScope = { ...extra, value: { ...extra.value, vouchers } };
+    const validated = stateInput(state, use);
+    validated.observed.outOfScope = extra;
+    return scoreInternal(validated, hand, trace, use);
+  });
 }
 
 
