@@ -623,7 +623,7 @@ function prematureScalingSale(state:GameStateV02,base:RatedPlan,best:RatedPlan):
  });
 }
 
-function recommendedPlan(state:GameStateV02,base:RatedPlan,ranked:RatedPlan[],incomplete:boolean,budgetExhausted=false,objective?:ShopPlan):{shop:ShopRecommendation;preferred:RankedShopPlan|null}{
+function recommendedPlan(state:GameStateV02,base:RatedPlan,ranked:RatedPlan[],incomplete:boolean,budgetExhausted=false,objective?:ShopPlan):{shop:ShopRecommendation;preferred:RankedShopPlan|null;selectedCandidate?:PlanCandidate}{
  const [leader]=ranked;
  const leaderKey=leader?actionSetKey(leader.candidate):'';
  const other=ranked.find(item=>item!==leader&&(actionSetKey(item.candidate)!==leaderKey||rankPlan(leader!,item)!==0));
@@ -664,19 +664,11 @@ function recommendedPlan(state:GameStateV02,base:RatedPlan,ranked:RatedPlan[],in
   return hold('Pasa a la siguiente ronda. Tu equipo ganó con manos de sobra en '+winsWithSpareHand+' de '+samples+' pruebas y las ofertas evaluadas no muestran una mejora clara.');
  }
  if(leader===base){
-  if(!stable(base.metrics)){
-   const evPack=packEvShopChoice(state,packCtx);
-   if(evPack)return {shop:evPack,preferred:null};
-   return compare('Falta consistencia antes de pasar',
-    'Tu equipo aún falla en algunas pruebas ('+survived(base.metrics)+' de '+base.metrics.samples+') y ninguna carta visible mejora claramente el margen.');
-  }
-  if(!incomplete){
-   const evPack=packEvShopChoice(state,packCtx);
-   if(evPack)return {shop:evPack,preferred:null};
-  }
-  return incomplete
-   ?compare('Guarda el dinero por ahora','Conservar el saldo fue la mejor opción entre las simuladas.')
-   :hold('Conserva el dinero. Ningún plan comparable mejora el margen y el saldo.');
+  // When stable(base.metrics) is true, the keepingIsClose && stable(base.metrics) branch above already returned.
+  const evPack=packEvShopChoice(state,packCtx);
+  if(evPack)return {shop:evPack,preferred:null};
+  return compare('Falta consistencia antes de pasar',
+   'Tu equipo aún falla en algunas pruebas ('+survived(base.metrics)+' de '+base.metrics.samples+') y ninguna carta visible mejora claramente el margen.');
  }
  const close=keepingIsClose||!!other&&comparablePlans(leader,other);
  // With a fragile baseline, break close calls among viable upgrades. Avoid
@@ -686,7 +678,7 @@ function recommendedPlan(state:GameStateV02,base:RatedPlan,ranked:RatedPlan[],in
   :[];
  const best=closePeers[0]??leader;
  const deferred=deferHologramSale(best,ranked,objective);
- if(deferred)return {shop:deferred.shop,preferred:toShopPlan(state,deferred.keep)};
+ if(deferred)return {shop:deferred.shop,preferred:toShopPlan(state,deferred.keep),selectedCandidate:deferred.keep.candidate};
  if(cashOnlySale(state,base,best)){
   if(budgetExhausted)return compare('Cálculo incompleto','Faltan planes por simular. Evita vender solo para convertir el valor de reventa en efectivo.');
   return hold('Conserva tus comodines. La venta solo adelanta efectivo y no mejora el interés ni el margen simulado.');
@@ -702,7 +694,7 @@ function recommendedPlan(state:GameStateV02,base:RatedPlan,ranked:RatedPlan[],in
    const altPurchase=firstAlt&&altKind&&'offerId' in firstAlt?{offerId:firstAlt.offerId,kind:altKind}:undefined;
    return {shop:{kind:'plan',title:altPref.steps.join(' → '),moneyAfter:altPref.balance,partial:incomplete,
     reason:'Conserva tus comodines escalables con espacio libre; ejecuta la mejora sin liquidarlos.',
-    ...(altPurchase?{visiblePurchase:altPurchase}:{})},preferred:altPref};
+    ...(altPurchase?{visiblePurchase:altPurchase}:{})},preferred:altPref,selectedCandidate:alt.candidate};
   }
   const evPack=packEvShopChoice(state,packCtx);
   if(evPack)return {shop:evPack,preferred:null};
@@ -736,10 +728,10 @@ function recommendedPlan(state:GameStateV02,base:RatedPlan,ranked:RatedPlan[],in
  const visiblePurchase=!best.candidate.bossSale&&first&&purchaseKind&&'offerId' in first
   ?{offerId:first.offerId,kind:purchaseKind}:undefined;
  if(visiblePurchase&&best.candidate.actions.length===1&&!incomplete&&!close&&preferred.balance!==null&&visiblePurchase.kind!=='consumable'){
-  return {shop:{kind:'buy',offerKind:visiblePurchase.kind,offerId:visiblePurchase.offerId,moneyAfter:preferred.balance,reason},preferred};
+  return {shop:{kind:'buy',offerKind:visiblePurchase.kind,offerId:visiblePurchase.offerId,moneyAfter:preferred.balance,reason},preferred,selectedCandidate:best.candidate};
  }
  return {shop:{kind:'plan',title:preferred.steps.join(' → '),moneyAfter:preferred.balance,partial:incomplete||close,reason,
-  ...(visiblePurchase?{visiblePurchase}:{})},preferred};
+  ...(visiblePurchase?{visiblePurchase}:{})},preferred,selectedCandidate:best.candidate};
 }
 
 const POSITION_SENSITIVE_JOKERS:ReadonlySet<string>=new Set([
@@ -917,11 +909,9 @@ export function assessRunWithShopPlans(state:GameState,estimate:EstimateRound=es
  if(result.shop.kind==='compare'&&missing)result.shop=missing;
  if(result.shop.kind==='plan'&&incomplete)result.shop.reason+=' '+(missing?.reason??'Quedan ofertas o efectos pendientes de registrar.');
  const freeBooster=freePack(state);
- const planTitle=result.shop.kind==='plan'?result.shop.title:null;
- const sellsAstronomer=planTitle!==null&&ranked.some(plan=>
-  planLabels(state,plan.candidate).join(' → ')===planTitle
-  &&plan.candidate.actions.some(action=>action.type==='sell'
-   &&value(state.observed.jokers)?.find(joker=>joker.instanceId===action.instanceId)?.catalogId==='astronomer'));
+ const sellsAstronomer=result.shop.kind==='plan'&&!!result.selectedCandidate?.actions.some(action=>
+  action.type==='sell'
+  &&value(state.observed.jokers)?.find(joker=>joker.instanceId===action.instanceId)?.catalogId==='astronomer');
  if(freeBooster&&(result.shop.kind==='hold'||result.shop.kind==='compare'&&!missing||sellsAstronomer||result.shop.kind==='pack'&&!result.shop.free)){
   result.shop=freeBooster;
   result.preferred=null;
