@@ -260,12 +260,22 @@ export function evaluatePackOfferEv(state: GameStateV02, offer: PackOffer, conte
 
   if (family === 'spectral') {
     const handSize = value(state.observed.resources.handSize) ?? 8;
+    const fullSlots = slots !== undefined && owned !== undefined && owned.length >= slots;
+    const lateFullBlocked = (ante !== null && ante >= 8 && fullSlots)
+      || (ante !== null && ante >= 7 && fullSlots && (!interest.hasInterest || moneyAfter >= interest.capDollars + 15))
+      || (finalBossShop && fullSlots);
     const extraHits = (moneyAfter <= 10 ? 1 : 0)
       + (owned?.length === 1 ? 1 : 0)
-      + ((owned?.length ?? 0) >= 1 && handSize >= 7 ? 1 : 0);
+      + ((owned?.length ?? 0) >= 1 && handSize >= 8 && (ante === null || ante <= 6) ? 1 : 0);
     const hits = Math.min(PACK_POOL_CONSTANTS.spectralPackPoolSize, PACK_POOL_CONSTANTS.baseHighImpactSpectrals + extraHits);
     const hitProbability = hypergeomAtLeastOne(PACK_POOL_CONSTANTS.spectralPackPoolSize, hits, pack.offered);
     const expectedDirectCash = (pack.offered / PACK_POOL_CONSTANTS.spectralPackPoolSize) * PACK_POOL_CONSTANTS.immolateCash;
+    if (lateFullBlocked) {
+      return basePass(
+        'En juego tardío con comodines llenos, el Spectral Pack conlleva riesgo de destrucción y pocas rondas para amortizar sellos.',
+        hitProbability, expectedDirectCash, interest.loss,
+      );
+    }
     const utility = expectedDirectCash + hitProbability * (pack.choose >= 2 ? 7.5 : 4.8);
     const netUtilityScore = utility - effectiveCost;
     const blocked = (interest.breaksMaxCap && context.baseStable === true) || (finalBossShop && context.baseStable === true);

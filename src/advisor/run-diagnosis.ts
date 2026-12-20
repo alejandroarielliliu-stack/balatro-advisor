@@ -30,8 +30,11 @@ import {bestPackEvRecommendation} from './pack-ev.js';
 import type {PackEvContext} from './pack-ev.js';
 import {evaluateShopContext,recordedShopSnapshot} from './shop-context.js';
 import type {ShopOption,ShopPlan} from './shop-context.js';
+import {FIT_PROFILES} from './fit-profiles.js';
+import {QUICK_SHOP_POLICY} from './quick-shop-policy.js';
+import {inferPrimaryHand} from './skip-tag-strategy.js';
 
-export const RUN_DIAGNOSIS_POLICY='run-diagnosis-1.3';
+export const RUN_DIAGNOSIS_POLICY='run-diagnosis-1.6-cx2';
 export type RunPriority='survival'|'consistency'|'economy'|'scaling'|'optimization';
 type Samples=32|64|128;
 type Estimate=Extract<BlindSurvivalEstimate,{status:'estimated'}>;
@@ -187,11 +190,402 @@ const ECON_VOUCHERS:ReadonlySet<string>=new Set(['v_seed_money','v_money_tree'])
 const PERSISTENT_RESOURCE_VOUCHERS:ReadonlySet<string>=new Set([
  'v_paint_brush','v_palette','v_grabber','v_nacho_tong','v_wasteful','v_recyclomancy'
 ]);
-const SURPLUS_USEFUL_VOUCHERS:ReadonlySet<string>=new Set([
- 'v_paint_brush','v_palette','v_grabber','v_nacho_tong','v_wasteful','v_recyclomancy',
- 'v_telescope','v_observatory','v_overstock_norm','v_overstock_plus',
- 'v_clearance_sale','v_liquidation','v_reroll_surplus','v_reroll_glut','v_crystal_ball','v_antimatter'
+const SIM_IMPACT_VOUCHERS:ReadonlySet<string>=new Set([
+ ...PERSISTENT_RESOURCE_VOUCHERS,...ECON_VOUCHERS,'v_antimatter','v_observatory'
 ]);
+const FREE_OFFER_AVOID_JOKERS:ReadonlySet<string>=new Set(['stencil']);
+const TIER3_XMULT_JOKERS:ReadonlySet<string>=new Set([
+ 'blueprint','brainstorm','constellation','hologram','cavendish','blackboard','card_sharp',
+ 'ramen','photograph','steel_joker','drivers_license','campfire','canio','yorick','triboulet',
+ 'baron','bloodstone','ancient','idol','lucky_cat','vampire','glass','hit_the_road','obelisk',
+ 'throwback','acrobat','duo','trio','family','order','tribe'
+]);
+const LATE_UPGRADE_XMULT_JOKERS:ReadonlySet<string>=new Set([
+ 'blueprint','brainstorm','constellation','hologram','cavendish','blackboard','card_sharp',
+ 'ramen','triboulet','canio','yorick'
+]);
+const TIER2_SCALING_JOKERS:ReadonlySet<string>=new Set([
+ 'supernova','fortune_teller','red_card','green_joker','ride_the_bus','spare_trousers',
+ 'flash','square','runner','wee','castle','blue_joker','bull','bootstraps','swashbuckler',
+ 'ceremonial','erosion','stone'
+]);
+const TIER0_UTILITY_JOKERS:ReadonlySet<string>=new Set([
+ 'juggler','pareidolia','riff_raff','todo_list','chaos','hallucination','space',
+ 'credit_card','drunkard','troubadour','splash','four_fingers','shortcut','smeared',
+ 'faceless','business','mail','reserved_parking','delayed_grat','egg','gift',
+ 'diet_cola','luchador','mr_bones','sixth_sense','seance','superposition','vagabond',
+ 'cartomancer','astronomer','burglar','dna','turtle_bean','merry_andy'
+]);
+
+function isFinalBossShop(state:GameStateV02):boolean {
+ const next=value(state.observed.nextBlind);
+ return next?.ante===8&&next.kind==='boss';
+}
+
+function ownsCashScalingJoker(state:GameStateV02):boolean {
+ return (value(state.observed.jokers)??[]).some(j=>CASH_SCALING_JOKERS.has(j.catalogId));
+}
+
+function shopAnte(state:GameStateV02):number|null {
+ const origin=state.phase==='shop'?value(state.phaseData.origin):undefined;
+ return origin?.ante??value(state.observed.nextBlind)?.ante??value(state.observed.lastCleared)?.ante??null;
+}
+
+function jokerFallbackTier(catalogId:string,state:GameStateV02,ante:number|null):number {
+ if(TIER3_XMULT_JOKERS.has(catalogId))return 3;
+ if(TIER2_SCALING_JOKERS.has(catalogId))return 2;
+ if(ECON_JOKERS.has(catalogId))return isFinalBossShop(state)?0:1;
+ if(TIER0_UTILITY_JOKERS.has(catalogId))return 0;
+ // Temporary decaying jokers (Popcorn/Ice Cream/Seltzer) drop to tier 0 by Ante 4+.
+ if((catalogId==='popcorn'||catalogId==='ice_cream'||catalogId==='seltzer')&&ante!==null&&ante>=4)return 0;
+ return 1;
+}
+
+function effectiveInterestReserve(state:GameStateV02):number|null {
+ if(isFinalBossShop(state)&&!ownsCashScalingJoker(state))return 0;
+ const deck=deckDefinition(value(state.observed.deckId)??'');
+ const ownedVouchers=value(state.observed.outOfScope)?.vouchers;
+ return deck?.income.interest&&ownedVouchers?5*interestCap(ownedVouchers):null;
+}
+
+function interestLost(state:GameStateV02,before:number,after:number):number {
+ if(isFinalBossShop(state)&&!ownsCashScalingJoker(state))return 0;
+ const deck=deckDefinition(value(state.observed.deckId)??'');
+ const ownedVouchers=value(state.observed.outOfScope)?.vouchers;
+ if(!deck?.income.interest||!ownedVouchers)return 0;
+ const cap=interestCap(ownedVouchers);
+ const b=Math.min(cap,Math.max(0,Math.floor(before/5)));
+ const a=Math.min(cap,Math.max(0,Math.floor(after/5)));
+ return Math.max(0,b-a);
+}
+
+function observedPrimaryHand(state:GameStateV02):keyof typeof HAND_NAMES|null {
+ const fromDeck=inferPrimaryHand(state);
+ if(fromDeck)return fromDeck;
+ const bases=value(state.observed.handBases);
+ const counts=value(state.observed.jokerContext)?.handCounts;
+ const hands=Object.keys(HAND_NAMES) as Array<keyof typeof HAND_NAMES>;
+ const ranked=hands.map(hand=>{
+  const entry=bases&&'values' in bases?(bases.values as Record<string,Fact<{level:number}>|undefined>)[hand]:undefined;
+  const level=value(entry)?.level??1;
+  const played=value(counts?.[hand])??0;
+  return {hand,level,played};
+ }).sort((a,b)=>(b.level-a.level)||(b.played-a.played));
+ const top=ranked[0],second=ranked[1];
+ if(!top)return null;
+ if(top.level>=2&&(!second||top.level>second.level))return top.hand;
+ const byPlayed=[...ranked].sort((a,b)=>(b.played-a.played)||(b.level-a.level));
+ const pTop=byPlayed[0],pSecond=byPlayed[1];
+ if(pTop&&pTop.played>=4&&(!pSecond||pTop.played>=pSecond.played+2))return pTop.hand;
+ return null;
+}
+
+const CASH_SCALING_JOKERS:ReadonlySet<string>=new Set(['bull','bootstraps']);
+function isNonSimVoucher(initialState:GameStateV02,action:ShopSequenceAction):boolean {
+ if(action.type!=='buy_voucher')return false;
+ const voucher=value(initialState.observed.shop)?.voucherOffers?.find(item=>item.offerId===action.offerId);
+ return voucher!==undefined&&!SIM_IMPACT_VOUCHERS.has(voucher.catalogId);
+}
+
+function candidateSimulationPriority(plan:PlanCandidate):number {
+ if(!plan.actions.length)return 0;
+ const types=plan.actions.map(a=>a.type);
+ if(plan.actions.length===1){
+  if(types[0]==='buy'||types[0]==='buy_use_consumable'||types[0]==='buy_voucher')return 1;
+  if(types[0]==='use_consumable'||types[0]==='use_tarot')return 2;
+  if(types[0]==='sell')return 5;
+  return 6; // buy_consumable (store unused)
+ }
+ if(types[0]==='sell'&&types[1]==='buy')return 2;
+ if((types[0]==='buy_use_consumable'&&types[1]==='buy')||(types[0]==='buy'&&types[1]==='buy_use_consumable'))return 3;
+ if(types.includes('buy_consumable'))return 7;
+ return 4;
+}
+
+function threatScoringKey(state:GameStateV02,threat:NonNullable<ReturnType<typeof nextThreat>>):string {
+ const {shop:_shop,money:_money,outOfScope:_oos,jokerContext:_jc,...rest}=state.observed;
+ const jokers=value(state.observed.jokers)??[];
+ const cashSensitive=jokers.some(j=>j.catalogId==='bull'||j.catalogId==='bootstraps'||j.catalogId==='vagabond')
+  ||value(threat.bossId)==='the_tooth';
+ const vouchers=value(state.observed.outOfScope)?.vouchers??[];
+ const hasObservatory=vouchers.includes('v_observatory');
+ const jc=value(state.observed.jokerContext);
+ const slimContext=jc?{
+  handCounts:jc.handCounts,
+  roundHandCounts:jc.roundHandCounts,
+  blindsSkipped:jc.blindsSkipped,
+  ...(jokers.some(j=>j.catalogId==='fortune_teller')?{tarotsUsed:jc.tarotsUsed}:{}),
+  ...(jokers.some(j=>j.catalogId==='constellation')?{planetsUsed:jc.planetsUsed}:{}),
+  ...(hasObservatory?{consumables:jc.consumables}:{}),
+ }:null;
+ return JSON.stringify(canonical([
+  rest,
+  threat,
+  cashSensitive?state.observed.money:null,
+  hasObservatory,
+  slimContext,
+ ]));
+}
+
+function freeShelfOffer(state:GameStateV02,available?:ShopOption[],purchases?:Map<string,number>):ShopRecommendation|null {
+ const shelf=value(state.observed.shop);
+ const money=value(state.observed.money);
+ const owned=value(state.observed.jokers);
+ const slots=value(state.observed.resources.jokerSlots);
+ if(!shelf||money===undefined||!owned)return null;
+ // 1. $0 direct-use Planet (strictly free permanent hand upgrade, zero slot cost).
+ for(const offer of shelf.cardOffers){
+  if(offer.kind==='joker')continue;
+  const hand=PLANET_HANDS[offer.catalogId];
+  if(!hand||value(offer.price)!==0)continue;
+  return {
+   kind:'plan',
+   title:'Compra y usa '+offer.label,
+   moneyAfter:money,
+   partial:true,
+   reason:`Cuesta $0 y mejora permanentemente ${HAND_NAMES[hand]} sin ocupar ranura ni gastar saldo.`,
+   visiblePurchase:{offerId:offer.offerId,kind:'consumable'},
+  };
+ }
+ // 2. $0 non-rental, non-eternal Joker into a free slot (strictly free scoring + sell value).
+ const hasSlot=slots===undefined||owned.length<slots;
+ if(!hasSlot)return null;
+ const mutation={expectedRevision:state.revision,updatedAt:state.updatedAt};
+ const freeJokers:Array<{offerId:string;title:string;rank:number}>=[];
+ for(const offer of shelf.cardOffers){
+  if(offer.kind!=='joker'||value(offer.price)!==0)continue;
+  if(FREE_OFFER_AVOID_JOKERS.has(offer.catalogId))continue;
+  const stickers=value(offer.stickers);
+  if(!stickers||stickers.includes('rental')||stickers.includes('eternal'))continue;
+  const legal=purchases
+   ?purchases.has(offer.offerId)
+   :applyShopAction(state,{type:'buy',offerId:offer.offerId,instanceId:shopPurchaseInstanceId(offer.offerId,owned)},mutation).ok;
+  if(!legal)continue;
+  const opt=available?.find(o=>o.id===offer.offerId);
+  if(opt?.fit?.signals.some(s=>s.kind==='conflict'))continue;
+  const readinessRank=opt?.fit?.readiness==='ready'?3:opt?.fit?.readiness==='potential'?2:1;
+  freeJokers.push({offerId:offer.offerId,title:opt?.title??jokerName(offer.catalogId),rank:readinessRank*100+(opt?.fit?.score??0)});
+ }
+ if(!freeJokers.length)return null;
+ freeJokers.sort((a,b)=>b.rank-a.rank);
+ const pick=freeJokers[0]!;
+ return {
+  kind:'plan',
+  title:'Compra '+pick.title,
+  moneyAfter:money,
+  partial:true,
+  reason:`Cuesta $0 con espacio libre en el equipo: aporta efecto o valor de venta sin riesgo ni pérdida de interés.`,
+  visiblePurchase:{offerId:pick.offerId,kind:'joker'},
+ };
+}
+
+function findCoreShelfJoker(
+ state:GameStateV02,
+ available:ShopOption[],
+ purchases:Map<string,number>,
+ interestReserve:number|null,
+ objective?:ShopPlan
+):ShopRecommendation|null {
+ if(objective?.need==='save')return null;
+ const shelf=value(state.observed.shop);
+ const owned=value(state.observed.jokers)??[];
+ const slots=value(state.observed.resources.jokerSlots);
+ if(!shelf||(slots!==undefined&&owned.length>=slots))return null;
+ const money=value(state.observed.money);
+ if(money===undefined)return null;
+ const ante=shopAnte(state);
+ const finalBoss=isFinalBossShop(state)&&!ownsCashScalingJoker(state);
+ const primaryHand=observedPrimaryHand(state);
+ const primaryPlayed=primaryHand?value(value(state.observed.jokerContext)?.handCounts?.[primaryHand])??0:0;
+ const ranked:Array<{option:ShopOption;catalogId:string;balanceAfter:number;priority:number}>=[];
+ for(const option of available){
+  if(option.kind!=='joker'||option.price===null)continue;
+  const offer=shelf.cardOffers.find(c=>c.offerId===option.id);
+  if(!offer||offer.kind!=='joker')continue;
+  const balanceAfter=purchases.get(option.id);
+  if(balanceAfter===undefined||balanceAfter<0)continue;
+  const isCoreXMult=LATE_UPGRADE_XMULT_JOKERS.has(offer.catalogId)
+   ||offer.catalogId==='photograph'||offer.catalogId==='steel_joker'||offer.catalogId==='drivers_license'
+   ||(offer.catalogId==='supernova'&&primaryPlayed>=8);
+  if(!isCoreXMult)continue;
+  const loss=interestLost(state,money,balanceAfter);
+  const fitsBudget=finalBoss||(interestReserve!==null&&balanceAfter>=interestReserve)
+   ||(ante!==null&&ante<=2&&balanceAfter>=10&&loss<=1)
+   ||(loss===0);
+  if(!fitsBudget)continue;
+  const prio=(LATE_UPGRADE_XMULT_JOKERS.has(offer.catalogId)?100:80)+(option.fit?.score??0)-option.price;
+  ranked.push({option,catalogId:offer.catalogId,balanceAfter,priority:prio});
+ }
+ if(!ranked.length)return null;
+ ranked.sort((a,b)=>b.priority-a.priority);
+ const best=ranked[0]!;
+ return {
+  kind:'plan',
+  title:'Compra '+best.option.title,
+  moneyAfter:best.balanceAfter,
+  partial:true,
+  reason:`Comodín núcleo de escalado/xMult (${best.option.title}, $${best.option.price}; quedan $${best.balanceAfter}) con espacio libre en el equipo.`,
+  visiblePurchase:{offerId:best.option.id,kind:'joker'},
+ };
+}
+
+function findFallbackJokerSwap(
+ state:GameStateV02,
+ _plans:ShopSequencePlan[],
+ options:ShopOption[],
+ interestReserve:number|null,
+ objective?:ShopPlan
+):ShopRecommendation|null {
+ if(objective?.need==='save')return null;
+ const shelf=value(state.observed.shop);
+ const owned=value(state.observed.jokers);
+ const slots=value(state.observed.resources.jokerSlots);
+ const money=value(state.observed.money);
+ const ante=shopAnte(state);
+ if(!shelf||!owned||slots===undefined||owned.length<slots||money===undefined||(ante!==null&&ante<2))return null;
+ const finalBoss=isFinalBossShop(state)&&!ownsCashScalingJoker(state);
+ const primaryHand=observedPrimaryHand(state);
+ const primaryPlayed=primaryHand?value(value(state.observed.jokerContext)?.handCounts?.[primaryHand])??0:0;
+ const tarotsUsed=value(value(state.observed.jokerContext)?.tarotsUsed)??0;
+ const optionById=new Map(options.map(o=>[o.id,o]));
+ const mutation={expectedRevision:state.revision,updatedAt:state.updatedAt};
+ let bestSwap:{soldName:string;boughtName:string;balanceAfter:number;gain:number;price:number}|null=null;
+ // Evaluate all legal owned x shelf joker pairs directly so sequence-enumeration truncation never biases toward jokers[0].
+ for(const sold of owned){
+  if(value(sold.stickers)?.includes('eternal')||value(sold.edition)==='negative')continue;
+  const sellCash=value(sold.sellValue);
+  if(sellCash===undefined)continue;
+  const sellRes=applyShopAction(state,{type:'sell',instanceId:sold.instanceId},mutation);
+  const onlyPriceGap=!sellRes.ok&&sellRes.errors.every(e=>e.code==='unsupported_price'||e.path.includes('extraSell'));
+  if(!sellRes.ok&&!onlyPriceGap)continue;
+  const afterSell=sellRes.ok&&sellRes.value.state.schemaVersion==='0.2'?sellRes.value.state:null;
+  const afterOwned=afterSell?(value(afterSell.observed.jokers)??[]):owned.filter(j=>j.instanceId!==sold.instanceId);
+  const soldTier=jokerFallbackTier(sold.catalogId,state,ante);
+  for(const boughtOffer of shelf.cardOffers){
+   if(boughtOffer.kind!=='joker')continue;
+   if(value(boughtOffer.stickers)?.includes('rental'))continue;
+   if(afterOwned.some(j=>j.catalogId===boughtOffer.catalogId))continue;
+   const opt=optionById.get(boughtOffer.offerId);
+   if(opt?.fit?.signals.some(s=>s.kind==='conflict'))continue;
+   const price=value(boughtOffer.price);
+   if(price===undefined)continue;
+   let balanceAfter:number|undefined;
+   if(afterSell){
+    const buyRes=applyShopAction(afterSell,{type:'buy',offerId:boughtOffer.offerId,instanceId:shopPurchaseInstanceId(boughtOffer.offerId,afterOwned)},{expectedRevision:afterSell.revision,updatedAt:afterSell.updatedAt});
+    if(!buyRes.ok||buyRes.value.state.schemaVersion!=='0.2')continue;
+    balanceAfter=value(buyRes.value.state.observed.money);
+   }else{
+    balanceAfter=money+sellCash-price;
+   }
+   if(typeof balanceAfter!=='number'||balanceAfter<0)continue;
+   if(objective?.purchaseReserve!==undefined&&balanceAfter<objective.purchaseReserve)continue;
+   const boughtTier=jokerFallbackTier(boughtOffer.catalogId,state,ante);
+   const strongScalingBuy=boughtTier===2&&((boughtOffer.catalogId==='supernova'&&primaryPlayed>=10)
+    ||(boughtOffer.catalogId==='fortune_teller'&&tarotsUsed>=8));
+   const qualifies=(boughtTier===3&&soldTier<=1)
+    ||(boughtTier===3&&soldTier===2&&ante!==null&&ante>=7&&LATE_UPGRADE_XMULT_JOKERS.has(boughtOffer.catalogId))
+    ||(strongScalingBuy&&soldTier===0);
+   if(!qualifies)continue;
+   const loss=interestLost(state,money,balanceAfter);
+   const fitsBudget=finalBoss||(interestReserve!==null&&balanceAfter>=interestReserve)
+    ||(loss===0)||(ante!==null&&ante>=7&&balanceAfter>=15);
+   if(!fitsBudget)continue;
+   const gain=(boughtTier-soldTier)*100+(LATE_UPGRADE_XMULT_JOKERS.has(boughtOffer.catalogId)?25:0)+(opt?.fit?.score??0)-(soldTier*10)+Math.min(12,sellCash)-price;
+   if(!bestSwap||gain>bestSwap.gain){
+    bestSwap={soldName:jokerName(sold.catalogId),boughtName:jokerName(boughtOffer.catalogId),balanceAfter,gain,price};
+   }
+  }
+ }
+ if(!bestSwap)return null;
+ return {
+  kind:'plan',
+  title:`Vende ${bestSwap.soldName} → Compra ${bestSwap.boughtName}`,
+  moneyAfter:bestSwap.balanceAfter,
+  partial:true,
+  reason:`Con las ranuras llenas, sustituir ${bestSwap.soldName} por ${bestSwap.boughtName} ($${bestSwap.price}; quedan $${bestSwap.balanceAfter}) mejora claramente el escalado del equipo.`,
+ };
+}
+
+function findDirectPlanetPurchase(
+ state:GameStateV02,
+ direct:ReturnType<typeof availableDirectUses>,
+ interestReserve:number|null,
+ objective?:ShopPlan
+):ShopRecommendation|null {
+ if(objective?.need==='economy'||objective?.need==='save')return null;
+ const money=value(state.observed.money);
+ const shelf=value(state.observed.shop);
+ if(money===undefined||!shelf)return null;
+ const minReserve=objective?.purchaseReserve??0;
+ const byId=new Map<string,{id:string;title:string;hand:keyof typeof HAND_NAMES;price:number;balance:number}>();
+ for(const item of direct){
+  if(item.hand!==undefined)byId.set(item.id,{id:item.id,title:item.title,hand:item.hand,price:item.price,balance:item.balance});
+ }
+ // Also inspect visible shelf Planet offers directly so unknown scaling counters (e.g. Constellation x100)
+ // never hide an affordable direct Planet purchase.
+ for(const offer of shelf.cardOffers){
+  if(byId.has(offer.offerId)||offer.kind==='joker')continue;
+  const hand=PLANET_HANDS[offer.catalogId];
+  const price=value(offer.price);
+  if(!hand||price===undefined)continue;
+  const bal=money-price;
+  if(bal<0||bal<minReserve)continue;
+  byId.set(offer.offerId,{id:offer.offerId,title:offer.label,hand,price,balance:bal});
+ }
+ const planets=[...byId.values()];
+ if(!planets.length)return null;
+ const owned=value(state.observed.jokers)??[];
+ const hasConstellation=owned.some(j=>j.catalogId==='constellation');
+ const primaryHand=observedPrimaryHand(state);
+ const ante=shopAnte(state);
+ const finalBoss=isFinalBossShop(state)&&!ownsCashScalingJoker(state);
+
+ if(hasConstellation){
+  const sorted=[...planets].sort((a,b)=>
+   (Number(b.hand===primaryHand)-Number(a.hand===primaryHand))||a.price-b.price);
+  const pick=sorted.find(p=>{
+   const loss=interestLost(state,money,p.balance);
+   return finalBoss||(interestReserve!==null&&p.balance>=interestReserve)||(loss===0)||(money>=15&&p.price<=3&&loss<=1);
+  });
+  if(pick){
+   return {
+    kind:'plan',
+    title:'Compra y usa '+pick.title,
+    moneyAfter:pick.balance,
+    partial:true,
+    reason:`Constelación suma +0,1x Mult permanente al usar ${pick.title} ($${pick.price}; quedan $${pick.balance}).`,
+    visiblePurchase:{offerId:pick.id,kind:'consumable'},
+   };
+  }
+ }
+
+ if(primaryHand){
+  const primaryPlayed=value(value(state.observed.jokerContext)?.handCounts?.[primaryHand])??0;
+  const handBases=value(state.observed.handBases);
+  const handEntry=handBases&&'values' in handBases?(handBases.values as Record<string,Fact<{level:number}>|undefined>)[primaryHand]:undefined;
+  const primaryLevel=value(handEntry)?.level??1;
+  const committed=(primaryPlayed>=4||primaryLevel>=2)&&!(ante===1&&owned.length===0);
+  if(committed){
+   const match=planets.find(p=>p.hand===primaryHand);
+   if(match){
+    const loss=interestLost(state,money,match.balance);
+    const affordable=finalBoss||(interestReserve!==null&&match.balance>=interestReserve)
+     ||(loss===0)||(ante!==null&&ante>=2&&money>=15&&match.price<=4&&loss<=1);
+    if(affordable){
+     return {
+      kind:'plan',
+      title:'Compra y usa '+match.title,
+      moneyAfter:match.balance,
+      partial:true,
+      reason:`${match.title} mejora tu mano principal (${HAND_NAMES[primaryHand]}) por $${match.price} (quedan $${match.balance}).`,
+      visiblePurchase:{offerId:match.id,kind:'consumable'},
+     };
+    }
+   }
+  }
+ }
+ return null;
+}
 
 function economySignature(state:GameStateV02):string {
  const vouchers=(value(state.observed.outOfScope)?.vouchers??[]).filter(id=>ECON_VOUCHERS.has(id)).sort();
@@ -345,11 +739,15 @@ function freePack(state:GameStateV02):Extract<ShopRecommendation,{kind:'pack'}>|
  return {kind:'pack',offerId:offer.offerId,free:true,basis:'free',reason};
 }
 
-function conditionalPack(state:GameStateV02):ShopRecommendation|null {
+function conditionalPack(state:GameStateV02,objective?:ShopPlan):ShopRecommendation|null {
  const shop=value(state.observed.shop);
  const mutation={expectedRevision:state.revision,updatedAt:state.updatedAt};
  for(const offer of shop?.packOffers??[]){
   const definition=BOOSTER_CATALOG.find(pack=>pack.id===offer.catalogId);
+  if(objective?.purchaseReserve!==undefined){
+   const price=value(offer.price),money=value(state.observed.money);
+   if(price===undefined||money===undefined||money-price<objective.purchaseReserve)continue;
+  }
   if(definition?.family!=='celestial'||!applyPackAction(state,{type:'buy_pack',offerId:offer.offerId},mutation).ok)continue;
   return {kind:'pack',offerId:offer.offerId,reason:'Puede ayudarte si trae un planeta para una mano que juegas con frecuencia.'};
  }
@@ -602,6 +1000,76 @@ function actionSetKey(candidate:PlanCandidate):string {
  return JSON.stringify([candidate.bossSale??null,steps]);
 }
 
+/** A solo Hologram can still be sold after seeing a Standard pack. Keep that
+ * choice open when the sale adds cash but changes neither interest nor safety. */
+function deferHologramSale(liquidate:RatedPlan,ranked:RatedPlan[],objective?:ShopPlan):{shop:ShopRecommendation;keep:RatedPlan}|null {
+ if(objective&&objective.need!=='score'||liquidate.candidate.bossSale)return null;
+ const actions=liquidate.candidate.actions;
+ const sale=actions.at(-1),buy=actions.length===2?actions[0]:undefined;
+ if(sale?.type!=='sell'||actions.length>2||buy&&!(buy.type==='buy'&&buy.instanceId===sale.instanceId))return null;
+ const keep=ranked.find(item=>!item.candidate.bossSale&&item.candidate.actions.length===actions.length-1
+  &&(!buy||item.candidate.actions[0]?.type==='buy'&&item.candidate.actions[0].instanceId===sale.instanceId));
+ if(!keep)return null;
+ const state=keep.candidate.state,owned=value(state.observed.jokers),joker=owned?.[0];
+ const stickers=value(joker?.stickers),salePrice=value(joker?.sellValue);
+ const slots=value(state.observed.resources.jokerSlots);
+ if(owned?.length!==1||joker?.instanceId!==sale.instanceId||joker.catalogId!=='hologram'
+  ||!stickers||stickers.length||salePrice===undefined||salePrice<=0||slots===undefined||slots<=owned.length)return null;
+ const cash=value(state.observed.money),soldCash=value(liquidate.candidate.state.observed.money);
+ if(cash===undefined||soldCash!==cash+salePrice||buy&&keep.candidate.balances[0]!==cash)return null;
+ const deck=deckDefinition(value(state.observed.deckId)??''),vouchers=value(state.observed.outOfScope)?.vouchers;
+ if(!deck||!vouchers)return null;
+ const cap=deck.income.interest?interestCap(vouchers):0;
+ const interest=(balance:number)=>Math.min(cap,Math.max(0,interestTier(balance)));
+ if(interest(cash)!==interest(soldCash))return null;
+ if(safetyGap(keep.metrics,liquidate.metrics)<0
+  ||keep.threat&&liquidate.threat&&safetyGap(keep.threat.metrics,liquidate.threat.metrics)<0)return null;
+ const keepCashout=keep.metrics.meanCashoutBalance,soldCashout=liquidate.metrics.meanCashoutBalance;
+ if(keepCashout!==null&&soldCashout!==null&&soldCashout-keepCashout>salePrice)return null;
+ const canOpenStandard=value(state.observed.shop)?.packOffers?.some(offer=>{
+  const cost=value(offer.price);
+  return cost!==undefined&&cash-cost>=(objective?.purchaseReserve??0)
+   &&BOOSTER_CATALOG.some(pack=>pack.id===offer.catalogId&&pack.family==='standard')
+   &&applyPackAction(state,{type:'buy_pack',offerId:offer.offerId},{expectedRevision:state.revision,updatedAt:state.updatedAt}).ok;
+ });
+ if(!canOpenStandard)return null;
+ const reason='Conserva Hologram. Gana ×0,25 por cada carta que añadas. Si abres el sobre Estándar, puedes decidir después si prefieres vender por $'+salePrice+'.';
+ const shop:ShopRecommendation=buy?.type==='buy'
+  ?{kind:'buy',offerKind:'joker',offerId:buy.offerId,moneyAfter:cash,reason:'Cuesta $0. '+reason}
+  :{kind:'hold',reason};
+ return {shop,keep};
+}
+
+/** Selling a Joker converts an existing asset to cash. If the entire
+ * advantage is that conversion, avoid irreversible sales just to display a
+ * higher balance. Retain plans with better survival, interest, or income. */
+function cashOnlySale(state:GameStateV02,base:RatedPlan,best:RatedPlan):boolean {
+ const {actions,bossSale}=best.candidate;
+ const [sale,buy]=actions;
+ if(bossSale||sale?.type!=='sell'||actions.length>2||!stable(base.metrics)
+  ||safetyGap(best.metrics,base.metrics)>0
+  ||best.threat&&base.threat&&safetyGap(best.threat.metrics,base.threat.metrics)>0)return false;
+ const shelf=value(state.observed.shop),before=value(state.observed.money);
+ const after=value(best.candidate.state.observed.money);
+ const sold=value(state.observed.jokers)?.find(j=>j.instanceId===sale.instanceId);
+ const stickers=value(sold?.stickers),price=value(sold?.sellValue);
+ if(!shelf||effectiveInterestReserve(state)===null||before===undefined||after===undefined||price===undefined||!stickers||stickers.length
+  ||before<0||after<=before||after>before+price||interestLost(state,after,before)>0)return false;
+ if(buy){
+  if(buy.type!=='buy')return false;
+  const offer=shelf.cardOffers.find(c=>c.offerId===buy.offerId);
+  const extras=value(offer?.stickers);
+  if(offer?.catalogId!=='credit_card'||value(offer.edition)!=='base'||!extras||extras.length
+   ||(value(offer.price)??0)<=0)return false;
+ }else{
+  // A stand-alone sale could fund an otherwise inaccessible purchase.
+  const prices=[...shelf.cardOffers,...(shelf.voucherOffers??[]),...(shelf.packOffers??[])].map(c=>value(c.price));
+  if(prices.some(p=>p===undefined||(p>before&&p<=after)))return false;
+ }
+ const a=base.metrics.meanCashoutBalance,b=best.metrics.meanCashoutBalance;
+ return a!==null&&b!==null&&b-a<=after-before;
+}
+
 function recommendedPlan(state:GameStateV02,base:RatedPlan,ranked:RatedPlan[],incomplete:boolean,budgetExhausted=false,objective?:ShopPlan):{shop:ShopRecommendation;preferred:RankedShopPlan|null}{
  const [leader]=ranked;
  const leaderKey=leader?actionSetKey(leader.candidate):'';
@@ -616,7 +1084,27 @@ function recommendedPlan(state:GameStateV02,base:RatedPlan,ranked:RatedPlan[],in
   'Los planes simulados quedan por debajo de la meta. Revisa las ofertas antes de gastar o salir.');
  const keepingIsClose=leader===base||comparablePlans(leader,base);
  if(keepingIsClose&&stable(base.metrics)){
-  if(budgetExhausted)return compare('Cálculo incompleto','Quedaron planes sin simular dentro del tiempo de cálculo. Revisa las ofertas visibles antes de pasar.');
+  if(budgetExhausted){
+   // An opening Buffoon does not require selling or replacing the shelf.
+   // Keep the time limit visible and never imply the pack contents are known.
+   const last=value(state.observed.lastCleared);
+   if(last?.ante===1&&last.kind==='small'&&value(state.observed.jokers)?.length===0
+    &&!missingShopInput(state)&&objective?.need!=='economy'&&objective?.need!=='save'){
+    const opening=bestPackEvRecommendation(state,packCtx);
+    const shelf=value(state.observed.shop);
+    const ready=shelf?.cardOffers.some(c=>{
+     if(c.kind!=='joker')return false;
+     const profile=FIT_PROFILES[ALL_JOKER_FACTS[c.catalogId]?.artId??''];
+     return value(c.price)===0||!profile||profile.condition==='always'
+      &&profile.roles.some(role=>QUICK_SHOP_POLICY.scoringRoles.includes(role));
+    });
+    if(opening?.family==='buffoon'&&!ready){
+     return {shop:{kind:'pack',offerId:opening.offerId,basis:'pool_ev',
+      reason:`Cálculo incompleto. Empiezas sin comodines. Puedes buscar uno en el sobre por $${opening.price} sin retirar las ofertas. Quedarían $${opening.moneyAfter}. El contenido es desconocido.`},preferred:null};
+    }
+   }
+   return compare('Cálculo incompleto','Quedaron planes sin simular dentro del tiempo de cálculo. Revisa las ofertas visibles antes de pasar.');
+  }
   const evPack=packEvShopChoice(state,packCtx);
   if(evPack)return {shop:evPack,preferred:null};
   const {winsWithSpareHand,samples}=base.metrics;
@@ -644,6 +1132,12 @@ function recommendedPlan(state:GameStateV02,base:RatedPlan,ranked:RatedPlan[],in
   ?ranked.filter(item=>item!==base&&survived(item.metrics)>0&&rankPlan(item,base)>0&&comparablePlans(leader,item)).sort(preferFewerSalesAndMoreCash)
   :[];
  const best=closePeers[0]??leader;
+ const deferred=deferHologramSale(best,ranked,objective);
+ if(deferred)return {shop:deferred.shop,preferred:toShopPlan(state,deferred.keep)};
+ if(cashOnlySale(state,base,best)){
+  if(budgetExhausted)return compare('Cálculo incompleto','Faltan planes por simular. Evita vender solo para convertir el valor de reventa en efectivo.');
+  return hold('Conserva tus comodines. La venta solo adelanta efectivo y no mejora el interés ni el margen simulado.');
+ }
  const tiedOnSalesAndCash=closePeers.length>1&&preferFewerSalesAndMoreCash(best,closePeers[1]!)===0;
  const before=base.metrics,after=best.metrics,preferred=toShopPlan(state,best);
  const hAfter=horizonBalance(best),hBefore=horizonBalance(base);
@@ -726,6 +1220,9 @@ function collapseEquivalentPlans(initialState:GameStateV02,candidates:PlanCandid
  const nonBaseline=new Map<string,{plan:PlanCandidate;money:number}>();
  for(const plan of candidates.slice(1)){
   if(storesUnusedPlanet(initialState,plan))continue;
+  // A sequence buying a non-scoring, non-interest voucher (e.g. v_blank / v_magic_trick)
+  // produces the exact same 1-round board with $10 less money and bloats the 10s simulation budget.
+  if(plan.actions.some(action=>isNonSimVoucher(initialState,action)))continue;
   const key=boardKey(plan),money=value(plan.state.observed.money)??Number.MIN_SAFE_INTEGER;
   // Prune any non-baseline plan with the exact same board as baseline and <= money
   // (e.g., buy->sell round-trips that only lose money without triggering Campfire/Diet Cola/etc.).
@@ -735,7 +1232,9 @@ function collapseEquivalentPlans(initialState:GameStateV02,candidates:PlanCandid
    nonBaseline.set(key,{plan,money});
   }
  }
- return [baseline,...[...nonBaseline.values()].map(entry=>entry.plan)];
+ const sorted=[...nonBaseline.values()].map(entry=>entry.plan)
+  .sort((a,b)=>candidateSimulationPriority(a)-candidateSimulationPriority(b)||(value(b.state.observed.money)??0)-(value(a.state.observed.money)??0));
+ return [baseline,...sorted];
 }
 
 function bestSearch(reveals:ShopReveal[],objective:ShopPlan|undefined):ShopRecommendation|null {
@@ -754,6 +1253,39 @@ function availableDirectUses(state:GameStateV02,plans:ShopSequencePlan[],objecti
   if(!offer||price===undefined)return [];
   return [{id:offer.offerId,title:offer.label,hand:PLANET_HANDS[offer.catalogId],price,balance}];
  });
+}
+
+/** Only consider direct purchases that already passed the legal sequence,
+ * sticker, budget and conflict checks. Do not spend on a utility role solely
+ * because it is first on the shelf. */
+function surplusScorer(state:GameStateV02,available:ShopOption[],purchases:Map<string,number>,
+ reserve:number,objective?:ShopPlan):ShopRecommendation|null {
+ const owned=value(state.observed.jokers),slots=value(state.observed.resources.jokerSlots);
+ const shelf=value(state.observed.shop);
+ if(!owned||slots===undefined||slots<=owned.length||!shelf||objective?.need==='economy'
+  ||owned.some(j=>j.catalogId==='stencil'))return null;
+ const picks=available.flatMap(option=>{
+  const {fit,price}=option,after=purchases.get(option.id);
+  if(option.kind!=='joker'||!fit||price===null||price<=0||after===undefined||after<reserve
+   ||!fit.roles.some(role=>QUICK_SHOP_POLICY.scoringRoles.includes(role)))return [];
+  const offer=shelf.cardOffers.find(card=>card.offerId===option.id);
+  const stickers=value(offer?.stickers),profile=FIT_PROFILES[fit.id];
+  if(!stickers||stickers.includes('eternal')||stickers.includes('rental')||!profile)return [];
+  const ready=fit.readiness==='ready';
+  // For a missing deck, a cheap, reversible bet on common ranks/pairs can
+  // use a spare slot. Never claim the required cards are present.
+  const trial=fit.readiness==='unknown'&&['odd','even','pair','faces'].includes(profile.condition)
+   &&slots-owned.length>=2&&price<=4&&(shopAnte(state)??Infinity)<=4;
+  if(!ready&&!trial)return [];
+  return [{option,after,price,ready,detail:profile.detail,score:fit.score??0}];
+ });
+ const best=picks.sort((a,b)=>Number(b.ready)-Number(a.ready)||b.score-a.score||a.price-b.price
+  ||a.option.id.localeCompare(b.option.id))[0];
+ if(!best)return null;
+ const caution=best.ready?'':' No está confirmado que puedas activarlo en la próxima mano.';
+ return {kind:'plan',title:'Compra '+best.option.title,moneyAfter:best.after,partial:true,
+  visiblePurchase:{offerId:best.option.id,kind:'joker'},
+  reason:`${best.detail}${caution} Cuesta $${best.price} y quedan $${best.after}.`};
 }
 
 /** Keep the purchase advice usable when the next blind can't be simulated. */
@@ -803,13 +1335,16 @@ function recommendVisibleShop(state:GameStateV02,plans:ShopSequencePlan[],reveal
  if(missing)return missing;
  const freeBooster=freePack(state);
  if(freeBooster)return freeBooster;
- const freeReroll=reveals.find(reveal=>reveal.kind==='reroll'&&reveal.price===0&&reveal.conditional);
- if(freeReroll)return {kind:'reroll',reason:'Renueva por $0 y registra las cartas nuevas para volver a comparar.'};
- // P4 fallback: bounded 3-round conservative projection for deterministic economy jokers & interest vouchers.
+ const freeCard=freeShelfOffer(state,available,purchases);
+ if(freeCard)return freeCard;
+ const interestReserve=effectiveInterestReserve(state);
+ const finalBoss=isFinalBossShop(state)&&!ownsCashScalingJoker(state);
+ // P4 fallback: evaluate visible shelf economy jokers BEFORE $0 reroll so rerolling never deletes them.
+ let bestEconVoucher:{offerId:string;title:string;moneyAfter:number;horizon:number;baseHorizon:number}|null=null;
  if(objective?.need!=='score'){
   const baseHorizon=projectEconomicHorizon(state,money,3,false);
   if(baseHorizon!==null){
-   let bestEcon:{offerId:string;kind:'joker'|'voucher';title:string;moneyAfter:number;horizon:number}|null=null;
+   let bestEconJoker:{offerId:string;title:string;moneyAfter:number;horizon:number}|null=null;
    for(const plan of plans){
     const action=plan.actions[0],balanceAfter=plan.balances.at(-1);
     if(plan.actions.length!==1||typeof balanceAfter!=='number')continue;
@@ -819,82 +1354,117 @@ function recommendVisibleShop(state:GameStateV02,plans:ShopSequencePlan[],reveal
      if(!card||card.kind!=='joker'||!ECON_JOKERS.has(card.catalogId))continue;
      if(value(card.stickers)?.includes('rental'))continue;
      const h=projectEconomicHorizon(plan.state,balanceAfter,3,false);
-     if(h!==null&&h>baseHorizon&&(!bestEcon||h>bestEcon.horizon)){
-      bestEcon={offerId:card.offerId,kind:'joker',title:jokerName(card.catalogId),moneyAfter:balanceAfter,horizon:h};
+     if(h!==null&&h>baseHorizon&&(!bestEconJoker||h>bestEconJoker.horizon)){
+      bestEconJoker={offerId:card.offerId,title:jokerName(card.catalogId),moneyAfter:balanceAfter,horizon:h};
      }
     }else if(action?.type==='buy_voucher'){
      const v=shelf.voucherOffers?.find(item=>item.offerId===action.offerId);
      if(!v||!ECON_VOUCHERS.has(v.catalogId))continue;
      const h=projectEconomicHorizon(plan.state,balanceAfter,3,false);
-     if(h!==null&&h>baseHorizon&&(!bestEcon||h>bestEcon.horizon)){
+     if(h!==null&&h>baseHorizon&&(!bestEconVoucher||h>bestEconVoucher.horizon)){
       const title=VOUCHER_CATALOG.find(item=>item.id===v.catalogId)?.name??v.catalogId;
-      bestEcon={offerId:v.offerId,kind:'voucher',title,moneyAfter:balanceAfter,horizon:h};
+      bestEconVoucher={offerId:v.offerId,title,moneyAfter:balanceAfter,horizon:h,baseHorizon};
      }
     }
    }
-   if(bestEcon){
+   if(bestEconJoker){
     return {
-     kind:'plan',title:'Compra '+bestEcon.title,moneyAfter:bestEcon.moneyAfter,partial:true,
-     reason:`Inversión económica conservadora a 3 rondas (sin manos sobrantes): proyecta $${bestEcon.horizon} frente a $${baseHorizon} al conservar.`,
-     visiblePurchase:{offerId:bestEcon.offerId,kind:bestEcon.kind}
+     kind:'plan',title:'Compra '+bestEconJoker.title,moneyAfter:bestEconJoker.moneyAfter,partial:true,
+     reason:`Inversión económica conservadora a 3 rondas (sin manos sobrantes): proyecta $${bestEconJoker.horizon} frente a $${baseHorizon} al conservar.`,
+     visiblePurchase:{offerId:bestEconJoker.offerId,kind:'joker'}
     };
    }
   }
  }
+ // Evaluate core shelf jokers, full-slot sell->buy upgrades, and synergistic Planets BEFORE $0 reroll & packs.
+ const coreShelf=findCoreShelfJoker(state,available,purchases,interestReserve,objective);
+ if(coreShelf)return coreShelf;
+ const jokerSwap=findFallbackJokerSwap(state,plans,options,interestReserve,objective);
+ if(jokerSwap)return jokerSwap;
+ const directPlanet=findDirectPlanetPurchase(state,direct,interestReserve,objective);
+ if(directPlanet)return directPlanet;
+ // Only reroll for $0 once no desirable visible shelf card would be wiped out.
+ const freeReroll=reveals.find(reveal=>reveal.kind==='reroll'&&reveal.price===0&&reveal.conditional);
+ if(freeReroll)return {kind:'reroll',reason:'Renueva por $0 y registra las cartas nuevas para volver a comparar.'};
+ if(bestEconVoucher){
+  return {
+   kind:'plan',title:'Compra '+bestEconVoucher.title,moneyAfter:bestEconVoucher.moneyAfter,partial:true,
+   reason:`Inversión económica conservadora a 3 rondas (sin manos sobrantes): proyecta $${bestEconVoucher.horizon} frente a $${bestEconVoucher.baseHorizon} al conservar.`,
+   visiblePurchase:{offerId:bestEconVoucher.offerId,kind:'voucher'}
+  };
+ }
  const evPack=packEvShopChoice(state,{simulated:false,objective});
  if(evPack)return evPack;
- const planets=direct.filter(offer=>offer.hand!==undefined),planet=planets[0];
- if(objective?.need!=='economy'&&planets.length===1&&planet?.hand){
-  return {kind:'hold',reason:`Guarda los $${money}. Si juegas ${HAND_NAMES[planet.hand]}, compra y usa ${planet.title} por $${planet.price}. Te quedan $${planet.balance}.`};
+ // P7a: buy high-impact persistent resource vouchers directly when strictly inside interest-cap surplus;
+ // otherwise surface them as compare when recommendation tied and balance stays >= $15.
+ const resourceVouchers=available.filter(option=>option.kind==='voucher'&&option.moneyAfter!==null
+  &&(PERSISTENT_RESOURCE_VOUCHERS.has(shelf.voucherOffers?.find(v=>v.offerId===option.id)?.catalogId??'')
+   ||shelf.voucherOffers?.find(v=>v.offerId===option.id)?.catalogId==='v_antimatter'));
+ if(interestReserve!==null&&resourceVouchers.length){
+  const surplusVoucher=resourceVouchers.find(rv=>rv.moneyAfter!==null&&rv.moneyAfter>=interestReserve);
+  if(surplusVoucher){
+   return {
+    kind:'plan',
+    title:'Compra '+surplusVoucher.title,
+    moneyAfter:surplusVoucher.moneyAfter!,
+    partial:true,
+    reason:`${surplusVoucher.title} aporta una mejora permanente de recursos por $${surplusVoucher.price} sin perder interés (quedan $${surplusVoucher.moneyAfter}).`,
+    visiblePurchase:{offerId:surplusVoucher.id,kind:'voucher'},
+   };
+  }
  }
- // P7a: surface high-impact persistent resource vouchers instead of silently dropping them to hold.
  if(recommendation.status==='tie'){
-  const resourceVouchers=available.filter(option=>option.kind==='voucher'&&option.moneyAfter!==null&&option.moneyAfter>=15
-   &&PERSISTENT_RESOURCE_VOUCHERS.has(shelf.voucherOffers?.find(v=>v.offerId===option.id)?.catalogId??''));
-  if(resourceVouchers.length===1){
-   const rv=resourceVouchers[0]!;
+  const compareVouchers=resourceVouchers.filter(rv=>rv.moneyAfter!==null&&rv.moneyAfter>=15);
+  if(compareVouchers.length===1){
+   const rv=compareVouchers[0]!;
    return {kind:'compare',title:`Valora ${rv.title}`,
     reason:`${rv.title} aporta una mejora permanente de recursos por $${rv.price} (te quedan $${rv.moneyAfter}). Compáralo con conservar el saldo.`};
   }
  }
- // P7b: avoid recommending blind hold when cash exceeds the interest cap and useful options fit inside the surplus.
- const deck=deckDefinition(value(state.observed.deckId)??'');
- const ownedVouchers=value(state.observed.outOfScope)?.vouchers;
- if(deck?.income.interest&&ownedVouchers){
-  const interestReserve=5*interestCap(ownedVouchers);
-  const surplus=money-interestReserve;
+ // P7b. Never delegate the choice to a pilot guessing from display text.
+ // Paid packs have already been evaluated above using their unopened pool.
+ if(interestReserve!==null){
+  const reserve=Math.max(interestReserve,objective?.purchaseReserve??0);
+  const surplus=money-reserve;
   if(surplus>0){
-   const ownedJokers=state.observed.jokers.value;
-   const slots=value(state.observed.resources.jokerSlots);
-   const hasSlot=slots===undefined||ownedJokers.length<slots;
-   const choices:string[]=[];
-   for(const option of available){
-    if(option.price===null||option.price>surplus)continue;
-    if(option.kind==='joker'&&hasSlot)choices.push(`${option.title} ($${option.price})`);
-    else if(option.kind==='voucher'){
-     const vId=shelf.voucherOffers?.find(v=>v.offerId===option.id)?.catalogId??'';
-     if(SURPLUS_USEFUL_VOUCHERS.has(vId))choices.push(`${option.title} ($${option.price})`);
+   const scorer=surplusScorer(state,available,purchases,reserve,objective);
+   if(scorer)return scorer;
+   // A reroll would erase both offers. Keep a genuine tradeoff visible
+   // when no scoring effect is ready and there is room for alternatives.
+   const slots=value(state.observed.resources.jokerSlots),owned=state.observed.jokers.value;
+   if(slots!==undefined&&owned.length<slots&&!owned.some(j=>j.catalogId==='stencil')){
+    const offers=available.filter(o=>o.kind==='joker'&&o.price!==null&&o.price<=surplus
+     &&o.fit&&o.fit.readiness!=='unavailable'&&o.fit.id!=='j_credit_card'
+     &&o.fit.roles.some(role=>role!=='utility'));
+    if(offers.length>1){
+     const limit=finalBoss?'para el jefe final':reserve>interestReserve?'sobre tu reserva de $'+reserve:'sobre el tope de interés de $'+reserve;
+     return {kind:'compare',title:'Compara los comodines antes de renovar',
+      reason:`Tienes $${surplus} ${limit} y ${owned.length}/${slots} comodines. Renovar elimina ${offers.map(o=>o.title+' ($'+o.price+')').join(' y ')}. Revisa qué efecto puedes activar.`};
     }
    }
-   for(const reveal of reveals){
-    if(reveal.status!=='affordable'||reveal.price===null||reveal.price>surplus)continue;
-    if(reveal.kind==='pack'){
-     const offer=shelf.packOffers?.find(p=>p.offerId===reveal.offerId);
-     const fam=BOOSTER_CATALOG.find(p=>p.id===offer?.catalogId)?.family;
-     if(fam&&fam!=='standard')choices.push(`${reveal.title} ($${reveal.price})`);
-    }else if(reveal.kind==='reroll'&&hasSlot){
-     choices.push(`Renovar ($${reveal.price})`);
+   const renewal=reveals.find(r=>r.kind==='reroll'&&r.status==='affordable'&&r.price!==null
+    &&r.price>0&&r.moneyAfter!==null&&r.moneyAfter>=reserve);
+   if(renewal&&renewal.price!==null&&renewal.moneyAfter!==null){
+    const {price,moneyAfter}=renewal;
+    if(finalBoss&&moneyAfter>=4){
+     return {kind:'reroll',reason:`Última tienda antes del jefe final del Ante 8. Renueva por $${price} y conserva $${moneyAfter} para comprar un refuerzo.`};
     }
-   }
-   if(choices.length){
-    const slotText=slots!==undefined?` y ${ownedJokers.length}/${slots} comodines`:'';
-    return {
-     kind:'compare',
-     title:'Aprovecha el excedente sobre el interés',
-     reason:`Tienes $${money} ($${surplus} sobre el tope de interés de $${interestReserve})${slotText}. Puedes reforzar sin perder interés con: ${choices.slice(0,4).join(', ')}.`,
-    };
+    if(isFinalBossShop(state)&&ownsCashScalingJoker(state)){
+     return {kind:'hold',reason:'Tu puntuación depende del saldo. Conserva el dinero mientras no haya una mejora concreta que compense la pérdida.'};
+    }
+    if(!finalBoss&&price<=7){
+     const margin=reserve>interestReserve?'sobre tu reserva':'sobre el tope de interés';
+     return {kind:'reroll',reason:`Tienes $${surplus} ${margin} de $${reserve}. Renueva por $${price} y busca un refuerzo con los $${moneyAfter} que quedan.`};
+    }
    }
   }
+ }
+ // Only append conditional off-build Planet hint when no primary hand is confirmed and no surplus spend applies.
+ const primaryHand=observedPrimaryHand(state);
+ const hasConstellation=state.observed.jokers.value.some(j=>j.catalogId==='constellation');
+ const planets=direct.filter(offer=>offer.hand!==undefined),planet=planets[0];
+ if(objective?.need!=='economy'&&!primaryHand&&!hasConstellation&&!finalBoss&&planets.length===1&&planet?.hand){
+  return {kind:'hold',reason:`Guarda los $${money}. Si juegas ${HAND_NAMES[planet.hand]}, compra y usa ${planet.title} por $${planet.price}. Te quedan $${planet.balance}.`};
  }
  return {kind:'hold',reason:'Pasa a la siguiente ronda con tu saldo. Las compras visibles todavía no justifican gastar por su efecto y coste.'};
 }
@@ -932,7 +1502,7 @@ export function assessRunWithShopPlans(state:GameState,estimate:EstimateRound=es
   if(evaluated.length&&!hasTime()){
    pending.add('Quedan planes sin simular dentro del tiempo de cálculo.');
    incomplete=true;
-   budgetExhausted=true;
+   if(candidateSimulationPriority(candidate)<=3)budgetExhausted=true;
    break;
   }
   const rating=ratePlan(candidate,estimate,32);
@@ -970,15 +1540,23 @@ export function assessRunWithShopPlans(state:GameState,estimate:EstimateRound=es
  const base=evaluated[0]!;
  const threat=nextThreat(state);
  if(threat&&stable(base.metrics)&&hasTime()){
+  const threatCache=new Map<string,RoundRating|null>();
   for(const item of evaluated){
    if(!stable(item.metrics))continue;
+   const tKey=threatScoringKey(item.candidate.state,threat);
+   if(threatCache.has(tKey)){
+    item.threat=threatCache.get(tKey)!;
+    continue;
+   }
    if(!hasTime()){
     pending.add('Quedan planes sin contrastar con la ciega posterior.');
     incomplete=true;
     budgetExhausted=true;
     break;
    }
-   item.threat=rateThreat(item,threat,estimate);
+   const ratedThreat=rateThreat(item,threat,estimate);
+   threatCache.set(tKey,ratedThreat);
+   item.threat=ratedThreat;
   }
   const peers=evaluated.filter(item=>stable(item.metrics));
   if(peers.some(item=>!item.threat)){
@@ -1004,9 +1582,31 @@ export function assessRunWithShopPlans(state:GameState,estimate:EstimateRound=es
   result.shop=freeBooster;
   result.preferred=null;
  }
- if(result.shop.kind==='compare'&&!incomplete&&!survived(ranked[0]!.metrics)){
-  const option=bestSearch(reveals,objective)??packEvShopChoice(state,packContextFromSimulation(base,objective))??conditionalPack(state);
+ if((result.shop.kind==='hold'||(result.shop.kind==='compare'&&!missing))&&!freeBooster){
+  const freeCard=freeShelfOffer(state);
+  if(freeCard){
+   result.shop=freeCard;
+   result.preferred=null;
+  }
+ }
+ if(result.shop.kind==='compare'&&!incomplete&&!survived(ranked[0]!.metrics)&&objective?.need!=='save'){
+  const option=bestSearch(reveals,objective)??packEvShopChoice(state,packContextFromSimulation(base,objective))??conditionalPack(state,objective);
   if(option)result.shop=option;
+ }
+ if(result.shop.kind==='compare'&&!incomplete&&!stable(base.metrics)&&objective?.need!=='save'){
+  const money=value(state.observed.money);
+  const owned=value(state.observed.jokers)??[];
+  const slots=value(state.observed.resources.jokerSlots);
+  const hasSlot=slots===undefined||owned.length<slots;
+  const reroll=reveals.find(r=>r.kind==='reroll'&&r.status==='affordable'&&r.price!==null);
+  const canSearch=isFinalBossShop(state)?!ownsCashScalingJoker(state):hasSlot;
+  if(canSearch&&money!==undefined&&reroll?.price!==null&&reroll!==undefined&&money>=reroll.price+6
+   &&(objective?.purchaseReserve===undefined||money-reroll.price>=objective.purchaseReserve)){
+   result.shop={
+    kind:'reroll',
+    reason:`Tu equipo aún no asegura la próxima ciega (${survived(base.metrics)} de ${base.metrics.samples}) y ninguna oferta visible resuelve el déficit: renueva por $${reroll.price} (quedan $${money-reroll.price}) buscando un refuerzo.`,
+   };
+  }
  }
  const limitations=[...pending];
  if(result.shop.kind==='pack'&&result.shop.basis==='pool_ev'){

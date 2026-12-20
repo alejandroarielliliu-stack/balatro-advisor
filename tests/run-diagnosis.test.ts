@@ -5,7 +5,7 @@ import {cardChips,standardDeck} from '../src/catalog/initial.js';
 import type {Card} from '../src/catalog/initial.js';
 import {applyRunProgress} from '../src/run/progress.js';
 import {createNewRun} from '../src/run/start.js';
-import {freshJokerInstance} from '../src/rules/shop.js';
+import {applyShopAction,freshJokerInstance} from '../src/rules/shop.js';
 import type {CurrentShop,GameStateV02} from '../src/state/model.js';
 import {known,success} from './helpers.js';
 
@@ -61,6 +61,50 @@ test('saving beats a Joker whose points and an interest voucher whose cap do not
  assert.equal(result.shop?.kind,'hold');
  assert.equal(result.diagnosis.next?.meanHandsLeft,3);
  assert.equal(result.diagnosis.next?.meanCashoutBalance,37);
+});
+
+test('the opening shop takes a free Hologram without rushing to sell it before an affordable Standard pack',()=>{
+ const s=setup(standardDeck(),10);
+ s.observed.shop=known({...stock,cardOffers:[{...offer('hologram',0),couponed:true},consumable('c_mars','Marte')],
+  voucherOffers:[voucher('v_reroll_surplus')],
+  packOffers:[
+   {offerId:'buffoon',catalogId:'buffoon-normal',price:known(4)},
+   {offerId:'standard',catalogId:'standard-normal',price:known(4)},
+  ]});
+ const before=structuredClone(s),result=assessRunWithShopPlans(s);
+ assert.equal(result.shop?.kind,'buy',JSON.stringify(result.shop));
+ assert.equal(result.shop.offerId,'hologram');
+ assert.equal(result.shop.moneyAfter,10);
+ assert.deepEqual(result.shopComparison?.preferred?.steps,['Compra Hologram']);
+ assert.ok(result.shopComparison?.plans.some(plan=>plan.balance===13
+  &&plan.steps.join(' → ')==='Compra Hologram → Vende Hologram'));
+ assert.deepEqual(s,before);
+
+ const bought=success(applyShopAction(s,{type:'buy',offerId:'hologram',instanceId:'owned-from-shop'},
+  {expectedRevision:s.revision,updatedAt})).state;
+ assert.equal(bought.schemaVersion,'0.2');
+ const after=assessRunWithShopPlans(bought);
+ assert.equal(after.shop?.kind,'hold');
+ assert.match(after.shop.reason,/Conserva Hologram/);
+ assert.deepEqual(after.shopComparison?.preferred?.steps,['Conserva y sal']);
+});
+
+test('an immediate Hologram sale remains an option when it reaches a higher interest tier or pays for Standard',()=>{
+ const s=setup([card('A','S',500)],12);
+ s.observed.shop=known({...stock,cardOffers:[{...offer('hologram',0),couponed:true}],
+  packOffers:[{offerId:'standard',catalogId:'standard-normal',price:known(4)}]});
+ const interest=assessRunWithShopPlans(s);
+ assert.equal(interest.shop?.kind,'plan');
+ assert.deepEqual(interest.shopComparison?.preferred?.steps,['Compra Hologram','Vende Hologram']);
+ assert.equal(interest.shop.moneyAfter,15);
+
+ s.observed.money=known(5);
+ assert.equal(s.observed.shop.status,'known');
+ s.observed.shop.value.packOffers=[{offerId:'standard',catalogId:'standard-jumbo',price:known(6)}];
+ const funds=assessRunWithShopPlans(s);
+ assert.equal(funds.shop?.kind,'plan');
+ assert.deepEqual(funds.shopComparison?.preferred?.steps,['Compra Hologram','Vende Hologram']);
+ assert.equal(funds.shop.moneyAfter,8);
 });
 
 test('a tougher known boss changes the diagnosis to scaling without guessing future offers',()=>{
@@ -222,4 +266,223 @@ test('Free ($0) booster packs beat holding, prioritizing Celestial over Standard
   packOffers:[{offerId:'cel-paid',catalogId:'celestial-normal',price:known(4)}],
  });
  assert.equal(assessRunWithShopPlans(s).shop?.kind,'hold');
+});
+
+test('Lote-01 fixes: $0 reroll never wipes Constellation or Planets, Planets trigger with Constellation/primary hand, full-slot swaps, full-slot surplus reroll, and Ante 8 final shop spend',()=>{
+ const makeFallbackShop=(ante:number,kind:'small'|'big'|'boss',balance:number):GameStateV02=>{
+  const s=setup(standardDeck(),balance);
+  s.observed.deck=unknown;
+  s.observed.nextBlind=known({ante,kind,bossId:known(kind==='boss'?'crimson_heart':'none'),target:known(ante>=8?100000:5000),reward:known(kind==='boss'?5:4)});
+  s.observed.lastCleared=known({ante:kind==='small'?Math.max(1,ante-1):ante,kind:kind==='small'?'boss':kind==='big'?'small':'big'});
+  if(s.phase==='shop')s.phaseData={origin:structuredClone(s.observed.lastCleared)};
+  return s;
+ };
+
+ // 1. $0 reroll (Chaos the Clown) must buy Constellation BEFORE rerolling, even if another shelf joker has unknown fit.
+ const sFreeReroll=makeFallbackShop(2,'boss',43);
+ sFreeReroll.observed.jokers=known([
+  freshJokerInstance('red_card','j-red','base',sFreeReroll),
+  freshJokerInstance('chaos','j-chaos','base',sFreeReroll),
+ ]);
+ assert.equal(sFreeReroll.observed.jokerContext?.status,'known');
+ sFreeReroll.observed.jokerContext.value.visibleRerollCost=known(0);
+ sFreeReroll.observed.jokerContext.value.rerollCost=known(0);
+ sFreeReroll.observed.shop=known({...stock,cardOffers:[offer('raised_fist',5),offer('constellation',6)]});
+ const r1=assessRunWithShopPlans(sFreeReroll);
+ assert.equal(r1.shop?.kind,'plan');
+ if(r1.shop?.kind==='plan')assert.match(r1.shop.title,/Compra Constellation/);
+
+ // Once Constellation is gone and nothing valuable remains on the shelf, $0 reroll fires cleanly.
+ sFreeReroll.observed.shop=known({...stock,cardOffers:[offer('raised_fist',5)]});
+ assert.equal(assessRunWithShopPlans(sFreeReroll).shop?.kind,'reroll');
+
+ // 2. Constellation buys $3 Planets directly even with unknown x100 counter AND even when $0 reroll is active.
+ const sConst=makeFallbackShop(4,'big',52);
+ const constJoker=freshJokerInstance('constellation','j-const','base',sConst);
+ constJoker.counters.x100=unknown;
+ sConst.observed.jokers=known([constJoker,freshJokerInstance('chaos','j-chaos','base',sConst)]);
+ assert.equal(sConst.observed.jokerContext?.status,'known');
+ sConst.observed.jokerContext.value.visibleRerollCost=known(0);
+ sConst.observed.jokerContext.value.rerollCost=known(0);
+ sConst.observed.shop=known({...stock,cardOffers:[consumable('c_earth','Earth'),offer('runner',5)]});
+ const r2=assessRunWithShopPlans(sConst);
+ assert.equal(r2.shop?.kind,'plan');
+ if(r2.shop?.kind==='plan'){
+  assert.equal(r2.shop.title,'Compra y usa Earth');
+  assert.deepEqual(r2.shop.visiblePurchase,{offerId:'c_earth',kind:'consumable'});
+ }
+
+ // 3. Committed primary hand (even with modified/unknown deck) buys matching Planet directly instead of hold.
+ const sPrimary=makeFallbackShop(4,'small',35);
+ sPrimary.observed.jokers=known([freshJokerInstance('mad','j-mad','base',sPrimary)]);
+ assert.equal(sPrimary.observed.jokerContext?.status,'known');
+ sPrimary.observed.jokerContext.value.handCounts={...sPrimary.observed.jokerContext.value.handCounts,two_pair:known(14)};
+ sPrimary.observed.shop=known({...stock,cardOffers:[consumable('c_uranus','Uranus')]});
+ const r3=assessRunWithShopPlans(sPrimary);
+ assert.equal(r3.shop?.kind,'plan');
+ if(r3.shop?.kind==='plan')assert.equal(r3.shop.title,'Compra y usa Uranus');
+
+ // 4. Full joker slots (5/5): recommends sell -> buy upgrade (and overrides late-game Spectral Pack in Ante 8!).
+ const sSwap=makeFallbackShop(8,'small',97);
+ sSwap.observed.jokers=known([
+  freshJokerInstance('golden_joker','j-gold','base',sSwap),
+  freshJokerInstance('fortune_teller','j-ft','base',sSwap),
+  freshJokerInstance('steel_joker','j-steel','base',sSwap),
+  freshJokerInstance('photograph','j-photo','base',sSwap),
+  freshJokerInstance('ramen','j-ramen','base',sSwap),
+ ]);
+ sSwap.observed.shop=known({
+  ...stock,
+  cardOffers:[offer('blackboard',6)],
+  packOffers:[{offerId:'spec-a8',catalogId:'spectral-normal',price:known(4)}],
+ });
+ const r4=assessRunWithShopPlans(sSwap);
+ assert.equal(r4.shop?.kind,'plan');
+ if(r4.shop?.kind==='plan')assert.match(r4.shop.title,/Vende .+ → Compra Blackboard/);
+
+ // 5. Full joker slots + large surplus over $25 cap (with no good offers): recommends reroll ($5) instead of hold.
+ const sSurplus=makeFallbackShop(5,'big',62);
+ sSurplus.observed.jokers=known([
+  freshJokerInstance('red_card','j-1','base',sSurplus),
+  freshJokerInstance('blue_joker','j-2','base',sSurplus),
+  freshJokerInstance('constellation','j-3','base',sSurplus),
+  freshJokerInstance('campfire','j-4','base',sSurplus),
+  freshJokerInstance('ramen','j-5','base',sSurplus),
+ ]);
+ assert.equal(sSurplus.observed.jokerContext?.status,'known');
+ sSurplus.observed.jokerContext.value.visibleRerollCost=known(5);
+ sSurplus.observed.jokerContext.value.rerollCost=known(5);
+ sSurplus.observed.shop=known({...stock,cardOffers:[offer('joker',2)]});
+ const r5=assessRunWithShopPlans(sSurplus);
+ assert.equal(r5.shop?.kind,'reroll');
+ assert.match(r5.shop.reason,/sobre el tope de interés/);
+
+ // 6. Ante 8 final shop (before Boss): spends cash via reroll instead of hoarding $97, UNLESS Bull/Bootstraps is owned.
+ const sFinal=makeFallbackShop(8,'boss',97);
+ sFinal.observed.jokers=known([
+  freshJokerInstance('supernova','j-1','base',sFinal),
+  freshJokerInstance('steel_joker','j-2','base',sFinal),
+  freshJokerInstance('photograph','j-3','base',sFinal),
+  freshJokerInstance('ramen','j-4','base',sFinal),
+  freshJokerInstance('blackboard','j-5','base',sFinal),
+ ]);
+ assert.equal(sFinal.observed.jokerContext?.status,'known');
+ sFinal.observed.jokerContext.value.handCounts={...sFinal.observed.jokerContext.value.handCounts,two_pair:known(28)};
+ sFinal.observed.jokerContext.value.visibleRerollCost=known(6);
+ sFinal.observed.jokerContext.value.rerollCost=known(6);
+ // Off-build planet (Mercury) must NOT suppress Ante 8 final spend or print "Si juegas Pareja".
+ sFinal.observed.shop=known({...stock,cardOffers:[consumable('c_mercury','Mercury')]});
+ const r6=assessRunWithShopPlans(sFinal);
+ assert.equal(r6.shop?.kind,'reroll');
+ assert.match(r6.shop.reason,/Última tienda antes del jefe final del Ante 8/);
+
+ // With Bull owned in Ante 8 final shop at $25 (no surplus over $25 cap), does NOT blindly burn cash.
+ const sBull=makeFallbackShop(8,'boss',25);
+ sBull.observed.jokers=known([
+  freshJokerInstance('bull','j-1','base',sBull),
+  freshJokerInstance('steel_joker','j-2','base',sBull),
+  freshJokerInstance('photograph','j-3','base',sBull),
+  freshJokerInstance('ramen','j-4','base',sBull),
+  freshJokerInstance('blackboard','j-5','base',sBull),
+ ]);
+ assert.equal(sBull.observed.jokerContext?.status,'known');
+ sBull.observed.jokerContext.value.visibleRerollCost=known(6);
+ sBull.observed.jokerContext.value.rerollCost=known(6);
+ sBull.observed.shop=known({...stock,cardOffers:[offer('joker',2)]});
+ assert.equal(assessRunWithShopPlans(sBull).shop?.kind,'hold');
+
+ // 7. $0 Coupon Tag offers: always take $0 Planet and $0 non-rental non-eternal Joker into a free slot even with unknown deck.
+ const sCoupon=makeFallbackShop(2,'boss',33);
+ sCoupon.observed.jokers=known([freshJokerInstance('walkie_talkie','j-wt','base',sCoupon)]);
+ sCoupon.observed.shop=known({...stock,cardOffers:[{...consumable('c_jupiter','Jupiter'),price:known(0),couponed:true},{...offer('odd_todd',0),couponed:true}]});
+ const rCoupon1=assessRunWithShopPlans(sCoupon);
+ assert.equal(rCoupon1.shop?.kind,'plan');
+ if(rCoupon1.shop?.kind==='plan')assert.equal(rCoupon1.shop.title,'Compra y usa Jupiter');
+ sCoupon.observed.shop=known({...stock,cardOffers:[{...offer('odd_todd',0),couponed:true}]});
+ const rCoupon2=assessRunWithShopPlans(sCoupon);
+ assert.equal(rCoupon2.shop?.kind,'plan');
+ if(rCoupon2.shop?.kind==='plan')assert.equal(rCoupon2.shop.title,'Compra Odd Todd');
+
+ // 8. Credit Card ($1) at $32 is excluded from surplus reinforcements -> solo $5 reroll fires directly.
+ const sCredit=makeFallbackShop(2,'big',32);
+ sCredit.observed.jokers=known([freshJokerInstance('banner','j-ban','base',sCredit),freshJokerInstance('business','j-bus','base',sCredit)]);
+ assert.equal(sCredit.observed.jokerContext?.status,'known');
+ sCredit.observed.jokerContext.value.visibleRerollCost=known(5);
+ sCredit.observed.jokerContext.value.rerollCost=known(5);
+ sCredit.observed.shop=known({...stock,cardOffers:[offer('credit_card',1)]});
+ assert.equal(assessRunWithShopPlans(sCredit).shop?.kind,'reroll');
+});
+
+test('Sweep-v2 Round 3 fixes: surplus resource vouchers buy directly, full-slot swaps pick Egg over Abstract, and P7b skips full Buffoon & Stencil-breaking flat jokers',()=>{
+ const makeFallbackShop=(ante:number,kind:'small'|'big'|'boss',balance:number):GameStateV02=>{
+  const s=setup(standardDeck(),balance);
+  s.observed.deck=unknown;
+  s.observed.nextBlind=known({ante,kind,bossId:known(kind==='boss'?'crimson_heart':'none'),target:known(ante>=8?100000:5000),reward:known(kind==='boss'?5:4)});
+  s.observed.lastCleared=known({ante:kind==='small'?Math.max(1,ante-1):ante,kind:kind==='small'?'boss':kind==='big'?'small':'big'});
+  if(s.phase==='shop')s.phaseData={origin:structuredClone(s.observed.lastCleared)};
+  return s;
+ };
+
+ // 1. P7a surplus voucher: Grabber ($10) at $56 ($31 over $25 cap) buys directly instead of compare stall.
+ const sGrabber=makeFallbackShop(4,'small',56);
+ sGrabber.observed.jokers=known([freshJokerInstance('mad','j-mad','base',sGrabber)]);
+ sGrabber.observed.shop=known({
+  ...stock,
+  voucherOffers:[{offerId:'v-grab',catalogId:'v_grabber',price:known(10)}],
+ });
+ const rGrab=assessRunWithShopPlans(sGrabber);
+ assert.equal(rGrab.shop?.kind,'plan');
+ if(rGrab.shop?.kind==='plan'){
+  assert.match(rGrab.shop.title,/Compra (Agarrador|Grabber)/i);
+  assert.equal(rGrab.shop.moneyAfter,46);
+  assert.deepEqual(rGrab.shop.visiblePurchase,{offerId:'v-grab',kind:'voucher'});
+ }
+
+ // 2. Full-slot swap without truncation bias: sells Egg (Tier 0, index 2) instead of Abstract Joker (Tier 1, index 0).
+ const sEggSwap=makeFallbackShop(5,'big',42);
+ const egg=freshJokerInstance('egg','j-egg','base',sEggSwap);
+ egg.sellValue=known(15);
+ sEggSwap.observed.jokers=known([
+  freshJokerInstance('abstract_joker','j-abs','base',sEggSwap),
+  freshJokerInstance('banner','j-ban','base',sEggSwap),
+  egg,
+  freshJokerInstance('fortune_teller','j-ft','base',sEggSwap),
+  freshJokerInstance('jolly','j-jol','base',sEggSwap),
+ ]);
+ sEggSwap.observed.shop=known({...stock,cardOffers:[offer('ramen',6)]});
+ const rSwap=assessRunWithShopPlans(sEggSwap);
+ assert.equal(rSwap.shop?.kind,'plan');
+ if(rSwap.shop?.kind==='plan'){
+  assert.equal(rSwap.shop.title,'Vende Egg → Compra Ramen');
+ }
+
+ // 3. P7b with 5/5 full slots skips Buffoon Pack ($4) in surplus and falls through to $5 reroll.
+ const sFullBuffoon=makeFallbackShop(4,'big',42);
+ sFullBuffoon.observed.jokers=known([
+  freshJokerInstance('red_card','j-1','base',sFullBuffoon),
+  freshJokerInstance('blue_joker','j-2','base',sFullBuffoon),
+  freshJokerInstance('constellation','j-3','base',sFullBuffoon),
+  freshJokerInstance('campfire','j-4','base',sFullBuffoon),
+  freshJokerInstance('ramen','j-5','base',sFullBuffoon),
+ ]);
+ assert.equal(sFullBuffoon.observed.jokerContext?.status,'known');
+ sFullBuffoon.observed.jokerContext.value.visibleRerollCost=known(5);
+ sFullBuffoon.observed.jokerContext.value.rerollCost=known(5);
+ sFullBuffoon.observed.shop=known({
+  ...stock,
+  cardOffers:[offer('joker',2)],
+  packOffers:[{offerId:'buf-full',catalogId:'buffoon-normal',price:known(4)}],
+ });
+ const rFullBuf=assessRunWithShopPlans(sFullBuffoon);
+ assert.equal(rFullBuf.shop?.kind,'reroll');
+
+ // 4. P7b with Stencil owned skips non-Tier-3 flat jokers so Stencil XMult isn't lowered.
+ const sStencil=makeFallbackShop(3,'big',40);
+ sStencil.observed.jokers=known([freshJokerInstance('stencil','j-sten','base',sStencil)]);
+ assert.equal(sStencil.observed.jokerContext?.status,'known');
+ sStencil.observed.jokerContext.value.visibleRerollCost=known(5);
+ sStencil.observed.jokerContext.value.rerollCost=known(5);
+ sStencil.observed.shop=known({...stock,cardOffers:[offer('jolly',3)]});
+ const rStencil=assessRunWithShopPlans(sStencil);
+ assert.equal(rStencil.shop?.kind,'reroll');
 });

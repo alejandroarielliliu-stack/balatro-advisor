@@ -297,4 +297,12 @@ test('pack-ev Spectral & Standard: Spectral strong early/surplus & blocked at An
  const holoEv=bestPackEvRecommendation(stdHolo,{simulated:true,baseStable:true});
  assert.equal(holoEv?.offerId,'std-mega');
  assert.match(holoEv!.reason,/Holograma.*\+0\.5x/);
+
+ // Late game (Ante 8 with full 5/5 jokers, even in fallback/non-boss shop with huge surplus): Spectral Pack must NOT be strong.
+ const specAnte8Full=shopState({
+  money:97,ante:8,originKind:'boss',nextKind:'small',
+  jokers:['golden_joker','supernova','steel_joker','photograph','ramen'],
+  packOffers:[{offerId:'spec-late',catalogId:'spectral-normal',price:known(4)}],
+ });
+ assert.equal(bestPackEvRecommendation(specAnte8Full,{simulated:false}),null);
 });
