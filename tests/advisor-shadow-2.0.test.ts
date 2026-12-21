@@ -1,0 +1,213 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { parseState } from '../src/state/validation.js';
+import type { CurrentShopOffer, GameStateV02, JokerInstance } from '../src/state/model.js';
+import { estimatePartialRunScore } from '../src/advisor/partial-score-proxy.js';
+import { generateShopCandidates } from '../src/advisor/candidate-generator.js';
+import { assessShopShadow, SHADOW_POLICY_VERSION } from '../src/advisor/utility-policy.js';
+import { known, success } from './helpers.js';
+
+const unknown = (reason: string) => ({ status: 'unknown', reason } as const);
+
+function makeShopState(opts: {
+  ante?: number;
+  money?: number;
+  jokers?: JokerInstance[];
+  deckUnknown?: boolean;
+  nextKind?: 'small' | 'big' | 'boss';
+  nextTarget?: number;
+  bossTarget?: number;
+  bossId?: string;
+  cardOffers?: CurrentShopOffer[];
+  packOffers?: NonNullable<Extract<GameStateV02['observed']['shop'], { status: 'known' }>['value']['packOffers']>;
+  voucherOffers?: NonNullable<Extract<GameStateV02['observed']['shop'], { status: 'known' }>['value']['voucherOffers']>;
+  rerollCost?: number;
+}): GameStateV02 {
+  const base = success(parseState(readFileSync(new URL('../../examples/shop-purchase.json', import.meta.url), 'utf8'))) as GameStateV02;
+  const ante = opts.ante ?? 2;
+  const nextKind = opts.nextKind ?? 'boss';
+  base.phase = 'shop';
+  base.phaseData = { origin: known({ ante, kind: nextKind === 'boss' ? 'big' : 'small' }) };
+  base.observed.money = known(opts.money ?? 28);
+  base.observed.jokers = known(opts.jokers ?? []);
+  if (opts.deckUnknown !== false) {
+    base.observed.deck = unknown('Mazo modificado no reconstruido.');
+  }
+  base.observed.nextBlind = known({
+    ante,
+    kind: nextKind,
+    bossId: known(nextKind === 'boss' ? (opts.bossId ?? 'the_hook') : 'none'),
+    target: known(opts.nextTarget ?? (ante === 2 ? 1600 : 10000)),
+    reward: known(nextKind === 'boss' ? 5 : 4),
+  });
+  base.observed.visibleBoss = known({
+    ante,
+    kind: 'boss',
+    bossId: known(opts.bossId ?? 'the_hook'),
+    target: known(opts.bossTarget ?? (ante === 2 ? 1600 : 15000)),
+    reward: known(5),
+  });
+  base.observed.outOfScope = known({ vouchers: [], consumables: [], pendingTags: [], otherModifiers: [] });
+  base.observed.jokerContext = known({
+    consumables: known([]),
+    consumableSlots: known(2),
+    rerollCost: known(opts.rerollCost ?? 5),
+    visibleRerollCost: known(opts.rerollCost ?? 5),
+    blindsSkipped: known(0),
+    tarotsUsed: known(0),
+    planetsUsed: known([]),
+  });
+  base.observed.shop = known({
+    shopId: 'shop-test-1',
+    cardOffers: opts.cardOffers ?? [],
+    voucherOffers: opts.voucherOffers ?? [],
+    packOffers: opts.packOffers ?? [],
+    ignoredOtherOffers: [],
+  });
+  return base;
+}
+
+function mkJoker(id: string, catalogId: string, sell = 2, counters: JokerInstance['counters'] = {}): JokerInstance {
+  return {
+    instanceId: id,
+    catalogId,
+    edition: known('base'),
+    stickers: known([]),
+    sellValue: known(sell),
+    counters,
+  };
+}
+
+test('Fase 2.0 WHITE5B2: Vampire X1.0 + Mail-In Rebate detecta crisis de supervivencia y compra +Mult inmediato', () => {
+  const state = makeShopState({
+    ante: 2,
+    money: 28,
+    nextKind: 'boss',
+    nextTarget: 1600,
+    bossTarget: 1600,
+    jokers: [
+      mkJoker('j-1', 'vampire', 3, { x100: unknown('contador no expuesto') }),
+      mkJoker('j-2', 'mail', 2),
+    ],
+    cardOffers: [
+      { offerId: 'o-abstract', catalogId: 'abstract_joker', label: 'Abstract Joker', kind: 'joker', price: known(4), edition: known('base'), stickers: known([]) },
+    ],
+  });
+  const before = structuredClone(state);
+  const proxy = estimatePartialRunScore(state);
+  assert.equal(proxy.deckAssumed, 'unknown_conservative');
+  assert.equal(proxy.composition.activeFlatMult, 0);
+  assert.equal(proxy.composition.dormantXMultCount, 1);
+  assert.ok(proxy.logScoreToBoss < 0, `Debe detectar déficit vs jefe 1600 (log=${proxy.logScoreToBoss})`);
+
+  const res = assessShopShadow(state);
+  assert.equal(res.policyVersion, SHADOW_POLICY_VERSION);
+  assert.equal(res.regime, 'survival');
+  assert.equal(res.shop.kind, 'buy');
+  if (res.shop.kind === 'buy') assert.equal(res.shop.offerId, 'o-abstract');
+  assert.ok(res.elapsedMs < 50, `Latencia excesiva: ${res.elapsedMs}ms`);
+  assert.deepEqual(state, before, 'Nunca debe mutar el estado observado.');
+});
+
+test('Fase 2.0 WHITE5A1: 5/5 puros xMult sin +Mult base reemplaza Campfire X1.0 por +Mult plano', () => {
+  const state = makeShopState({
+    ante: 5,
+    money: 24,
+    nextKind: 'boss',
+    nextTarget: 22000,
+    bossTarget: 22000,
+    jokers: [
+      mkJoker('j-1', 'stencil', 4),
+      mkJoker('j-2', 'photograph', 2),
+      mkJoker('j-3', 'campfire', 4, { x100: known(100) }),
+      mkJoker('j-4', 'card_sharp', 3),
+      mkJoker('j-5', 'hologram', 3, { x100: known(100) }),
+    ],
+    cardOffers: [
+      { offerId: 'o-gros', catalogId: 'gros_michel', label: 'Gros Michel', kind: 'joker', price: known(5), edition: known('base'), stickers: known([]) },
+    ],
+  });
+  const res = assessShopShadow(state);
+  assert.equal(res.regime, 'survival');
+  assert.equal(res.selectedAction.kind, 'swap_joker');
+  assert.equal(res.selectedAction.offerId, 'o-gros');
+  assert.equal(res.shop.kind, 'plan');
+  assert.match(res.shop.kind === 'plan' ? res.shop.title : '', /^Vende .* → Compra Gros Michel$/);
+});
+
+test('Fase 2.0: Hermit +$17, Hologram + naipe $1, Astronomer con sobre gratis y rechazo de Spectral tardío 5/5', () => {
+  // 1. The Hermit ($3) with $20 -> +$14 net immediate cash beats hold.
+  const hermitState = makeShopState({
+    ante: 3, money: 20, nextKind: 'small', nextTarget: 2000, bossTarget: 4000,
+    jokers: [mkJoker('j-1', 'abstract_joker', 2), mkJoker('j-2', 'gros_michel', 2)],
+    cardOffers: [
+      { offerId: 'o-hermit', catalogId: 'c_hermit', label: 'The Hermit', kind: 'unsupported', price: known(3), edition: known('base'), stickers: known([]) },
+    ],
+  });
+  const hermitRes = assessShopShadow(hermitState);
+  assert.equal(hermitRes.selectedAction.kind, 'buy_use_tarot');
+  assert.equal(hermitRes.selectedAction.offerId, 'o-hermit');
+
+  // 2. Hologram + $1 Magic Trick playing card beats $5 reroll.
+  const holoState = makeShopState({
+    ante: 4, money: 32, nextKind: 'small', nextTarget: 5000, bossTarget: 10000,
+    jokers: [
+      mkJoker('j-1', 'hologram', 4, { x100: known(200) }),
+      mkJoker('j-2', 'gros_michel', 2),
+      mkJoker('j-3', 'blue_joker', 2),
+    ],
+    cardOffers: [
+      { offerId: 'o-card', catalogId: 'S_A', label: 'Ace of Spades', kind: 'unsupported', price: known(1), edition: known('base'), stickers: known([]) },
+    ],
+  });
+  const holoRes = assessShopShadow(holoState);
+  assert.equal(holoRes.selectedAction.kind, 'buy_playing_card');
+
+  // 3. Astronomer with free pack claims free pack instead of selling Astronomer.
+  const astroState = makeShopState({
+    ante: 3, money: 19, nextKind: 'small', nextTarget: 2000, bossTarget: 4000,
+    jokers: [mkJoker('j-astro', 'astronomer', 4), mkJoker('j-m', 'gros_michel', 2)],
+    packOffers: [{ offerId: 'p-free', catalogId: 'celestial_normal', price: known(0) }],
+  });
+  const astroRes = assessShopShadow(astroState);
+  assert.equal(astroRes.selectedAction.kind, 'open_pack');
+  assert.equal(astroRes.shop.kind, 'pack');
+  if (astroRes.shop.kind === 'pack') assert.equal(astroRes.shop.free, true);
+
+  // 4. Ante 7 with 5/5 slots does NOT open paid Spectral Pack.
+  const lateSpecState = makeShopState({
+    ante: 7, money: 34, nextKind: 'big', nextTarget: 52500, bossTarget: 70000,
+    jokers: [
+      mkJoker('j-1', 'gros_michel', 2),
+      mkJoker('j-2', 'blue_joker', 2),
+      mkJoker('j-3', 'cavendish', 2),
+      mkJoker('j-4', 'card_sharp', 3),
+      mkJoker('j-5', 'hologram', 4, { x100: known(300) }),
+    ],
+    packOffers: [{ offerId: 'p-spec', catalogId: 'spectral_normal', price: known(4) }],
+  });
+  const candidates = generateShopCandidates(lateSpecState);
+  assert.ok(candidates.some(c => c.action.kind === 'open_pack'));
+  const lateSpecRes = assessShopShadow(lateSpecState);
+  assert.notEqual(lateSpecRes.selectedAction.offerId, 'p-spec');
+
+  // 5. H1 epistemic protection: never swap an owned unknown-counter scaling Joker (Red Card / Constellation) for a flat/decaying Joker.
+  const unknownScalerState = makeShopState({
+    ante: 4, money: 25, nextKind: 'big', nextTarget: 7500, bossTarget: 10000,
+    jokers: [
+      mkJoker('j-1', 'red_card', 2, { mult: unknown('no expuesto') }),
+      mkJoker('j-2', 'constellation', 3, { x100: unknown('no expuesto') }),
+      mkJoker('j-3', 'blue_joker', 2),
+      mkJoker('j-4', 'photograph', 2),
+      mkJoker('j-5', 'card_sharp', 3),
+    ],
+    cardOffers: [
+      { offerId: 'o-popcorn', catalogId: 'popcorn', label: 'Popcorn', kind: 'joker', price: known(5), edition: known('base'), stickers: known([]) },
+      { offerId: 'o-fist', catalogId: 'raised_fist', label: 'Raised Fist', kind: 'joker', price: known(5), edition: known('base'), stickers: known([]) },
+    ],
+  });
+  const scalerRes = assessShopShadow(unknownScalerState);
+  assert.notEqual(scalerRes.selectedAction.sellInstanceId, 'j-1');
+  assert.notEqual(scalerRes.selectedAction.sellInstanceId, 'j-2');
+});
