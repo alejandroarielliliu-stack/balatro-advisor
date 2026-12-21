@@ -34,7 +34,8 @@ import {
 import {UTILITY_MODEL_V2_1_BT} from './models/utility-v2.1-bt.js';
 import {estimatePartialRunScore} from './partial-score-proxy.js';
 import type {PartialScoreProxyEstimate} from './partial-score-proxy.js';
-import {assessShopShadow} from './utility-policy.js';
+import {assessShopWithSelectiveSim,SELECTIVE_SIM_BUDGET_MS} from './selective-sim.js';
+import type {SelectiveEstimateFn} from './selective-sim.js';
 import type {StrategicRegime} from './decision-contract.js';
 import type {ShopRecommendation} from './shop-fallback.js';
 export {projectEconomicHorizon} from './shop-fallback.js';
@@ -46,6 +47,7 @@ export const ACTIVE_SHOP_ENGINE:ShopDiagnosisEngine='utility-2.1-bt';
 export const ACTIVE_SHOP_POLICY_VERSION='utility-2.1-bt';
 export type RunPriority='survival'|'consistency'|'economy'|'scaling'|'optimization';
 type Samples=32|64|128;
+type CacheSamples=8|16|32|64|128;
 type Estimate=Extract<BlindSurvivalEstimate,{status:'estimated'}>;
 
 export interface RoundDiagnosis {
@@ -90,7 +92,7 @@ export interface RunAssessment {
  shopComparison?:ShopPlanComparison;
 }
 
-type EstimateRound=(state:GameStateV02,options:{sampling:'comparison';comparisonSamples:Samples;enteringFromShop:boolean;bossSale?:string})=>BlindSurvivalEstimate;
+type EstimateRound=(state:GameStateV02,options:{sampling:'comparison';comparisonSamples:Samples;enteringFromShop:boolean;bossSale?:string;deadlineMs?:number})=>BlindSurvivalEstimate;
 type Candidate={kind:'hold';state:GameStateV02}|{kind:'joker'|'voucher';offerId:string;state:GameStateV02};
 type RoundRating={candidate:{state:GameStateV02};estimate:Estimate;metrics:RoundDiagnosis};
 type Evaluated=RoundRating&{candidate:Candidate};
@@ -1005,8 +1007,17 @@ export function assessRunWithActiveShopPolicy(
    shopComparison:{plans:[],reveals,pending:limitations,incomplete:true,threatLabel:null,preferred:null},
   };
  }
- const shadow=assessShopShadow(state,{model:UTILITY_MODEL_V2_1_BT,objective});
- const limitations:string[]=['Modelo estratégico utility-2.1-bt (evaluación analítica H1/H2).'];
+ const simBudget=Math.min(SELECTIVE_SIM_BUDGET_MS,Math.max(0,timeBudgetMs));
+ const shadow=assessShopWithSelectiveSim(state,{
+  model:UTILITY_MODEL_V2_1_BT,
+  objective,
+  selectiveSim:{estimate:estimate as SelectiveEstimateFn,budgetMs:simBudget},
+ });
+ const limitations:string[]=[
+  shadow.selectiveSim.simByActionId
+   ?`Modelo estratégico utility-2.1-bt con simulación selectiva (${shadow.selectiveSim.simulatedActionIds.length} opciones en ${shadow.selectiveSim.elapsedMs} ms).`
+   :'Modelo estratégico utility-2.1-bt (evaluación analítica H1/H2).',
+ ];
  if(shadow.shop.kind==='pack'&&shadow.shop.basis==='pool_ev'){
   limitations.push('El contenido del sobre cerrado sigue siendo desconocido; la sugerencia se basa en probabilidades del catálogo base 1.0.1o.');
  }
@@ -1023,20 +1034,23 @@ export function assessRunWithActiveShopPolicy(
 /** The scoring cache is separate from the offer list. Preserve the original
  * facts in the key when they carry information about engine coverage. */
 export function cachedRunEstimator():EstimateRound {
- const cache=new Map<string,Map<Samples,BlindSurvivalEstimate>>();
- return (state,options)=>{
+ const cache=new Map<string,Map<CacheSamples,BlindSurvivalEstimate>>();
+ return ((state:GameStateV02,options:{sampling:'comparison';comparisonSamples:CacheSamples;enteringFromShop:boolean;bossSale?:string;deadlineMs?:number})=>{
   const {shop:_offers,...observed}=state.observed;
   const key=JSON.stringify(canonical([RUN_DIAGNOSIS_POLICY,state.rulesetId,state.schemaVersion,state.phase,observed,options.enteringFromShop,options.bossSale??null]));
-  const series=cache.get(key)??new Map<Samples,BlindSurvivalEstimate>();
+  const series=cache.get(key)??new Map<CacheSamples,BlindSurvivalEstimate>();
   const saved=series.get(options.comparisonSamples);
   if(saved)return saved;
   // Each comparison batch starts with the same deterministic draws, so an
   // earlier batch is a valid prefix and does not need to be simulated again.
-  const prefix=([128,64,32] as const).map(samples=>series.get(samples)).find(estimate=>estimate?.status==='estimated');
+  const prefix=([128,64,32,16,8] as const).map(samples=>series.get(samples)).find(estimate=>estimate?.status==='estimated');
   const result=estimateBlindSurvival(state,options,prefix?.trials);
-  series.set(options.comparisonSamples,result);
-  cache.set(key,series);
-  if(cache.size>24)cache.delete(cache.keys().next().value!);
+  // Never poison the cache with an early deadline timeout from bounded selective simulation.
+  if(result.status==='estimated'||options.deadlineMs===undefined){
+   series.set(options.comparisonSamples,result);
+   cache.set(key,series);
+   if(cache.size>24)cache.delete(cache.keys().next().value!);
+  }
   return result;
- };
+ }) as EstimateRound;
 }

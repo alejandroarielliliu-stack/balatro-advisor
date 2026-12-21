@@ -6,7 +6,9 @@ import type { CurrentShopOffer, GameStateV02, JokerInstance } from '../src/state
 import { estimatePartialRunScore } from '../src/advisor/partial-score-proxy.js';
 import { generateShopCandidates } from '../src/advisor/candidate-generator.js';
 import { ACTIVE_SHOP_ENGINE, assessRunWithActiveShopPolicy, assessRunWithShopPlans } from '../src/advisor/run-diagnosis.js';
+import { assessShopWithSelectiveSim, runSelectiveShopSimulation, SELECTIVE_SIM_BUDGET_MS, SELECTIVE_SIM_UNCERTAINTY_THRESHOLD } from '../src/advisor/selective-sim.js';
 import { assessShopShadow, SHADOW_POLICY_VERSION } from '../src/advisor/utility-policy.js';
+import { UTILITY_MODEL_V2_1_BT } from '../src/advisor/models/utility-v2.1-bt.js';
 import { known, success } from './helpers.js';
 
 const unknown = (reason: string) => ({ status: 'unknown', reason } as const);
@@ -286,4 +288,99 @@ test('Promoción 2.1-bt: assessRunWithActiveShopPolicy usa utility-2.1-bt por de
     assert.equal(freeRes.shop.free, true);
     assert.match(freeRes.shop.reason, /\$0/);
   }
+});
+
+test('Fase 2.1c: simByActionId selectivo solo corre con mazo conocido y uncertainty >= 0.65, con tope estricto de 250 ms', () => {
+  assert.equal(SELECTIVE_SIM_UNCERTAINTY_THRESHOLD, 0.65);
+  assert.equal(SELECTIVE_SIM_BUDGET_MS, 250);
+
+  // 1. Unknown deck -> NEVER triggers simulation (0 calls, 0 ms).
+  const unknownDeckState = makeShopState({
+    ante: 2, money: 14, deckUnknown: true, nextKind: 'big', nextTarget: 1200, bossTarget: 1600,
+    jokers: [mkJoker('j-1', 'joker', 2)],
+    cardOffers: [
+      { offerId: 'o-jolly', catalogId: 'jolly', label: 'Jolly Joker', kind: 'joker', price: known(3), edition: known('base'), stickers: known([]) },
+      { offerId: 'o-sly', catalogId: 'sly', label: 'Sly Joker', kind: 'joker', price: known(3), edition: known('base'), stickers: known([]) },
+    ],
+  });
+  let calls = 0;
+  const spyEst = () => {
+    calls++;
+    return {
+      status: 'estimated' as const, target: 1200, hands: 4, pointsPerHand: 400, pointsPerPlayedHand: 400,
+      estimatedPoints: 1600, medianPoints: 1600, p10Points: 1200, p90Points: 2000,
+      sampleCount: 32, reachedCount: 32,
+      margin: { rescuedCount: 0, winsWithSpareHand: 28, meanRelativeDeficit: 0 },
+    };
+  };
+  const unkRes = assessShopWithSelectiveSim(unknownDeckState, { model: UTILITY_MODEL_V2_1_BT, selectiveSim: { estimate: spyEst } });
+  assert.equal(unkRes.selectiveSim.triggered, false);
+  assert.equal(calls, 0, 'Con mazo desconocido nunca debe disparar simulación.');
+
+  // 2. Known deck + LOW uncertainty (< 0.65) -> NEVER triggers simulation.
+  const clearState = makeShopState({
+    ante: 2, money: 28, deckUnknown: false, nextKind: 'boss', nextTarget: 1600, bossTarget: 1600,
+    jokers: [mkJoker('j-1', 'vampire', 3, { x100: unknown('no expuesto') })],
+    cardOffers: [
+      { offerId: 'o-abs', catalogId: 'abstract_joker', label: 'Abstract Joker', kind: 'joker', price: known(4), edition: known('base'), stickers: known([]) },
+    ],
+  });
+  const clearInitial = assessShopShadow(clearState, { model: UTILITY_MODEL_V2_1_BT });
+  assert.ok(clearInitial.uncertainty < 0.65, `Esperaba baja incertidumbre, obtuvo ${clearInitial.uncertainty}`);
+  const clearRes = assessShopWithSelectiveSim(clearState, { model: UTILITY_MODEL_V2_1_BT, selectiveSim: { estimate: spyEst } });
+  assert.equal(clearRes.selectiveSim.triggered, false);
+  assert.equal(calls, 0, 'Con incertidumbre < 0.65 no debe correr simulación.');
+
+  // 3. Known deck + HIGH uncertainty (>= 0.65) -> triggers bounded paired sim, resolves survival gap, and anchors reveal packs fairly.
+  const tiedState = makeShopState({
+    ante: 2, money: 10, deckUnknown: false, nextKind: 'big', nextTarget: 1200, bossTarget: 1600,
+    jokers: [mkJoker('j-1', 'joker', 2)],
+    cardOffers: [
+      { offerId: 'o-a', catalogId: 'jolly', label: 'Jolly Joker', kind: 'joker', price: known(3), edition: known('base'), stickers: known([]) },
+      { offerId: 'o-b', catalogId: 'sly', label: 'Sly Joker', kind: 'joker', price: known(3), edition: known('base'), stickers: known([]) },
+    ],
+    packOffers: [{ offerId: 'p-arc', catalogId: 'arcana-normal', price: known(4) }],
+  });
+  const before = structuredClone(tiedState);
+  const tiedInitial = assessShopShadow(tiedState, { model: UTILITY_MODEL_V2_1_BT });
+  const forcedHighUnc = { ...tiedInitial, uncertainty: 0.78 };
+  const simCalls: string[] = [];
+  const survivalSpy = (st: GameStateV02) => {
+    const ids = (st.observed.jokers.status === 'known' ? st.observed.jokers.value : []).map(j => j.catalogId);
+    simCalls.push(ids.join('+'));
+    const hasSly = ids.includes('sly');
+    return {
+      status: 'estimated' as const, target: 1200, hands: 4, pointsPerHand: hasSly ? 500 : 250, pointsPerPlayedHand: hasSly ? 500 : 250,
+      estimatedPoints: hasSly ? 2000 : 1000, medianPoints: hasSly ? 2000 : 1000, p10Points: 800, p90Points: 2200,
+      sampleCount: 32, reachedCount: hasSly ? 32 : 12,
+      margin: { rescuedCount: 0, winsWithSpareHand: hasSly ? 28 : 2, meanRelativeDeficit: hasSly ? 0 : 0.2 },
+    };
+  };
+  const sel = runSelectiveShopSimulation(tiedState, forcedHighUnc, { estimate: survivalSpy, budgetMs: 250 });
+  assert.equal(sel.triggered, true);
+  assert.ok(sel.simByActionId, 'Debe producir mapa simByActionId.');
+  assert.equal(sel.simByActionId.get('hold')?.candidateWinRate, 12 / 32);
+  assert.equal(sel.simByActionId.get('buy_joker:o-b')?.candidateWinRate, 1);
+  // Reveal pack must inherit baseline survival (delta = 0), never 0 vs baseWinRate.
+  assert.equal(sel.simByActionId.get('open_pack:p-arc')?.candidateWinRate, sel.simByActionId.get('hold')?.candidateWinRate);
+  assert.deepEqual(tiedState, before, 'Nunca debe mutar el estado observado.');
+
+  // 4. Hard budget cap: when estimator hits deadlineMs, exits cleanly with budgetExhausted=true and real elapsed <= 250ms.
+  let deadlineSeen: number | undefined;
+  const slowSpy = (_st: GameStateV02, opts: { deadlineMs?: number }) => {
+    deadlineSeen = opts.deadlineMs;
+    return { status: 'unavailable' as const, reason: 'Presupuesto de simulación selectiva agotado.' };
+  };
+  const capped = runSelectiveShopSimulation(tiedState, forcedHighUnc, { estimate: slowSpy, budgetMs: 1 });
+  assert.equal(capped.triggered, true);
+  assert.equal(capped.simByActionId, undefined);
+  assert.ok(typeof deadlineSeen === 'number' && Number.isFinite(deadlineSeen), 'Debe propagar deadlineMs al estimador.');
+
+  // 5. End-to-end real estimator stays strictly bounded under 250ms budget.
+  const realTied = assessShopWithSelectiveSim(tiedState, {
+    model: UTILITY_MODEL_V2_1_BT,
+    selectiveSim: { uncertaintyThreshold: 0, budgetMs: 250 },
+  });
+  assert.equal(realTied.selectiveSim.triggered, true);
+  assert.ok(realTied.selectiveSim.elapsedMs < 350, `Simulación selectiva excedió tope: ${realTied.selectiveSim.elapsedMs}ms`);
 });

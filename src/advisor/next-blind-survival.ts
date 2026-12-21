@@ -40,10 +40,12 @@ export type BlindSurvivalEstimate={status:'estimated';target:number;hands:number
 
 export interface BlindSurvivalOptions {
  sampling?:'adaptive'|'comparison';
- comparisonSamples?:32|64|128;
+ comparisonSamples?:8|16|32|64|128;
  enteringFromShop?:boolean;
  /** Optional projected Luchador sale just after entering a known boss. */
  bossSale?:string;
+ /** Optional hard wall-clock deadline (`performance.now()` ms) for bounded selective simulation. */
+ deadlineMs?:number;
 }
 
 const samples=8,initialAdaptiveSamples=32,maxAdaptiveSamples=128,maxHandSize=10,maxActions=18;
@@ -261,7 +263,7 @@ function rankPlays(round:RoundState,candidates:readonly Candidate[],hookOrders:r
      handsRemaining:round.handsLeft-1,handsUsed:round.initialHands-round.handsLeft,
      discardsUsed:round.initialDiscards-round.discardsLeft,roundInitialHands:round.initialHands,
      roundInitialDiscards:round.initialDiscards,generatedHandIds:round.generatedHandIds,
-     capacityOverflow:round.capacityOverflow,roundPlayedHands:round.playedHandTypes??[],choices},[],()=>{});
+     capacityOverflow:round.capacityOverflow,roundPlayedHands:round.playedHandTypes??[],choices},[],()=>{},false,true);
     expectedScore=hand.score;
    }
    const otherSize=best?.hand.playedCardIds.length??0;
@@ -468,6 +470,9 @@ export function estimateBlindSurvival(state:GameStateV02,options:BlindSurvivalOp
  const totals=trials.map(trial=>trial.score);
  const comparisonCards=comparison?cards.map(card=>({id:card.instanceId,seed:cardSeed(card.instanceId)})):null;
  for(let trial=trials.length;trial<sampleLimit;trial++){
+  if(options.deadlineMs!==undefined&&performance.now()>=options.deadlineMs){
+   return unavailable('Presupuesto de simulación selectiva agotado.');
+  }
   const order=comparisonCards?comparisonDeckOrder(comparisonCards,trial):shuffledDeck(cards,trial);
   const started=beginRound(state,order.slice(0,initialSize),{enteringFromShop:options.enteringFromShop??false});
   if(!started.ok)return unavailable(started.errors[0]!.message);
@@ -488,6 +493,9 @@ export function estimateBlindSurvival(state:GameStateV02,options:BlindSurvivalOp
    return unavailable('El objetivo o los recursos cambian entre rondas o exceden el límite de la estimación.');
   const faceDown=new Set<string>(blind.boss==='the_house'?round.hand:[]);
   for(let action=0;round.status==='active'&&round.hand.length&&action<maxActions;action++){
+   if(options.deadlineMs!==undefined&&performance.now()>=options.deadlineMs){
+    return unavailable('Presupuesto de simulación selectiva agotado.');
+   }
    const boss=blindInfo(round.game).boss;
    if(boss!=='the_house'&&faceDown.size)faceDown.clear();
    const maxAllowedHand=boss==='the_serpent'?20:maxHandSize;

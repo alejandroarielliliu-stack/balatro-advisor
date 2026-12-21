@@ -95,7 +95,7 @@ function applyObservatory(items: readonly Consumable[], hand: HandId, mult: numb
   return mult;
 }
 
-export function scoreInternal(original: GameState, input: HandInput, trace: Trace[], use: (id: string) => void, hookDiscardResolved=false): HandScore {
+export function scoreInternal(original: GameState, input: HandInput, trace: Trace[], use: (id: string) => void, hookDiscardResolved=false, skipReferenceCheck=false): HandScore {
   if (!input || typeof input !== 'object') fail('$hand', 'invalid_hand', 'Falta la mano concreta y sus descartes restantes.');
   const state=structuredClone(original),moneyBefore=state.observed.money.status==='known'?state.observed.money.value:undefined;
   const checkedChoices=validateEffectChoices(input.choices??[]);if(!checkedChoices.ok){const e=checkedChoices.errors[0]!;fail(e.path,e.code,e.message);}
@@ -327,7 +327,7 @@ export function scoreInternal(original: GameState, input: HandInput, trace: Trac
   ({chips,mult}=finalScoringFactors(state,chips,mult,trace,use));
   let score = safe(Math.floor(scalar(chips * mult)));
   // El adaptador de referencia siempre se construye con Observatory:false.
-  const reference = observatory ? undefined : verifyOrScoreEfhiii(original, input);
+  const reference = observatory || skipReferenceCheck ? undefined : verifyOrScoreEfhiii(original, input);
   if(reference?.supported&&reference.score!==undefined){const local=score;if(reference.score===local){score=reference.score;trace.push({ruleId:'jokers.full',label:'Cálculo efhiii · coincidencia con desglose local',values:{score,source:reference.source}});}else trace.push({ruleId:'jokers.full',label:'Discrepancia efhiii: se conserva el cálculo contrastado con la fuente local',values:{local,efhiii:reference.score,source:reference.source}});}
   restoreDebuffs();
   trace.push({ ruleId: 'score.base', label: 'Fichas × Mult', values: { chips, mult, score } });
