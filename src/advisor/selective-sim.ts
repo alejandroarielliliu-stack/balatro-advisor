@@ -1,4 +1,5 @@
 import type {GameStateV02} from '../state/model.js';
+import {estimateFastBlindMc,FAST_BLIND_MC_DEFAULT_SAMPLES} from './fast-blind-mc.js';
 import {estimateBlindSurvival} from './next-blind-survival.js';
 import type {BlindSurvivalEstimate,BlindSurvivalOptions} from './next-blind-survival.js';
 import {projectUpcomingRound} from './shop-joker-survival.js';
@@ -10,6 +11,11 @@ export const SELECTIVE_SIM_UNCERTAINTY_THRESHOLD=0.65;
 export const SELECTIVE_SIM_BUDGET_MS=250;
 export const SELECTIVE_SIM_SAMPLES=8 as const;
 export const SELECTIVE_SIM_MAX_CANDIDATES=3;
+export const FAST_MC_SELECTIVE_SAMPLES=FAST_BLIND_MC_DEFAULT_SAMPLES;
+export const FAST_MC_SELECTIVE_MAX_CANDIDATES=4;
+export const FAST_MC_SELECTIVE_BUDGET_MS=60;
+
+export type SelectiveSimEngine='legacy'|'fast-mc';
 
 export type SelectiveEstimateFn=(
  state:GameStateV02,
@@ -17,6 +23,7 @@ export type SelectiveEstimateFn=(
 )=>BlindSurvivalEstimate;
 
 export interface SelectiveSimOptions {
+ engine?:SelectiveSimEngine|undefined;
  estimate?:SelectiveEstimateFn|undefined;
  uncertaintyThreshold?:number|undefined;
  budgetMs?:number|undefined;
@@ -55,10 +62,11 @@ export function runSelectiveShopSimulation(
  initial:ShadowShopAssessment,
  options:SelectiveSimOptions={},
 ):SelectiveSimResult {
- const threshold=options.uncertaintyThreshold??SELECTIVE_SIM_UNCERTAINTY_THRESHOLD;
- const budgetMs=options.budgetMs??SELECTIVE_SIM_BUDGET_MS;
- const maxCandidates=options.maxCandidates??SELECTIVE_SIM_MAX_CANDIDATES;
- const samples=options.samples??SELECTIVE_SIM_SAMPLES;
+ const isFastMc=options.engine==='fast-mc';
+ const threshold=options.uncertaintyThreshold??(isFastMc?0:SELECTIVE_SIM_UNCERTAINTY_THRESHOLD);
+ const budgetMs=options.budgetMs??(isFastMc?FAST_MC_SELECTIVE_BUDGET_MS:SELECTIVE_SIM_BUDGET_MS);
+ const maxCandidates=options.maxCandidates??(isFastMc?FAST_MC_SELECTIVE_MAX_CANDIDATES:SELECTIVE_SIM_MAX_CANDIDATES);
+ const samples=options.samples??(isFastMc?FAST_MC_SELECTIVE_SAMPLES:SELECTIVE_SIM_SAMPLES);
 
  if(state.observed.deck.status!=='known'||initial.uncertainty<threshold||budgetMs<=0){
   return {
@@ -73,28 +81,30 @@ export function runSelectiveShopSimulation(
 
  const started=performance.now();
  const deadlineMs=started+budgetMs;
- const estimate:SelectiveEstimateFn=options.estimate
-  ??((s,opts)=>estimateBlindSurvival(s,opts as BlindSurvivalOptions));
 
- const baseRound=projectUpcomingRound(state);
- if(typeof baseRound==='string'){
-  return {
-   triggered:true,
-   simByActionId:undefined,
-   simulatedActionIds:[],
-   baseWinRate:null,
-   elapsedMs:Number((performance.now()-started).toFixed(2)),
-   budgetExhausted:false,
-  };
- }
+ let baseRates:{winRate:number;spareHandRate:number};
+ const evaluateOne=(candState:GameStateV02):{winRate:number;spareHandRate:number}|null=>{
+  if(isFastMc&&!options.estimate){
+   const est=estimateFastBlindMc(candState,{samples,deadlineMs});
+   if(est.status!=='estimated')return null;
+   return {winRate:est.winProb,spareHandRate:est.spareHandRate};
+  }
+  const estimate:SelectiveEstimateFn=options.estimate
+   ??((s,opts)=>estimateBlindSurvival(s,opts as BlindSurvivalOptions));
+  const round=projectUpcomingRound(candState);
+  if(typeof round==='string')return null;
+  const est=estimate(round,{
+   sampling:'comparison',
+   comparisonSamples:samples as 8|16|32|64|128,
+   enteringFromShop:true,
+   deadlineMs,
+  });
+  if(est.status!=='estimated')return null;
+  return ratesFromEstimate(est);
+ };
 
- const baseEst=estimate(baseRound,{
-  sampling:'comparison',
-  comparisonSamples:samples,
-  enteringFromShop:true,
-  deadlineMs,
- });
- if(baseEst.status!=='estimated'){
+ const baseEval=evaluateOne(state);
+ if(!baseEval){
   return {
    triggered:true,
    simByActionId:undefined,
@@ -104,8 +114,8 @@ export function runSelectiveShopSimulation(
    budgetExhausted:performance.now()>=deadlineMs,
   };
  }
+ baseRates=baseEval;
 
- const baseRates=ratesFromEstimate(baseEst);
  const baseSignal:SimulationSignal={
   baseWinRate:baseRates.winRate,
   candidateWinRate:baseRates.winRate,
@@ -131,22 +141,14 @@ export function runSelectiveShopSimulation(
    budgetExhausted=true;
    break;
   }
-  const candRound=projectUpcomingRound(item.candidate.projectedState);
-  if(typeof candRound==='string')continue;
-  const candEst=estimate(candRound,{
-   sampling:'comparison',
-   comparisonSamples:samples,
-   enteringFromShop:true,
-   deadlineMs,
-  });
-  if(candEst.status!=='estimated'){
+  const candRates=evaluateOne(item.candidate.projectedState);
+  if(!candRates){
    if(performance.now()>=deadlineMs){
     budgetExhausted=true;
     break;
    }
    continue;
   }
-  const candRates=ratesFromEstimate(candEst);
   map.set(item.candidate.action.actionId,{
    baseWinRate:baseRates.winRate,
    candidateWinRate:candRates.winRate,
@@ -165,8 +167,8 @@ export function runSelectiveShopSimulation(
  };
 }
 
-/** Run `assessShopShadow` and, if H1 deck is known and uncertainty >= 0.65, refine
- * top close deterministic candidates with bounded paired simulation (<= 250 ms). */
+/** Run `assessShopShadow` and, if H1 deck is known and uncertainty >= threshold, refine
+ * top close deterministic candidates with bounded paired simulation. */
 export function assessShopWithSelectiveSim(
  state:GameStateV02,
  options:ShadowShopOptions&{selectiveSim?:SelectiveSimOptions|false|undefined}={},
@@ -195,9 +197,15 @@ export function assessShopWithSelectiveSim(
   };
  }
 
+ const useMcRegime=Boolean(options.mcRegime||(options.selectiveSim&&options.selectiveSim.engine==='fast-mc'));
+ const simCutoff=useMcRegime?0.65:0.85;
+ const simHold=selectiveSim.simByActionId.get('hold');
+ const packCtxUnchanged=Boolean(options.calibrated&&!options.packContext&&simHold&&simHold.baseWinRate>=simCutoff);
  const refined=assessShopShadow(state,{
   ...options,
   simByActionId:selectiveSim.simByActionId,
+  ...(useMcRegime?{mcRegime:true}:{}),
+  ...(packCtxUnchanged?{pregeneratedCandidates:initial.ranked.map(r=>r.candidate)}:{}),
  });
  return {
   ...refined,

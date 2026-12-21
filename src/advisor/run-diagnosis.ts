@@ -34,7 +34,10 @@ import {
 import {UTILITY_MODEL_V2_1_BT} from './models/utility-v2.1-bt.js';
 import {estimatePartialRunScore} from './partial-score-proxy.js';
 import type {PartialScoreProxyEstimate} from './partial-score-proxy.js';
-import {assessShopWithSelectiveSim,SELECTIVE_SIM_BUDGET_MS} from './selective-sim.js';
+import {
+ assessShopWithSelectiveSim,FAST_MC_SELECTIVE_BUDGET_MS,FAST_MC_SELECTIVE_MAX_CANDIDATES,FAST_MC_SELECTIVE_SAMPLES,
+ SELECTIVE_SIM_BUDGET_MS,
+} from './selective-sim.js';
 import type {SelectiveEstimateFn} from './selective-sim.js';
 import type {StrategicRegime} from './decision-contract.js';
 import type {ShopRecommendation} from './shop-fallback.js';
@@ -42,9 +45,10 @@ export {projectEconomicHorizon} from './shop-fallback.js';
 export type {ShopRecommendation} from './shop-fallback.js';
 
 export const RUN_DIAGNOSIS_POLICY='run-diagnosis-1.9';
-export type ShopDiagnosisEngine='utility-2.1-bt'|'legacy-1.9';
-export const ACTIVE_SHOP_ENGINE:ShopDiagnosisEngine='utility-2.1-bt';
-export const ACTIVE_SHOP_POLICY_VERSION='utility-2.1-bt';
+export const LEGACY_UTILITY_SHOP_POLICY_VERSION='utility-2.1-bt';
+export type ShopDiagnosisEngine='utility-2.1-mc'|'utility-2.1-bt'|'legacy-1.9';
+export const ACTIVE_SHOP_ENGINE:ShopDiagnosisEngine='utility-2.1-mc';
+export const ACTIVE_SHOP_POLICY_VERSION='utility-2.1-mc';
 export type RunPriority='survival'|'consistency'|'economy'|'scaling'|'optimization';
 type Samples=32|64|128;
 type CacheSamples=8|16|32|64|128;
@@ -982,9 +986,10 @@ function proxyPriority(state:GameStateV02,baseProxy:PartialScoreProxyEstimate,re
  return {priority:'optimization',reason:'Tu mesa actual mantiene margen estimado frente a la próxima ciega.'};
 }
 
-/** Active browser shop engine dispatcher. Defaults to the promoted `utility-2.1-bt`
- * model for shop states while keeping `run-diagnosis-1.9` selectable as a reproducible
- * fallback (`engine: 'legacy-1.9'`) and for non-shop states. Strictly read-only (H1/H2). */
+/** Active browser shop engine dispatcher. Defaults to the promoted `utility-2.1-mc`
+ * model (calibrated proxy + bounded fast-mc survival simulation on known decks) while
+ * preserving `utility-2.1-bt` and `run-diagnosis-1.9` as explicit reproducible rollbacks.
+ * Strictly read-only (H1/H2). */
 export function assessRunWithActiveShopPolicy(
  state:GameState,
  estimate:EstimateRound=estimateBlindSurvival,
@@ -995,10 +1000,11 @@ export function assessRunWithActiveShopPolicy(
  if(engine==='legacy-1.9'||state.schemaVersion!=='0.2'||state.phase!=='shop'){
   return assessRunWithShopPlans(state,estimate,timeBudgetMs,objective);
  }
+ const isMc=engine==='utility-2.1-mc';
  const reveals=inspectShopReveals(state,objective?.purchaseReserve===undefined?{}:{minimumReserve:objective.purchaseReserve});
  const missing=missingShopInput(state);
  if(missing){
-  const baseProxy=estimatePartialRunScore(state);
+  const baseProxy=estimatePartialRunScore(state,{calibrated:isMc});
   const regime:StrategicRegime=baseProxy.logScoreToNextBlind<0?'survival':'growth';
   const limitations=[missing.reason];
   return {
@@ -1007,16 +1013,33 @@ export function assessRunWithActiveShopPolicy(
    shopComparison:{plans:[],reveals,pending:limitations,incomplete:true,threatLabel:null,preferred:null},
   };
  }
- const simBudget=Math.min(SELECTIVE_SIM_BUDGET_MS,Math.max(0,timeBudgetMs));
- const shadow=assessShopWithSelectiveSim(state,{
-  model:UTILITY_MODEL_V2_1_BT,
-  objective,
-  selectiveSim:{estimate:estimate as SelectiveEstimateFn,budgetMs:simBudget},
- });
+ const shadow=isMc
+  ?assessShopWithSelectiveSim(state,{
+   model:UTILITY_MODEL_V2_1_BT,
+   calibrated:true,
+   mcRegime:true,
+   objective,
+   selectiveSim:{
+    engine:'fast-mc',
+    samples:FAST_MC_SELECTIVE_SAMPLES,
+    maxCandidates:FAST_MC_SELECTIVE_MAX_CANDIDATES,
+    uncertaintyThreshold:0,
+    budgetMs:Math.min(FAST_MC_SELECTIVE_BUDGET_MS,Math.max(0,timeBudgetMs)),
+   },
+  })
+  :assessShopWithSelectiveSim(state,{
+   model:UTILITY_MODEL_V2_1_BT,
+   objective,
+   selectiveSim:{estimate:estimate as SelectiveEstimateFn,budgetMs:Math.min(SELECTIVE_SIM_BUDGET_MS,Math.max(0,timeBudgetMs))},
+  });
  const limitations:string[]=[
-  shadow.selectiveSim.simByActionId
-   ?`Modelo estratégico utility-2.1-bt con simulación selectiva (${shadow.selectiveSim.simulatedActionIds.length} opciones en ${shadow.selectiveSim.elapsedMs} ms).`
-   :'Modelo estratégico utility-2.1-bt (evaluación analítica H1/H2).',
+  isMc
+   ?(shadow.selectiveSim.simByActionId
+    ?`Modelo estratégico utility-2.1-mc con simulación selectiva fast-mc (${shadow.selectiveSim.simulatedActionIds.length} opciones en ${shadow.selectiveSim.elapsedMs} ms).`
+    :'Modelo estratégico utility-2.1-mc (evaluación analítica calibrada H1/H2).')
+   :(shadow.selectiveSim.simByActionId
+    ?`Modelo estratégico utility-2.1-bt con simulación selectiva (${shadow.selectiveSim.simulatedActionIds.length} opciones en ${shadow.selectiveSim.elapsedMs} ms).`
+    :'Modelo estratégico utility-2.1-bt (evaluación analítica H1/H2).'),
  ];
  if(shadow.shop.kind==='pack'&&shadow.shop.basis==='pool_ev'){
   limitations.push('El contenido del sobre cerrado sigue siendo desconocido; la sugerencia se basa en probabilidades del catálogo base 1.0.1o.');

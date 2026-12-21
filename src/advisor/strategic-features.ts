@@ -37,6 +37,12 @@ export interface FeatureExtractionContext {
  simByActionId?:ReadonlyMap<string,SimulationSignal>|undefined;
  valueModel?:ValueEstimatorArtifact|undefined;
  baseValue?:StateValuePrediction|undefined;
+ /** Enable shadow-2.1-cal proxy calibration and pressure-adaptive cash reserve.
+  * Defaults to `false` (exact parity with production `utility-2.1-bt`). */
+ calibrated?:boolean|undefined;
+ /** Use calibrated MC winProb cutoff (`< 0.65`) for regime detection when `baseSimWinRate` is known (`shadow-2.1-mc`).
+  * Defaults to `false` (exact parity with production `utility-2.1-bt`). */
+ mcRegime?:boolean|undefined;
 }
 
 function topHandsByLevel(state:GameStateV02):{primary:HandId|null;tiedTop:Set<HandId>;mostPlayed:HandId|null} {
@@ -69,6 +75,9 @@ function topHandsByLevel(state:GameStateV02):{primary:HandId|null;tiedTop:Set<Ha
 }
 
 /** Determine the active strategic regime strictly from observed H1 facts.
+ * When `mcRegime` is enabled and `baseSimWinRate` is known (H1 deck known), uses
+ * calibrated MC survival cutoff (`< 0.65`) instead of proxy thresholds; otherwise
+ * falls back cleanly to proxy thresholds (calibrated or uncalibrated).
  * When a calibrated Phase 2.2 `baseSurvive3RProb` is supplied, escalate hidden
  * 3-round survival crises (< 0.78) from growth -> survival before Ante 7. */
 export function detectStrategicRegime(
@@ -76,9 +85,19 @@ export function detectStrategicRegime(
  baseProxy:PartialScoreProxyEstimate,
  baseSimWinRate?:number,
  baseSurvive3RProb?:number,
+ mcRegime=false,
 ):StrategicRegime {
  const ante=shopAnte(state)??1;
  const nextBlind=value(state.observed.nextBlind);
+ if(mcRegime&&baseSimWinRate!==undefined){
+  if(baseSimWinRate<0.65)return 'survival';
+  if(ante>=2&&baseProxy.composition.activeFlatMult===0&&baseProxy.composition.activeXMultCount===0&&baseProxy.composition.unknownCounterCount===0){
+   return 'survival';
+  }
+  if(ante>=7||isFinalBossShop(state))return 'endgame';
+  if(baseSurvive3RProb!==undefined&&baseSurvive3RProb<0.78)return 'survival';
+  return 'growth';
+ }
  if(baseSimWinRate!==undefined&&baseSimWinRate<0.85)return 'survival';
  if(baseProxy.logScoreToNextBlind<0.12)return 'survival';
  if(nextBlind?.kind==='boss'&&baseProxy.logScoreToBoss<0.15)return 'survival';
@@ -97,14 +116,17 @@ export function extractStrategicFeatures(
  candidate:GeneratedShopCandidate,
  context:FeatureExtractionContext={},
 ):StrategicFeatureVector {
- const baseProxy=context.baseProxy??estimatePartialRunScore(state);
- const afterProxy=candidate.action.kind==='hold'?baseProxy:estimatePartialRunScore(candidate.projectedState);
+ const calibrated=Boolean(context.calibrated);
+ const mcRegime=Boolean(context.mcRegime);
+ const proxyOpts=calibrated?{calibrated:true}:undefined;
+ const baseProxy=context.baseProxy??estimatePartialRunScore(state,proxyOpts);
+ const afterProxy=candidate.action.kind==='hold'?baseProxy:estimatePartialRunScore(candidate.projectedState,proxyOpts);
  const sim=context.simByActionId?.get(candidate.action.actionId);
 
  const ante=shopAnte(state)??1;
  const moneyBefore=value(state.observed.money)??0;
  const moneyAfter=candidate.action.moneyAfter??moneyBefore;
- const reserve=effectiveInterestReserve(state)??25;
+ const baseReserve=effectiveInterestReserve(state)??25;
  const owned=value(state.observed.jokers)??[];
  const slots=value(state.observed.resources.jokerSlots)??5;
  const openSlots=Math.max(0,slots-owned.length);
@@ -131,7 +153,7 @@ export function extractStrategicFeatures(
  const baseVal=valueModel
   ?(context.baseValue??predictStateValue(state,valueModel,{proxy:baseProxy,horizonCash3R:baseHorizon}))
   :undefined;
- const regime=detectStrategicRegime(state,baseProxy,sim?.baseWinRate,baseVal?.survive3RProb);
+ const regime=detectStrategicRegime(state,baseProxy,sim?.baseWinRate,baseVal?.survive3RProb,mcRegime);
  let deltaValueSurvive3R=0;
  let deltaValueExpectedAnte=0;
  const valueKnown:0|1=valueModel?1:0;
@@ -253,6 +275,19 @@ export function extractStrategicFeatures(
 
  // Economy & surplus reroll signals.
  // Created cash (Hermit / Temperance) creates net wealth; selling a Joker merely liquidates an existing asset.
+ // Under calibrated mode, soften rigid interest reserves ($50 Seed Money / $25 cap) when survival is threatened
+ // or in Ante 6+ with thin boss margin (< 0.20 log10), while still respecting cash-scaling jokers (Bull/Bootstraps).
+ let reserve=baseReserve;
+ if(calibrated&&!ownsCashScaler){
+  if(isFinalBossShop(state)){
+   reserve=0;
+  } else if(regime==='survival'){
+   const criticalDanger=mcRegime&&sim?sim.baseWinRate<0.40:baseProxy.logScoreToNextBlind<0.05;
+   reserve=criticalDanger?Math.min(baseReserve,10):Math.min(baseReserve,15);
+  } else if(ante>=6&&baseProxy.logScoreToBoss<0.20){
+   reserve=Math.min(baseReserve,ante>=7?15:20);
+  }
+ }
  const surplusBefore=Math.max(0,moneyBefore-reserve);
  const staysAboveReserve=moneyAfter>=reserve?1:0;
  const holdExcessCashOverCap=candidate.action.kind==='hold'&&!ownsCashScaler

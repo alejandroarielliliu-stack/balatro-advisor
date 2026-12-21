@@ -1,14 +1,17 @@
 import {ALL_JOKER_FACTS} from '../catalog/all-joker-facts.js';
 import {BOOSTER_CATALOG} from '../catalog/booster-catalog.js';
-import {HAND_BASES} from '../catalog/initial.js';
+import {deckDefinition} from '../catalog/decks.js';
+import {ENGINE_RULESET,GAME_VERSION,HAND_BASES,jokerDefinition} from '../catalog/initial.js';
 import type {HandId} from '../catalog/initial.js';
 import {counterSpecs} from '../catalog/joker-counters.js';
-import {voucherResources} from '../catalog/vouchers.js';
-import {valueFact} from '../rules/core.js';
+import {stakeDefinition} from '../catalog/stakes.js';
+import {supportedOwnedVouchers,voucherResources,voucherShopSlots} from '../catalog/vouchers.js';
+import {synchronizeResourceFacts,valueFact} from '../rules/core.js';
 import {creditLimit} from '../rules/economic-jokers.js';
 import {PLANET_HANDS} from '../rules/planet.js';
 import {HAND_LEVEL_DELTAS} from '../rules/random-jokers.js';
-import {applyShopAction,shopPurchaseInstanceId} from '../rules/shop.js';
+import {applyShopAction,freshJokerInstance,shopPurchaseInstanceId} from '../rules/shop.js';
+import {quoteShopPrice} from '../rules/shop-pricing.js';
 import {applyVoucherPurchase} from '../rules/voucher-shop.js';
 import type {CurrentShopOffer,Fact,GameStateV02,JokerInstance} from '../state/model.js';
 import type {CandidateAction} from './decision-contract.js';
@@ -26,6 +29,67 @@ const INSTANT_TAROTS=new Set([
  'c_wheel_of_fortune','c_temperance','c_judgement',
 ]);
 const REVEAL_TAROTS=new Set(['c_emperor','c_high_priestess','c_judgement','c_wheel_of_fortune']);
+const ALLOWED_SHOP_EDITIONS=new Set(['base','foil','holographic','polychrome','negative']);
+const ALLOWED_SHOP_STICKERS=new Set(['eternal','perishable','rental']);
+const SPECIAL_SWAP_JOKERS=new Set(['astronomer','chaos','diet_cola','invisible','campfire','turtle_bean']);
+const DECK_SHARE_STUB:GameStateV02['observed']['deck']={status:'unknown',reason:'shop-projection-share'};
+
+function stripHeavyDeck(state:GameStateV02):{light:GameStateV02;deck:GameStateV02['observed']['deck'];stripped:boolean} {
+ const deck=state.observed.deck;
+ if(deck.status==='known'&&'cards' in deck.value){
+  return {light:{...state,observed:{...state.observed,deck:DECK_SHARE_STUB}},deck,stripped:true};
+ }
+ return {light:state,deck,stripped:false};
+}
+
+function cloneStateSharingDeck(state:GameStateV02):GameStateV02 {
+ const {light,deck,stripped}=stripHeavyDeck(state);
+ const cloned=structuredClone(light);
+ if(stripped)cloned.observed.deck=deck;
+ return cloned;
+}
+
+/** Pre-check state-level H2 preconditions once per shop call so fast swaps avoid repeated full validateState passes. */
+function isShopH2SwapBaseValid(state:GameStateV02):boolean {
+ const obs=state.observed;
+ if(state.phase!=='shop'||state.rulesetId!==ENGINE_RULESET)return false;
+ if(value(obs.gameVersion)!==GAME_VERSION||value(obs.gamePlatform)!=='pc-steam')return false;
+ if(value(obs.modsPresent)!==false)return false;
+ const deckId=value(obs.deckId);
+ const stakeId=value(obs.stakeId);
+ if(!deckId||!deckDefinition(deckId)||!stakeId)return false;
+ const stake=stakeDefinition(stakeId);
+ if(!stake)return false;
+ const extra=value(obs.outOfScope);
+ if(!extra||!supportedOwnedVouchers(extra.vouchers)||extra.consumables.length||extra.pendingTags.length||extra.otherModifiers.length)return false;
+ const shop=value(obs.shop);
+ if(!shop||shop.cardOffers.length>voucherShopSlots(extra.vouchers))return false;
+ const jokers=value(obs.jokers);
+ const slots=value(obs.resources.jokerSlots);
+ const money=value(obs.money);
+ if(!jokers||slots===undefined||money===undefined||!Number.isSafeInteger(money))return false;
+ let negatives=0;
+ for(const j of jokers){
+  if(!jokerDefinition(j.catalogId))return false;
+  const ed=value(j.edition);
+  const stickers=value(j.stickers);
+  if(!ed||!ALLOWED_SHOP_EDITIONS.has(ed)||!stickers||stickers.some(s=>!ALLOWED_SHOP_STICKERS.has(s)))return false;
+  if(ed==='negative')negatives++;
+  if(stake.level>1&&(stickers.includes('rental')&&!stake.rental||stickers.includes('perishable')&&!stake.perishable||stickers.includes('eternal')&&!stake.eternal))return false;
+  if(stickers.includes('eternal')&&stickers.includes('perishable')&&stake.level>1)return false;
+  if(stickers.includes('perishable')&&j.counters.perishTally?.status==='known'){
+   const rounds=j.counters.perishTally.value;
+   if(!Number.isSafeInteger(rounds)||rounds<=0||rounds>5)return false;
+  }
+  const specs=counterSpecs(j.catalogId);
+  for(const key of Object.keys(j.counters)){
+   if(!(key==='greenMult'&&j.catalogId==='green_joker')&&key!=='extraSell'&&!(key==='perishTally'&&stickers.includes('perishable'))&&!Object.hasOwn(specs,key))return false;
+  }
+ }
+ const expectedSlots=voucherResources(deckId,extra.vouchers,stakeId).jokerSlots+negatives;
+ if(slots!==expectedSlots||jokers.length>slots)return false;
+ return true;
+}
 
 export interface GeneratedShopCandidate {
  action:CandidateAction;
@@ -65,9 +129,14 @@ function makeBoughtJokerInstance(offer:CurrentShopOffer):JokerInstance {
 
 function projectJokerPurchase(state:GameStateV02,offer:CurrentShopOffer,price:number):{state:GameStateV02;basis:'h2_projected'|'h2_observed_partial'} {
  const owned=value(state.observed.jokers)??[];
- const h2=applyShopAction(state,{type:'buy',offerId:offer.offerId,instanceId:shopPurchaseInstanceId(offer.offerId,owned)},{expectedRevision:state.revision,updatedAt:state.updatedAt});
- if(h2.ok)return {state:h2.value.state as GameStateV02,basis:'h2_projected'};
- const next=structuredClone(state);
+ const {light,deck,stripped}=stripHeavyDeck(state);
+ const h2=applyShopAction(light,{type:'buy',offerId:offer.offerId,instanceId:shopPurchaseInstanceId(offer.offerId,owned)},{expectedRevision:state.revision,updatedAt:state.updatedAt});
+ if(h2.ok){
+  const out=h2.value.state as GameStateV02;
+  if(stripped)out.observed.deck=deck;
+  return {state:out,basis:'h2_projected'};
+ }
+ const next=cloneStateSharingDeck(state);
  const money=value(next.observed.money)??0;
  next.observed.money=valueFact(money-price);
  const jokers=[...(value(next.observed.jokers)??[])];
@@ -86,14 +155,91 @@ function projectJokerSwap(
  sellValue:number,
  buyOffer:CurrentShopOffer,
  price:number,
+ h2BaseValid:boolean,
+ hasOwnedSwapHook:boolean,
 ):{state:GameStateV02;basis:'h2_projected'|'h2_observed_partial'} {
- const soldH2=applyShopAction(state,{type:'sell',instanceId:sellJoker.instanceId},{expectedRevision:state.revision,updatedAt:state.updatedAt});
- if(soldH2.ok){
-  const remaining=value(soldH2.value.state.observed.jokers)??[];
-  const boughtH2=applyShopAction(soldH2.value.state,{type:'buy',offerId:buyOffer.offerId,instanceId:shopPurchaseInstanceId(buyOffer.offerId,remaining)},{expectedRevision:soldH2.value.state.revision,updatedAt:state.updatedAt});
-  if(boughtH2.ok)return {state:boughtH2.value.state as GameStateV02,basis:'h2_projected'};
+ const owned=value(state.observed.jokers)??[];
+ const buyEd=value(buyOffer.edition);
+ const buyStickers=value(buyOffer.stickers);
+ const sellEd=value(sellJoker.edition);
+ const sellStickers=value(sellJoker.stickers);
+ const stakeId=value(state.observed.stakeId);
+ const stake=stakeId?stakeDefinition(stakeId):undefined;
+ const needsFullShopHook=hasOwnedSwapHook
+  ||SPECIAL_SWAP_JOKERS.has(sellJoker.catalogId)
+  ||SPECIAL_SWAP_JOKERS.has(buyOffer.catalogId)
+  ||Boolean(stake?.perishable&&buyStickers?.includes('perishable'));
+
+ if(needsFullShopHook){
+  const {light,deck,stripped}=stripHeavyDeck(state);
+  const remaining=owned.filter(j=>j.instanceId!==sellJoker.instanceId);
+  const h2=applyShopAction(
+   light,
+   {
+    type:'replace',
+    sellInstanceId:sellJoker.instanceId,
+    offerId:buyOffer.offerId,
+    instanceId:shopPurchaseInstanceId(buyOffer.offerId,remaining),
+   },
+   {expectedRevision:state.revision,updatedAt:state.updatedAt},
+  );
+  if(h2.ok){
+   const out=h2.value.state as GameStateV02;
+   if(stripped)out.observed.deck=deck;
+   return {state:out,basis:'h2_projected'};
+  }
+ } else if(h2BaseValid&&sellEd&&sellStickers&&buyEd&&buyStickers){
+  const money=value(state.observed.money);
+  const slots=value(state.observed.resources.jokerSlots);
+  const extraSellFact=sellJoker.counters.extraSell;
+  const extraSell=extraSellFact?(extraSellFact.status==='known'?extraSellFact.value:undefined):0;
+  const sellQuote=extraSell!==undefined
+   ?quoteShopPrice(state,{kind:'joker',catalogId:sellJoker.catalogId,edition:sellEd,stickers:sellStickers,extraSell})
+   :undefined;
+  const buyQuote=jokerDefinition(buyOffer.catalogId)&&buyOffer.kind==='joker'
+   &&ALLOWED_SHOP_EDITIONS.has(buyEd)&&!buyStickers.some(s=>!ALLOWED_SHOP_STICKERS.has(s))
+   ?quoteShopPrice(state,{kind:'joker',catalogId:buyOffer.catalogId,edition:buyEd,stickers:buyStickers,couponed:'couponed' in buyOffer&&buyOffer.couponed===true})
+   :undefined;
+  const sellValKnown=value(sellJoker.sellValue);
+  const sellMatches=sellValKnown!==undefined&&sellQuote?.sellValue.status==='known'&&sellValKnown===sellQuote.sellValue.value&&!sellStickers.includes('eternal');
+  const buyMatches=buyQuote?.price.status==='known'&&buyQuote.sellValue.status==='known'&&price===buyQuote.price.value;
+  if(sellMatches&&buyMatches&&money!==undefined&&slots!==undefined){
+   const moneyAfterSell=money+sellValKnown;
+   const moneyAfterBuy=moneyAfterSell-price;
+   const slotsAfterSell=slots-(sellEd==='negative'?1:0);
+   const remaining=owned.filter(j=>j.instanceId!==sellJoker.instanceId);
+   const creditAfterSell=remaining.filter(j=>j.catalogId==='credit_card').length*20;
+   const fitsAfterSell=buyEd==='negative'||remaining.length<slotsAfterSell;
+   if(fitsAfterSell&&Number.isSafeInteger(moneyAfterSell)&&Number.isSafeInteger(moneyAfterBuy)&&moneyAfterBuy>=-creditAfterSell){
+    const next=cloneStateSharingDeck(state);
+    const nextJokers=value(next.observed.jokers)!;
+    const sellIdx=nextJokers.findIndex(j=>j.instanceId===sellJoker.instanceId);
+    const nextShop=value(next.observed.shop);
+    const offerIdx=nextShop?nextShop.cardOffers.findIndex(o=>o.offerId===buyOffer.offerId):-1;
+    if(sellIdx>=0&&nextShop&&offerIdx>=0){
+     try {
+      nextJokers.splice(sellIdx,1);
+      const instanceId=shopPurchaseInstanceId(buyOffer.offerId,nextJokers);
+      const created=freshJokerInstance(buyOffer.catalogId,instanceId,buyEd,next);
+      created.sellValue=structuredClone(buyQuote.sellValue);
+      if('counters' in buyOffer&&buyOffer.counters)Object.assign(created.counters,structuredClone(buyOffer.counters));
+      created.stickers=structuredClone(buyOffer.stickers);
+      nextJokers.push(created);
+      nextShop.cardOffers.splice(offerIdx,1);
+      next.observed.money=valueFact(moneyAfterBuy);
+      synchronizeResourceFacts(next);
+      next.revision=state.revision+2;
+      next.updatedAt=state.updatedAt;
+      return {state:next,basis:'h2_projected'};
+     } catch {
+      // Fall through cleanly to h2_observed_partial on any H2 rule precondition failure.
+     }
+    }
+   }
+  }
  }
- const next=structuredClone(state);
+
+ const next=cloneStateSharingDeck(state);
  const money=value(next.observed.money)??0;
  next.observed.money=valueFact(money+sellValue-price);
  const jokers=(value(next.observed.jokers)??[]).filter(j=>j.instanceId!==sellJoker.instanceId);
@@ -103,7 +249,7 @@ function projectJokerSwap(
 }
 
 function projectPlanetBuyUse(state:GameStateV02,hand:HandId,price:number):GameStateV02 {
- const next=structuredClone(state);
+ const next=cloneStateSharingDeck(state);
  const money=value(next.observed.money)??0;
  next.observed.money=valueFact(money-price);
  const hb=value(next.observed.handBases);
@@ -135,9 +281,14 @@ function projectPlanetBuyUse(state:GameStateV02,hand:HandId,price:number):GameSt
 }
 
 function projectVoucherBuy(state:GameStateV02,offerId:string,catalogId:string,price:number):{state:GameStateV02;basis:'h2_projected'|'h2_observed_partial'} {
- const h2=applyVoucherPurchase(state,{type:'buy_voucher',offerId},{expectedRevision:state.revision,updatedAt:state.updatedAt});
- if(h2.ok)return {state:h2.value.state as GameStateV02,basis:'h2_projected'};
- const next=structuredClone(state);
+ const {light,deck,stripped}=stripHeavyDeck(state);
+ const h2=applyVoucherPurchase(light,{type:'buy_voucher',offerId},{expectedRevision:state.revision,updatedAt:state.updatedAt});
+ if(h2.ok){
+  const out=h2.value.state as GameStateV02;
+  if(stripped)out.observed.deck=deck;
+  return {state:out,basis:'h2_projected'};
+ }
+ const next=cloneStateSharingDeck(state);
  const money=value(next.observed.money)??0;
  next.observed.money=valueFact(money-price);
  const extra=value(next.observed.outOfScope);
@@ -158,7 +309,7 @@ function projectVoucherBuy(state:GameStateV02,offerId:string,catalogId:string,pr
 }
 
 function projectCashDeltaState(state:GameStateV02,deltaMoney:number):GameStateV02 {
- const next=structuredClone(state);
+ const next=cloneStateSharingDeck(state);
  const money=value(next.observed.money)??0;
  next.observed.money=valueFact(money+deltaMoney);
  return next;
@@ -191,6 +342,8 @@ export function generateShopCandidates(
  const consumableSlots=value(ctx?.consumableSlots)??2;
  const hasConsRoom=consumables.length<consumableSlots;
  const ownedSellSum=owned.reduce((s,j)=>s+Math.max(0,value(j.sellValue)??0),0);
+ const h2SwapBaseValid=isShopH2SwapBaseValid(state);
+ const hasOwnedSwapHook=owned.some(j=>j.catalogId==='campfire'||j.catalogId==='turtle_bean');
 
  const candidates:GeneratedShopCandidate[]=[{
   action:{
@@ -204,7 +357,7 @@ export function generateShopCandidates(
    steps:['Siguiente ronda'],
    metadata:{},
   },
-  projectedState:structuredClone(state),
+  projectedState:cloneStateSharingDeck(state),
  }];
 
  // 1. Shelf card offers (Jokers, Planets, Tarots, Playing Cards).
@@ -246,7 +399,7 @@ export function generateShopCandidates(
      const sellVal=value(held.sellValue)??0;
      const netCost=price-sellVal;
      if(!canAfford(netCost))continue;
-     const proj=projectJokerSwap(state,held,sellVal,offer,price);
+     const proj=projectJokerSwap(state,held,sellVal,offer,price,h2SwapBaseValid,hasOwnedSwapHook);
      const sellLabel=jokerName(held.catalogId);
      const buyLabel=offer.label||jokerName(offer.catalogId);
      candidates.push({
@@ -450,11 +603,16 @@ export function generateShopCandidates(
   const crossesInterest=Math.floor((money+sellVal)/5)>Math.floor(money/5)&&money<25;
   const specialSale=stickers.includes('rental')||held.catalogId==='egg'||held.catalogId==='diet_cola'||(ownsStencil&&held.catalogId!=='stencil');
   if(!specialSale&&!crossesInterest)continue;
-  const soldH2=applyShopAction(state,{type:'sell',instanceId:held.instanceId},{expectedRevision:state.revision,updatedAt:state.updatedAt});
-  const projState=soldH2.ok?soldH2.value.state as GameStateV02:(()=>{
-   const next=structuredClone(state);
+  const {light,deck,stripped}=stripHeavyDeck(state);
+  const soldH2=applyShopAction(light,{type:'sell',instanceId:held.instanceId},{expectedRevision:state.revision,updatedAt:state.updatedAt});
+  const projState=soldH2.ok?(()=>{
+   const out=soldH2.value.state as GameStateV02;
+   if(stripped)out.observed.deck=deck;
+   return out;
+  })():(()=>{
+   const next=cloneStateSharingDeck(state);
    next.observed.money=valueFact(money+sellVal);
-   next.observed.jokers=valueFact(owned.filter(j=>j.instanceId!==held.instanceId));
+   next.observed.jokers=valueFact((value(next.observed.jokers)??[]).filter(j=>j.instanceId!==held.instanceId));
    return next;
   })();
   candidates.push({

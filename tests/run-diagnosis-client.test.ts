@@ -53,9 +53,10 @@ test('rejects a stale worker result even when an imported state shares the same 
  }
 });
 
-test('browser shop diagnosis defaults to utility-2.1-bt and allows read-only fallback to legacy-1.9',async()=>{
- assert.equal(ACTIVE_SHOP_ENGINE,'utility-2.1-bt');
- assert.equal(resolveShopDiagnosisEngine(),'utility-2.1-bt');
+test('browser shop diagnosis defaults to utility-2.1-mc and allows read-only rollback to utility-2.1-bt and legacy-1.9',async()=>{
+ assert.equal(ACTIVE_SHOP_ENGINE,'utility-2.1-mc');
+ assert.equal(resolveShopDiagnosisEngine(),'utility-2.1-mc');
+ assert.equal(resolveShopDiagnosisEngine('utility-2.1-bt'),'utility-2.1-bt');
  assert.equal(resolveShopDiagnosisEngine('legacy-1.9'),'legacy-1.9');
 
  const origLocation=Object.getOwnPropertyDescriptor(globalThis,'location');
@@ -76,31 +77,41 @@ test('browser shop diagnosis defaults to utility-2.1-bt and allows read-only fal
  Object.defineProperty(globalThis,'localStorage',{configurable:true,value:fakeStorage});
  Object.defineProperty(globalThis,'Worker',{configurable:true,value:FakeWorker});
  try{
+  Object.defineProperty(globalThis,'location',{configurable:true,value:{search:'?shopEngine=utility-2.1-bt'}});
+  assert.equal(resolveShopDiagnosisEngine(),'utility-2.1-bt');
+  Object.defineProperty(globalThis,'location',{configurable:true,value:{search:'?shopEngine=2.1-bt'}});
+  assert.equal(resolveShopDiagnosisEngine(),'utility-2.1-bt');
   Object.defineProperty(globalThis,'location',{configurable:true,value:{search:'?shopEngine=1.9'}});
   assert.equal(resolveShopDiagnosisEngine(),'legacy-1.9');
   Object.defineProperty(globalThis,'location',{configurable:true,value:{search:'?advisor=run-diagnosis-1.9'}});
   assert.equal(resolveShopDiagnosisEngine(),'legacy-1.9');
   Object.defineProperty(globalThis,'location',{configurable:true,value:{search:''}});
+  backing.set(SHOP_ENGINE_STORAGE_KEY,'utility-2.1-bt');
+  assert.equal(resolveShopDiagnosisEngine(),'utility-2.1-bt');
   backing.set(SHOP_ENGINE_STORAGE_KEY,'legacy-1.9');
   assert.equal(resolveShopDiagnosisEngine(),'legacy-1.9');
   backing.clear();
-  assert.equal(resolveShopDiagnosisEngine(),'utility-2.1-bt');
+  assert.equal(resolveShopDiagnosisEngine(),'utility-2.1-mc');
   assert.equal(storageWrites,0,'Resolving the shop engine must be strictly read-only.');
 
   const run=success(createNewRun({runId:'engine-dispatch-test',deckId:'red',profileConfirmed:true,updatedAt:'2026-11-27T12:00:00Z'}));
   const defaultCtrl=createRunDiagnosisController(()=>{});
+  const btRollbackCtrl=createRunDiagnosisController(()=>{},{engine:'utility-2.1-bt'});
   const legacyCtrl=createRunDiagnosisController(()=>{},{engine:'legacy-1.9'});
   try{
    defaultCtrl.update(run);
+   btRollbackCtrl.update(run);
    legacyCtrl.update(run);
    await wait(110);
-   assert.equal(jobs.length,2);
-   assert.equal(jobs[0]!.engine,'utility-2.1-bt');
-   assert.equal(jobs[1]!.engine,'legacy-1.9');
-   assert.notEqual(jobs[0]!.key,jobs[1]!.key,'Distinct shop engines must produce distinct cache keys.');
+   assert.equal(jobs.length,3);
+   assert.equal(jobs[0]!.engine,'utility-2.1-mc');
+   assert.equal(jobs[1]!.engine,'utility-2.1-bt');
+   assert.equal(jobs[2]!.engine,'legacy-1.9');
+   assert.equal(new Set(jobs.map(j=>j.key)).size,3,'Distinct shop engines must produce distinct cache keys.');
    assert.equal(storageWrites,0);
   }finally{
    defaultCtrl.update(null);
+   btRollbackCtrl.update(null);
    legacyCtrl.update(null);
   }
  }finally{

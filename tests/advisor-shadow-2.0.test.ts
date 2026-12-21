@@ -5,12 +5,25 @@ import { parseState } from '../src/state/validation.js';
 import type { CurrentShopOffer, GameStateV02, JokerInstance } from '../src/state/model.js';
 import { estimatePartialRunScore } from '../src/advisor/partial-score-proxy.js';
 import { generateShopCandidates } from '../src/advisor/candidate-generator.js';
-import { ACTIVE_SHOP_ENGINE, assessRunWithActiveShopPolicy, assessRunWithShopPlans } from '../src/advisor/run-diagnosis.js';
-import { assessShopWithSelectiveSim, runSelectiveShopSimulation, SELECTIVE_SIM_BUDGET_MS, SELECTIVE_SIM_UNCERTAINTY_THRESHOLD } from '../src/advisor/selective-sim.js';
+import { estimateFastBlindMc } from '../src/advisor/fast-blind-mc.js';
+import { ACTIVE_SHOP_ENGINE, ACTIVE_SHOP_POLICY_VERSION, assessRunWithActiveShopPolicy, assessRunWithShopPlans } from '../src/advisor/run-diagnosis.js';
+import {
+  assessShopWithSelectiveSim,
+  FAST_MC_SELECTIVE_BUDGET_MS,
+  FAST_MC_SELECTIVE_MAX_CANDIDATES,
+  FAST_MC_SELECTIVE_SAMPLES,
+  runSelectiveShopSimulation,
+  SELECTIVE_SIM_BUDGET_MS,
+  SELECTIVE_SIM_UNCERTAINTY_THRESHOLD,
+} from '../src/advisor/selective-sim.js';
+import { detectStrategicRegime, extractStrategicFeatures } from '../src/advisor/strategic-features.js';
+import type { SimulationSignal } from '../src/advisor/strategic-features.js';
 import { assessShopShadow, SHADOW_POLICY_VERSION } from '../src/advisor/utility-policy.js';
 import { UTILITY_MODEL_V2_1_BT } from '../src/advisor/models/utility-v2.1-bt.js';
 import { extractStateValueFeatures, predictStateValue, STATE_VALUE_FEATURE_KEYS, VALUE_ESTIMATOR_SCHEMA } from '../src/advisor/value-estimator.js';
 import type { ValueEstimatorArtifact } from '../src/advisor/value-estimator.js';
+import { standardDeck } from '../src/catalog/initial.js';
+import { applyShopAction, shopPurchaseInstanceId } from '../src/rules/shop.js';
 import { known, success } from './helpers.js';
 
 const unknown = (reason: string) => ({ status: 'unknown', reason } as const);
@@ -218,10 +231,11 @@ test('Fase 2.0: Hermit +$17, Hologram + naipe $1, Astronomer con sobre gratis y 
   assert.notEqual(scalerRes.selectedAction.sellInstanceId, 'j-2');
 });
 
-test('Promoción 2.1-bt: assessRunWithActiveShopPolicy usa utility-2.1-bt por defecto, preserva legacy-1.9 y respeta H1/save/pack-tie', () => {
-  assert.equal(ACTIVE_SHOP_ENGINE, 'utility-2.1-bt');
+test('Promoción 2.1-mc: assessRunWithActiveShopPolicy usa utility-2.1-mc por defecto, preserva rollbacks utility-2.1-bt y legacy-1.9, y respeta H1/save/pack-tie', () => {
+  assert.equal(ACTIVE_SHOP_ENGINE, 'utility-2.1-mc');
+  assert.equal(ACTIVE_SHOP_POLICY_VERSION, 'utility-2.1-mc');
 
-  // 1. Default browser shop path uses utility-2.1-bt (no Monte Carlo timeout, fast analytical H1).
+  // 1. Default browser shop path uses promoted utility-2.1-mc (calibrated proxy + fast-mc when deck is known).
   const state = makeShopState({
     ante: 2,
     money: 28,
@@ -240,16 +254,33 @@ test('Promoción 2.1-bt: assessRunWithActiveShopPolicy usa utility-2.1-bt por de
   const promoted = assessRunWithActiveShopPolicy(state);
   assert.equal(promoted.diagnosis.priority, 'survival');
   assert.equal(promoted.shop?.kind, 'buy');
+  assert.ok(promoted.diagnosis.limitations.some(line => line.includes('utility-2.1-mc')));
   if (promoted.shop?.kind === 'buy') {
     assert.equal(promoted.shop.offerId, 'o-abstract');
     assert.ok(!promoted.shop.reason.includes('Quedan $'), 'El copy de compra no debe duplicar el saldo que añade la vista.');
   }
   assert.deepEqual(state, before, 'Nunca debe mutar el estado observado.');
 
-  // 2. Selectable fallback engine='legacy-1.9' matches assessRunWithShopPlans verbatim.
+  // 2a. Explicit rollback engine='utility-2.1-bt' matches direct uncalibrated utility-2.1-bt bit-for-bit.
+  const btRollback = assessRunWithActiveShopPolicy(state, undefined, 10_000, undefined, 'utility-2.1-bt');
+  const btDirect = assessShopShadow(state, { model: UTILITY_MODEL_V2_1_BT });
+  assert.deepEqual(btRollback.shop, btDirect.shop);
+  assert.ok(btRollback.diagnosis.limitations.some(line => line.includes('utility-2.1-bt')));
+
+  // 2b. Selectable fallback engine='legacy-1.9' matches assessRunWithShopPlans verbatim.
   const fallback = assessRunWithActiveShopPolicy(state, undefined, 10_000, undefined, 'legacy-1.9');
   const legacyDirect = assessRunWithShopPlans(state, undefined, 10_000);
   assert.deepEqual(fallback, legacyDirect);
+
+  // 2c. Promoted default triggers fast-mc when deck is H1-known and falls back to calibrated proxy when deck is unknown.
+  const knownDeckShop = structuredClone(state);
+  knownDeckShop.observed.deck = known({ cards: standardDeck() });
+  const promotedKnown = assessRunWithActiveShopPolicy(knownDeckShop);
+  assert.ok(promotedKnown.diagnosis.limitations.some(line => line.includes('fast-mc')),
+    'Con mazo conocido, utility-2.1-mc por defecto debe activar fast-mc.');
+  const promotedUnknown = assessRunWithActiveShopPolicy(state);
+  assert.ok(promotedUnknown.diagnosis.limitations.some(line => line.includes('evaluación analítica calibrada H1/H2')),
+    'Con mazo desconocido, utility-2.1-mc por defecto debe caer al proxy calibrado sin simular.');
 
   // 3. H1 honesty: unknown offer price/edition returns missing-input compare prompt instead of guessing.
   const incompleteState = structuredClone(state);
@@ -468,4 +499,413 @@ test('Fase 2.2: value-estimator extrae 20 rasgos H1 acotados, ancla reveals a 0 
   const withEscalation = assessShopShadow(hiddenCrisisState, { model: UTILITY_MODEL_V2_1_BT, valueModel: lowSurvModel });
   assert.equal(withoutEscalation.regime, 'growth');
   assert.equal(withEscalation.regime, 'survival', 'Debe escalar growth -> survival cuando survive3RProb < 0.78.');
+});
+
+test('Parche 1 (shadow-2.1-cal): (a) utility-2.1-bt sin flag es idéntico bit a bit', () => {
+  const state = makeShopState({
+    ante: 5, money: 52, deckUnknown: true, nextKind: 'boss', nextTarget: 22000, bossTarget: 22000, bossId: 'the_needle',
+    jokers: [
+      mkJoker('j-1', 'blackboard', 4),
+      mkJoker('j-2', 'droll', 2),
+      mkJoker('j-3', 'photograph', 3),
+    ],
+    cardOffers: [
+      { offerId: 'o-gros', catalogId: 'gros_michel', label: 'Gros Michel', kind: 'joker', price: known(5), edition: known('base'), stickers: known([]) },
+    ],
+    packOffers: [{ offerId: 'p-spec', catalogId: 'spectral-jumbo', price: known(6) }],
+  });
+  state.observed.outOfScope = known({ vouchers: ['v_seed_money'], consumables: [], pendingTags: [], otherModifiers: [] });
+
+  const proxyDefault = estimatePartialRunScore(state);
+  const proxyFalse = estimatePartialRunScore(state, { calibrated: false });
+  assert.deepEqual(proxyDefault, proxyFalse);
+
+  const shadowDefault = assessShopShadow(state, { model: UTILITY_MODEL_V2_1_BT });
+  const shadowFalse = assessShopShadow(state, { model: UTILITY_MODEL_V2_1_BT, calibrated: false });
+  const stripTiming = (r: ReturnType<typeof assessShopShadow>) => ({ ...r, elapsedMs: 0 });
+  assert.deepEqual(stripTiming(shadowDefault), stripTiming(shadowFalse));
+
+  // Explicit rollback engine='utility-2.1-bt' stays bit-for-bit identical on the uncalibrated path.
+  assert.equal(ACTIVE_SHOP_ENGINE, 'utility-2.1-mc');
+  const rollback = assessRunWithActiveShopPolicy(state, undefined, 10_000, undefined, 'utility-2.1-bt');
+  assert.deepEqual(rollback.shop, shadowDefault.shop);
+});
+
+test('Parche 1 (shadow-2.1-cal): (b) calibración de repetibilidad 5 cartas, descartes y jefes en partial-score-proxy.ts', () => {
+  // 1. 5-card Flush without enablers/concentration is sharply discounted vs uncalibrated, and recovers with Four Fingers/Smeared.
+  const flushState = makeShopState({
+    ante: 4, money: 25, deckUnknown: true, nextKind: 'big', nextTarget: 7500, bossTarget: 10000, bossId: 'the_wall',
+    jokers: [mkJoker('j-1', 'droll', 2), mkJoker('j-2', 'crafty', 2), mkJoker('j-3', 'lusty_joker', 2)],
+  });
+  const uncalFlush = estimatePartialRunScore(flushState);
+  const calFlush = estimatePartialRunScore(flushState, { calibrated: true });
+  assert.equal(uncalFlush.bestHand, 'flush');
+  assert.ok(calFlush.roundScoreEstimate < uncalFlush.roundScoreEstimate * 0.72,
+    `Flush sin habilitadores debe descontarse claramente (cal=${calFlush.roundScoreEstimate} vs uncal=${uncalFlush.roundScoreEstimate}).`);
+
+  const enabledFlushState = structuredClone(flushState);
+  if (enabledFlushState.observed.jokers.status === 'known') {
+    enabledFlushState.observed.jokers.value.push(mkJoker('j-4', 'four_fingers', 3));
+  }
+  const calEnabledFlush = estimatePartialRunScore(enabledFlushState, { calibrated: true });
+  assert.ok(calEnabledFlush.roundScoreEstimate > calFlush.roundScoreEstimate * 1.35,
+    'Four Fingers debe recuperar repetibilidad de Flush en modo calibrado.');
+
+  // 2. effectiveDiscards = 0 (The Water) discounts combo hands clearly vs 3 discards.
+  const normalWaterBase = makeShopState({
+    ante: 4, money: 25, deckUnknown: true, nextKind: 'boss', nextTarget: 10000, bossTarget: 10000, bossId: 'the_pillar',
+    jokers: [mkJoker('j-1', 'mad', 2), mkJoker('j-2', 'clever', 2), mkJoker('j-3', 'blackboard', 4)],
+  });
+  const waterState = makeShopState({
+    ante: 4, money: 25, deckUnknown: true, nextKind: 'boss', nextTarget: 10000, bossTarget: 10000, bossId: 'the_water',
+    jokers: [mkJoker('j-1', 'mad', 2), mkJoker('j-2', 'clever', 2), mkJoker('j-3', 'blackboard', 4)],
+  });
+  const calNormal = estimatePartialRunScore(normalWaterBase, { calibrated: true });
+  const calWater = estimatePartialRunScore(waterState, { calibrated: true });
+  assert.ok(calWater.roundScoreEstimate < calNormal.roundScoreEstimate * 0.75,
+    `The Water (0 descartes) debe descontar fuertemente (water=${calWater.roundScoreEstimate} vs normal=${calNormal.roundScoreEstimate}).`);
+
+  // 3. The Needle discounts single-hand variance + Blackboard reliability, AND upcoming The Needle lowers logScoreToBoss from Small/Big.
+  const needleBoss = makeShopState({
+    ante: 4, money: 25, deckUnknown: true, nextKind: 'boss', nextTarget: 5000, bossTarget: 5000, bossId: 'the_needle',
+    jokers: [mkJoker('j-1', 'blackboard', 4), mkJoker('j-2', 'droll', 2), mkJoker('j-3', 'photograph', 3)],
+  });
+  assert.ok(estimatePartialRunScore(needleBoss, { calibrated: true }).roundScoreEstimate
+    < estimatePartialRunScore(needleBoss).roundScoreEstimate * 0.60,
+    'The Needle debe descontar varianza de 1 mano y fiabilidad de Blackboard/Photograph.');
+
+  const beforeNeedle = makeShopState({
+    ante: 4, money: 25, deckUnknown: true, nextKind: 'big', nextTarget: 7500, bossTarget: 5000, bossId: 'the_needle',
+    jokers: [mkJoker('j-1', 'gros_michel', 2), mkJoker('j-2', 'jolly', 2)],
+  });
+  const uncalBeforeNeedle = estimatePartialRunScore(beforeNeedle);
+  const calBeforeNeedle = estimatePartialRunScore(beforeNeedle, { calibrated: true });
+  assert.ok(calBeforeNeedle.logScoreToBoss < uncalBeforeNeedle.logScoreToBoss - 0.5,
+    'En tienda previa a The Needle, logScoreToBoss debe reflejar el límite de 1 mano.');
+
+  // 4. The Arm (-1 level per hand) reduces score when primary hand is leveled up.
+  const armState = makeShopState({
+    ante: 4, money: 25, deckUnknown: true, nextKind: 'boss', nextTarget: 10000, bossTarget: 10000, bossId: 'the_arm',
+    jokers: [mkJoker('j-1', 'gros_michel', 2)],
+  });
+  armState.observed.handBases = known({
+    values: {
+      high_card: known({ level: 1, chips: 5, mult: 1 }),
+      pair: known({ level: 6, chips: 85, mult: 7 }),
+      two_pair: known({ level: 1, chips: 20, mult: 2 }),
+      three_kind: known({ level: 1, chips: 30, mult: 3 }),
+      straight: known({ level: 1, chips: 30, mult: 4 }),
+      flush: known({ level: 1, chips: 35, mult: 4 }),
+      full_house: known({ level: 1, chips: 40, mult: 4 }),
+      four_kind: known({ level: 1, chips: 60, mult: 7 }),
+      straight_flush: known({ level: 1, chips: 100, mult: 8 }),
+    },
+  });
+  const pillarLeveled = structuredClone(armState);
+  if (pillarLeveled.observed.nextBlind.status === 'known') pillarLeveled.observed.nextBlind.value.bossId = known('the_pillar');
+  const armEst = estimatePartialRunScore(armState, { calibrated: true }).roundScoreEstimate;
+  const pillarEst = estimatePartialRunScore(pillarLeveled, { calibrated: true }).roundScoreEstimate;
+  assert.ok(armEst < pillarEst * 0.85,
+    `The Arm debe descontar la pérdida de niveles por mano (arm=${armEst} vs pillar=${pillarEst}).`);
+
+  // 5. Suit debuff bosses (The Head disables Lusty Joker), The House, The Hook, and The Manacle all apply calibrated discounts.
+  const neutralBoss = makeShopState({
+    ante: 4, money: 25, deckUnknown: true, nextKind: 'boss', nextTarget: 10000, bossTarget: 10000, bossId: 'the_pillar',
+    jokers: [mkJoker('j-1', 'lusty_joker', 2), mkJoker('j-2', 'mad', 2)],
+  });
+  const neutralCal = estimatePartialRunScore(neutralBoss, { calibrated: true }).roundScoreEstimate;
+  for (const bossId of ['the_head', 'the_goad', 'the_window', 'the_club', 'the_house', 'the_hook', 'the_manacle'] as const) {
+    const s = structuredClone(neutralBoss);
+    if (s.observed.nextBlind.status === 'known') s.observed.nextBlind.value.bossId = known(bossId);
+    if (s.observed.visibleBoss.status === 'known') s.observed.visibleBoss.value.bossId = known(bossId);
+    const est = estimatePartialRunScore(s, { calibrated: true }).roundScoreEstimate;
+    assert.ok(est < neutralCal, `El jefe ${bossId} debe aplicar descuento calibrado (${est} < ${neutralCal}).`);
+  }
+});
+
+test('Parche 1 (shadow-2.1-cal): (c) flexibiliza reserva de Seed Money bajo presión y respeta growth sano / Bull', () => {
+  // 1. Ante 6 with Seed Money ($50 cap), $52 money, and thin boss margin (< 0.20): calibrated relaxes reserve -> penalizes hold & activates rerollOverCapValue!
+  const lateSeedMoney = makeShopState({
+    ante: 6, money: 52, deckUnknown: true, nextKind: 'small', nextTarget: 20000, bossTarget: 40000, bossId: 'the_mark',
+    jokers: [mkJoker('j-1', 'gros_michel', 2), mkJoker('j-2', 'card_sharp', 3), mkJoker('j-3', 'jolly', 2)],
+    rerollCost: 5,
+  });
+  lateSeedMoney.observed.outOfScope = known({ vouchers: ['v_seed_money'], consumables: [], pendingTags: [], otherModifiers: [] });
+
+  const cands = generateShopCandidates(lateSeedMoney, { simulated: false });
+  const holdCand = cands.find(c => c.action.kind === 'hold')!;
+  const rerollCand = cands.find(c => c.action.kind === 'reroll')!;
+
+  const uncalHold = extractStrategicFeatures(lateSeedMoney, holdCand, { calibrated: false });
+  const uncalReroll = extractStrategicFeatures(lateSeedMoney, rerollCand, { calibrated: false });
+  const calHold = extractStrategicFeatures(lateSeedMoney, holdCand, { calibrated: true });
+  const calReroll = extractStrategicFeatures(lateSeedMoney, rerollCand, { calibrated: true });
+
+  assert.equal(uncalHold.values.holdExcessCashOverCap, 0, 'Sin calibración, $52 con Seed Money ($50) no penaliza hold.');
+  assert.equal(uncalReroll.values.rerollOverCapValue, 0, 'Sin calibración, $52 con Seed Money no activa rerollOverCapValue.');
+  assert.ok((calHold.values.holdExcessCashOverCap ?? 0) > 1.0, `Calibrado debe penalizar hold con $52 bajo presión (got ${calHold.values.holdExcessCashOverCap}).`);
+  assert.ok((calReroll.values.rerollOverCapValue ?? 0) > 1.0, `Calibrado debe activar rerollOverCapValue bajo presión (got ${calReroll.values.rerollOverCapValue}).`);
+
+  // 2. Healthy Ante 2 growth with Seed Money ($50) and $32 -> preserves full $50 reserve (no forced spend).
+  const healthyEarly = makeShopState({
+    ante: 2, money: 32, deckUnknown: true, nextKind: 'small', nextTarget: 800, bossTarget: 1600, bossId: 'the_pillar',
+    jokers: [mkJoker('j-1', 'gros_michel', 2), mkJoker('j-2', 'stuntman', 4)],
+    rerollCost: 5,
+  });
+  healthyEarly.observed.outOfScope = known({ vouchers: ['v_seed_money'], consumables: [], pendingTags: [], otherModifiers: [] });
+  const earlyCands = generateShopCandidates(healthyEarly, { simulated: false });
+  const earlyCalHold = extractStrategicFeatures(healthyEarly, earlyCands.find(c => c.action.kind === 'hold')!, { calibrated: true });
+  const earlyCalReroll = extractStrategicFeatures(healthyEarly, earlyCands.find(c => c.action.kind === 'reroll')!, { calibrated: true });
+  assert.equal(earlyCalHold.regime, 'growth');
+  assert.equal(earlyCalHold.values.holdExcessCashOverCap, 0);
+  assert.equal(earlyCalReroll.values.rerollOverCapValue, 0);
+
+  // 3. Cash-scaling joker (Bull) still never gets holdExcessCashOverCap penalty.
+  const bullState = structuredClone(lateSeedMoney);
+  if (bullState.observed.jokers.status === 'known') bullState.observed.jokers.value.push(mkJoker('j-4', 'bull', 3));
+  const bullCalHold = extractStrategicFeatures(bullState, generateShopCandidates(bullState, { simulated: false }).find(c => c.action.kind === 'hold')!, { calibrated: true });
+  assert.equal(bullCalHold.values.holdExcessCashOverCap, 0);
+});
+
+test('Parche 1 (shadow-2.1-cal): (d) elimina la caída abrupta de packEv cuando selective-sim devuelve baseWinRate >= 0.9', () => {
+  // Shop with $27 and a $6 Spectral Jumbo pack (crosses $25 interest cap: $27 -> $21).
+  const state = makeShopState({
+    ante: 2, money: 27, deckUnknown: false, nextKind: 'big', nextTarget: 1200, bossTarget: 1600, bossId: 'the_pillar',
+    jokers: [mkJoker('j-1', 'odd_todd', 2), mkJoker('j-2', 'half_joker', 2)],
+    packOffers: [{ offerId: 'p-spec', catalogId: 'spectral-jumbo', price: known(6) }],
+  });
+
+  const stableSimMap = new Map<string, SimulationSignal>([
+    ['hold', { baseWinRate: 1.0, candidateWinRate: 1.0, candidateSpareHandRate: 1.0 }],
+    ['open_pack:p-spec', { baseWinRate: 1.0, candidateWinRate: 1.0, candidateSpareHandRate: 1.0 }],
+  ]);
+
+  // Uncalibrated: crossing uncertainty >= 0.65 with baseWinRate=1.0 crashes packRecommendedSignal from 1 to 0!
+  const uncalNoSim = assessShopShadow(state, { model: UTILITY_MODEL_V2_1_BT, calibrated: false });
+  const uncalWithSim = assessShopShadow(state, { model: UTILITY_MODEL_V2_1_BT, calibrated: false, simByActionId: stableSimMap });
+  const uncalPackBefore = uncalNoSim.ranked.find(r => r.candidate.action.actionId === 'open_pack:p-spec')!;
+  const uncalPackAfter = uncalWithSim.ranked.find(r => r.candidate.action.actionId === 'open_pack:p-spec')!;
+  assert.ok((uncalPackBefore.features.values.packRecommendedSignal ?? 0) > (uncalPackAfter.features.values.packRecommendedSignal ?? 0),
+    'El control sin calibrar debe reproducir la caída abrupta de packRecommendedSignal.');
+
+  // Calibrated: identical packEvNetNorm, packRecommendedSignal, and marginOverHold before vs after stable sim!
+  const calNoSim = assessShopShadow(state, { model: UTILITY_MODEL_V2_1_BT, calibrated: true });
+  const calWithSim = assessShopShadow(state, { model: UTILITY_MODEL_V2_1_BT, calibrated: true, simByActionId: stableSimMap });
+  const calPackBefore = calNoSim.ranked.find(r => r.candidate.action.actionId === 'open_pack:p-spec')!;
+  const calPackAfter = calWithSim.ranked.find(r => r.candidate.action.actionId === 'open_pack:p-spec')!;
+  assert.equal(calPackAfter.features.values.packRecommendedSignal, calPackBefore.features.values.packRecommendedSignal);
+  assert.equal(calPackAfter.features.values.packEvNetNorm, calPackBefore.features.values.packEvNetNorm);
+  assert.equal(calPackAfter.marginOverHold, calPackBefore.marginOverHold);
+
+  // When selective-sim detects REAL instability (baseWinRate = 0.5 < 0.85), calibrated STILL escalates to survival!
+  const unstableSimMap = new Map<string, SimulationSignal>([
+    ['hold', { baseWinRate: 0.5, candidateWinRate: 0.5, candidateSpareHandRate: 0.1 }],
+    ['open_pack:p-spec', { baseWinRate: 0.5, candidateWinRate: 0.5, candidateSpareHandRate: 0.1 }],
+  ]);
+  const calUnstable = assessShopShadow(state, { model: UTILITY_MODEL_V2_1_BT, calibrated: true, simByActionId: unstableSimMap });
+  assert.equal(calUnstable.regime, 'survival');
+});
+
+test('Paso A + Paso B (shadow-2.1-mc): (a) identidad bit a bit de utility-2.1-bt y swaps H2 optimizados', () => {
+  // Full 5/5 joker tray with an EXPLICIT 52-card known deck to exercise deck-sharing + fast projectJokerSwap!
+  const swapState = makeShopState({
+    ante: 4,
+    money: 28,
+    deckUnknown: false,
+    nextKind: 'big',
+    nextTarget: 7500,
+    bossTarget: 10000,
+    bossId: 'the_hook',
+    jokers: [
+      mkJoker('j-1', 'joker', 1),
+      mkJoker('j-2', 'jolly', 1),
+      mkJoker('j-3', 'abstract_joker', 2),
+      mkJoker('j-4', 'blue_joker', 2),
+      mkJoker('j-5', 'odd_todd', 2),
+    ],
+    cardOffers: [
+      { offerId: 'o-gros', catalogId: 'gros_michel', label: 'Gros Michel', kind: 'joker', price: known(5), edition: known('base'), stickers: known([]) },
+      { offerId: 'o-banner', catalogId: 'banner', label: 'Banner', kind: 'joker', price: known(5), edition: known('base'), stickers: known([]) },
+    ],
+  });
+  swapState.observed.deck = known({ cards: standardDeck() });
+  const before = structuredClone(swapState);
+
+  const cands = generateShopCandidates(swapState);
+  const swaps = cands.filter(c => c.action.kind === 'swap_joker');
+  assert.equal(swaps.length, 10, '5 comodines x 2 ofertas debe generar 10 swaps.');
+
+  // Every fast swap projection must match double applyShopAction bit-for-bit!
+  for (const sw of swaps) {
+    const soldH2 = applyShopAction(swapState, { type: 'sell', instanceId: sw.action.sellInstanceId! }, { expectedRevision: swapState.revision, updatedAt: swapState.updatedAt });
+    assert.equal(soldH2.ok, true);
+    if (!soldH2.ok) continue;
+    const rem = soldH2.value.state.observed.jokers.status === 'known' ? soldH2.value.state.observed.jokers.value : [];
+    const boughtH2 = applyShopAction(
+      soldH2.value.state,
+      { type: 'buy', offerId: sw.action.offerId!, instanceId: shopPurchaseInstanceId(sw.action.offerId!, rem) },
+      { expectedRevision: soldH2.value.state.revision, updatedAt: swapState.updatedAt },
+    );
+    assert.equal(boughtH2.ok, true);
+    if (!boughtH2.ok) continue;
+    assert.equal(sw.action.legalBasis, 'h2_projected');
+    assert.deepEqual(sw.projectedState, boughtH2.value.state, `Swap ${sw.action.actionId} debe coincidir bit a bit con applyShopAction doble.`);
+  }
+  assert.deepEqual(swapState, before, 'Nunca debe mutar el estado observado.');
+
+  // Explicit rollback engine='utility-2.1-bt' remains bit-for-bit unchanged when flags are omitted or false.
+  assert.equal(ACTIVE_SHOP_ENGINE, 'utility-2.1-mc');
+  const prodDefault = assessShopShadow(swapState, { model: UTILITY_MODEL_V2_1_BT });
+  const prodExplicitFalse = assessShopShadow(swapState, { model: UTILITY_MODEL_V2_1_BT, calibrated: false, mcRegime: false });
+  const stripTiming = (r: ReturnType<typeof assessShopShadow>) => ({ ...r, elapsedMs: 0 });
+  assert.deepEqual(stripTiming(prodDefault), stripTiming(prodExplicitFalse));
+  const rollbackBt = assessRunWithActiveShopPolicy(swapState, undefined, 10_000, undefined, 'utility-2.1-bt');
+  assert.deepEqual(rollbackBt.shop, prodDefault.shop);
+});
+
+test('Paso A (shadow-2.1-mc): (b) piso de mano secundaria elimina el pánico falso en A1R1 Big Blind 450 y respeta The Mouth', () => {
+  // Ante 1 Round 1 shop with 0 jokers facing Big Blind 450 (Blue Deck, 5 hands, 3 discards).
+  const a1r1Blue = makeShopState({
+    ante: 1,
+    money: 7,
+    deckUnknown: true,
+    nextKind: 'big',
+    nextTarget: 450,
+    bossTarget: 600,
+    bossId: 'the_hook',
+    jokers: [],
+  });
+  a1r1Blue.observed.resources.handsPerRound = known(5);
+  a1r1Blue.observed.resources.discardsPerRound = known(3);
+
+  const calBlue = estimatePartialRunScore(a1r1Blue, { calibrated: true });
+  assert.ok(calBlue.logScoreToNextBlind >= 0.12,
+    `A1R1 Big Blind 450 (Blue) no debe disparar pánico falso (log=${calBlue.logScoreToNextBlind}, score=${calBlue.roundScoreEstimate}).`);
+  assert.equal(detectStrategicRegime(a1r1Blue, calBlue), 'growth');
+
+  // Even on a 4-hand deck, A1R1 Big Blind 450 stays comfortably above 0.12 (no panic).
+  const a1r1FourHands = structuredClone(a1r1Blue);
+  a1r1FourHands.observed.resources.handsPerRound = known(4);
+  const calFour = estimatePartialRunScore(a1r1FourHands, { calibrated: true });
+  assert.ok(calFour.logScoreToNextBlind >= 0.12,
+    `A1R1 Big Blind 450 (4 manos) no debe disparar pánico falso (log=${calFour.logScoreToNextBlind}).`);
+  assert.equal(detectStrategicRegime(a1r1FourHands, calFour), 'growth');
+
+  // On The Mouth (1 hand type only), secondary fallback is forbidden, so score stays strictly lower than neutral boss.
+  const mouthState = makeShopState({
+    ante: 1,
+    money: 7,
+    deckUnknown: true,
+    nextKind: 'boss',
+    nextTarget: 600,
+    bossTarget: 600,
+    bossId: 'the_mouth',
+    jokers: [],
+  });
+  const pillarState = structuredClone(mouthState);
+  if (pillarState.observed.nextBlind.status === 'known') pillarState.observed.nextBlind.value.bossId = known('the_pillar');
+  if (pillarState.observed.visibleBoss.status === 'known') pillarState.observed.visibleBoss.value.bossId = known('the_pillar');
+  assert.ok(
+    estimatePartialRunScore(mouthState, { calibrated: true }).roundScoreEstimate
+      < estimatePartialRunScore(pillarState, { calibrated: true }).roundScoreEstimate * 0.65,
+    'The Mouth no debe recibir piso de mano secundaria porque prohíbe cambiar de tipo de mano.',
+  );
+});
+
+test('Paso B (shadow-2.1-mc): (c) selective-sim con mc_32 completa en < 25 ms, detecta mejoras reales, usa corte 0.65 y cae a proxy_cal si deck=unknown', () => {
+  // Tight Ante 2 Boss (target=2400) where 0 jokers struggle (~0% win) and strong scoring jokers lift survival clearly!
+  const tightKnown = makeShopState({
+    ante: 2,
+    money: 16,
+    deckUnknown: false,
+    nextKind: 'boss',
+    nextTarget: 2400,
+    bossTarget: 2400,
+    bossId: 'the_hook',
+    jokers: [],
+    cardOffers: [
+      { offerId: 'o-gros', catalogId: 'gros_michel', label: 'Gros Michel', kind: 'joker', price: known(5), edition: known('base'), stickers: known([]) },
+      { offerId: 'o-stunt', catalogId: 'stuntman', label: 'Stuntman', kind: 'joker', price: known(7), edition: known('base'), stickers: known([]) },
+      { offerId: 'o-half', catalogId: 'half_joker', label: 'Half Joker', kind: 'joker', price: known(5), edition: known('base'), stickers: known([]) },
+      { offerId: 'o-jolly', catalogId: 'jolly', label: 'Jolly Joker', kind: 'joker', price: known(3), edition: known('base'), stickers: known([]) },
+    ],
+    packOffers: [{ offerId: 'p-arc', catalogId: 'arcana-normal', price: known(4) }],
+  });
+  tightKnown.observed.deck = known({ cards: standardDeck() });
+  tightKnown.observed.resources.handsPerRound = known(4);
+  tightKnown.observed.resources.discardsPerRound = known(3);
+  const before = structuredClone(tightKnown);
+
+  // Warm up V8 JIT once before asserting strict latency bound (< 25 ms).
+  const mcOpts = {
+    model: UTILITY_MODEL_V2_1_BT,
+    calibrated: true,
+    mcRegime: true,
+    selectiveSim: {
+      engine: 'fast-mc' as const,
+      samples: FAST_MC_SELECTIVE_SAMPLES,
+      maxCandidates: FAST_MC_SELECTIVE_MAX_CANDIDATES,
+      uncertaintyThreshold: 0,
+      budgetMs: FAST_MC_SELECTIVE_BUDGET_MS,
+    },
+  };
+  assessShopWithSelectiveSim(tightKnown, mcOpts);
+
+  const mcRes = assessShopWithSelectiveSim(tightKnown, mcOpts);
+
+  assert.equal(mcRes.selectiveSim.triggered, true);
+  assert.equal(mcRes.selectiveSim.budgetExhausted, false);
+  assert.equal(mcRes.selectiveSim.simulatedActionIds.length, 5, 'Debe evaluar estado base + top-4 candidatos deterministas (5 total).');
+  assert.ok(mcRes.selectiveSim.elapsedMs < 25,
+    `selective-sim con mc_32 debe completar en < 25 ms (obtuvo ${mcRes.selectiveSim.elapsedMs} ms).`);
+
+  // Detects real survival lift from base (~0) to scoring joker candidates (e.g. Gros Michel / Half Joker / Stuntman)!
+  const holdSig = mcRes.selectiveSim.simByActionId?.get('hold');
+  const grosSig = mcRes.selectiveSim.simByActionId?.get('buy_joker:o-gros');
+  const packSig = mcRes.selectiveSim.simByActionId?.get('open_pack:p-arc');
+  assert.ok(holdSig && grosSig && packSig);
+  assert.ok(holdSig.baseWinRate < 0.65, `Esperaba supervivencia base < 0.65 sin comodines ante 2400, obtuvo ${holdSig.baseWinRate}`);
+  assert.ok(grosSig.candidateWinRate > holdSig.baseWinRate + 0.30,
+    `Gros Michel debe elevar la supervivencia real en mc_32 (cand=${grosSig.candidateWinRate} vs base=${holdSig.baseWinRate}).`);
+  assert.equal(packSig.candidateWinRate, holdSig.baseWinRate, 'Los sobres ocultos siguen anclados a baseWinRate.');
+  assert.equal(mcRes.regime, 'survival');
+  assert.deepEqual(tightKnown, before, 'Nunca debe mutar el estado observado.');
+
+  // Calibrated regime cutoff (0.65, NOT 0.85): winProb = 0.75 stays growth under mcRegime=true, vs survival under legacy 0.85!
+  const midRiskState = makeShopState({
+    ante: 3,
+    money: 22,
+    deckUnknown: false,
+    nextKind: 'big',
+    nextTarget: 2800,
+    bossTarget: 4000,
+    bossId: 'the_pillar',
+    jokers: [mkJoker('j-1', 'gros_michel', 2), mkJoker('j-2', 'stuntman', 4)],
+  });
+  const midProxy = estimatePartialRunScore(midRiskState, { calibrated: true });
+  assert.equal(detectStrategicRegime(midRiskState, midProxy, 0.75, undefined, false), 'survival', 'Legacy usa corte 0.85.');
+  assert.equal(detectStrategicRegime(midRiskState, midProxy, 0.75, undefined, true), 'growth', 'mcRegime usa corte calibrado 0.65.');
+  assert.equal(detectStrategicRegime(midRiskState, midProxy, 0.60, undefined, true), 'survival', 'mcRegime escala a survival con winProb < 0.65.');
+
+  // Strictly H1: when deck.status === 'unknown', fast-mc does NOT run and falls back cleanly to corrected proxy_cal!
+  const unknownState = structuredClone(tightKnown);
+  unknownState.observed.deck = unknown('Mazo modificado no observable.');
+  assert.equal(estimateFastBlindMc(unknownState, { samples: 32 }).status, 'unavailable');
+  const fallbackRes = assessShopWithSelectiveSim(unknownState, {
+    model: UTILITY_MODEL_V2_1_BT,
+    calibrated: true,
+    mcRegime: true,
+    selectiveSim: {
+      engine: 'fast-mc',
+      samples: FAST_MC_SELECTIVE_SAMPLES,
+      maxCandidates: FAST_MC_SELECTIVE_MAX_CANDIDATES,
+      uncertaintyThreshold: 0,
+      budgetMs: FAST_MC_SELECTIVE_BUDGET_MS,
+    },
+  });
+  const directProxyCal = assessShopShadow(unknownState, { model: UTILITY_MODEL_V2_1_BT, calibrated: true, mcRegime: true });
+  assert.equal(fallbackRes.selectiveSim.triggered, false);
+  assert.equal(fallbackRes.selectiveSim.elapsedMs, 0);
+  assert.equal(fallbackRes.selectedAction.actionId, directProxyCal.selectedAction.actionId);
+  assert.equal(fallbackRes.regime, directProxyCal.regime);
 });

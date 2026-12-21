@@ -194,6 +194,14 @@ export interface ShadowShopOptions {
  simByActionId?:ReadonlyMap<string,SimulationSignal>|undefined;
  packContext?:PackEvContext|undefined;
  objective?:ShopPlan|undefined;
+ /** Enable shadow-2.1-cal proxy calibration, adaptive cash reserve, and smooth selective-sim packEv.
+  * Defaults to `false` so production `utility-2.1-bt` remains bit-for-bit identical. */
+ calibrated?:boolean|undefined;
+ /** Use calibrated MC winProb cutoff (`< 0.65`) for regime detection and packEv when `simByActionId` is present (`shadow-2.1-mc`).
+  * Defaults to `false` so production `utility-2.1-bt` remains bit-for-bit identical. */
+ mcRegime?:boolean|undefined;
+ /** Internal optimization: reuse pre-generated candidates when `packCtx` is unchanged (e.g. second pass of `assessShopWithSelectiveSim`). */
+ pregeneratedCandidates?:readonly GeneratedShopCandidate[]|undefined;
 }
 
 function candidateTieOrder(a:ScoredShadowCandidate,b:ScoredShadowCandidate):number {
@@ -218,20 +226,31 @@ export function assessShopShadow(
  const started=performance.now();
  const model=options.model??UTILITY_MODEL_V2_0_SEED;
  const objective=options.objective;
- const baseProxy=estimatePartialRunScore(state);
+ const calibrated=Boolean(options.calibrated);
+ const mcRegime=Boolean(options.mcRegime);
+ const simSurvivalCutoff=mcRegime?0.65:0.85;
+ const baseProxy=estimatePartialRunScore(state,calibrated?{calibrated:true}:undefined);
  const moneyNow=state.observed.money.status==='known'?state.observed.money.value:0;
  const baseHorizonCash=projectEconomicHorizon(state,moneyNow,3,false);
  const baseValue=options.valueModel
   ?predictStateValue(state,options.valueModel,{proxy:baseProxy,horizonCash3R:baseHorizonCash})
   :undefined;
  const simHold=options.simByActionId?.get('hold');
- const packCtx:PackEvContext=options.packContext??{
-  simulated:Boolean(simHold),
-  ...(simHold?{baseWinRate:simHold.baseWinRate,baseStable:simHold.baseWinRate>=0.9}:{}),
-  ...(objective?{objective}:{}),
- };
+ // Under calibrated mode, avoid the abrupt packEv cliff when selective-sim triggers
+ // with a stable board (baseWinRate >= cutoff): only pass simulated instability when baseWinRate < cutoff.
+ const packCtx:PackEvContext=options.packContext??(calibrated
+  ?{
+    simulated:Boolean(simHold&&simHold.baseWinRate<simSurvivalCutoff),
+    ...(simHold&&simHold.baseWinRate<simSurvivalCutoff?{baseWinRate:simHold.baseWinRate,baseStable:false}:{}),
+    ...(objective?{objective}:{}),
+   }
+  :{
+    simulated:Boolean(simHold),
+    ...(simHold?{baseWinRate:simHold.baseWinRate,baseStable:simHold.baseWinRate>=0.9}:{}),
+    ...(objective?{objective}:{}),
+   });
 
- const candidates=generateShopCandidates(state,packCtx);
+ const candidates=options.pregeneratedCandidates??generateShopCandidates(state,packCtx);
  const extracted=candidates.map(candidate=>{
   const features=extractStrategicFeatures(state,candidate,{
    baseProxy,
@@ -239,6 +258,8 @@ export function assessShopShadow(
    simByActionId:options.simByActionId,
    valueModel:options.valueModel,
    baseValue,
+   ...(calibrated?{calibrated:true}:{}),
+   ...(mcRegime?{mcRegime:true}:{}),
   });
   const score=scoreFeatureVector(features,model);
   return {candidate,features,score};

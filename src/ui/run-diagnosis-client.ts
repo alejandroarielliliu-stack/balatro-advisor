@@ -1,4 +1,4 @@
-import {ACTIVE_SHOP_ENGINE,ACTIVE_SHOP_POLICY_VERSION,RUN_DIAGNOSIS_POLICY} from '../advisor/run-diagnosis.js';
+import {ACTIVE_SHOP_ENGINE,ACTIVE_SHOP_POLICY_VERSION,LEGACY_UTILITY_SHOP_POLICY_VERSION,RUN_DIAGNOSIS_POLICY} from '../advisor/run-diagnosis.js';
 import type {RunAssessment,ShopDiagnosisEngine} from '../advisor/run-diagnosis.js';
 import type {GameState} from '../state/model.js';
 import {analysisBinding,canonical} from '../storage/confirmed-record.js';
@@ -21,12 +21,14 @@ function parseEngineToken(raw:string|null|undefined):ShopDiagnosisEngine|null {
  const norm=raw.trim().toLowerCase();
  if(norm==='legacy-1.9'||norm==='1.9'||norm===RUN_DIAGNOSIS_POLICY)return 'legacy-1.9';
  if(norm==='utility-2.1-bt'||norm==='2.1-bt'||norm==='2.1')return 'utility-2.1-bt';
+ if(norm==='utility-2.1-mc'||norm==='2.1-mc'||norm==='mc')return 'utility-2.1-mc';
  return null;
 }
 
-/** Read-only resolution of the active browser shop engine (`utility-2.1-bt` by default,
- * with `legacy-1.9` selectable via controller option, `?shopEngine=1.9`/`?advisor=1.9`,
- * or read-only `localStorage` override). Never writes storage. */
+/** Read-only resolution of the active browser shop engine (`utility-2.1-mc` by default,
+ * with `utility-2.1-bt` and `legacy-1.9` selectable via controller option,
+ * `?shopEngine=utility-2.1-bt`/`?shopEngine=1.9`, or read-only `localStorage` override).
+ * Never writes storage. */
 export function resolveShopDiagnosisEngine(explicit?:ShopDiagnosisEngine):ShopDiagnosisEngine {
  if(explicit)return explicit;
  try{
@@ -62,7 +64,11 @@ export function createRunDiagnosisController(changed:()=>void,options?:RunDiagno
   const input=state&&(state.phase==='shop'||state.phase==='blind_select')?state:null;
   const objective=input?.phase==='shop'?currentShopPlan(input):undefined;
   const engine=resolveShopDiagnosisEngine(options?.engine);
-  const policyVersion=engine==='legacy-1.9'?RUN_DIAGNOSIS_POLICY:ACTIVE_SHOP_POLICY_VERSION;
+  const policyVersion=engine==='legacy-1.9'
+   ?RUN_DIAGNOSIS_POLICY
+   :engine==='utility-2.1-bt'
+    ?LEGACY_UTILITY_SHOP_POLICY_VERSION
+    :ACTIVE_SHOP_POLICY_VERSION;
   const key=input?JSON.stringify(canonical([policyVersion,analysisBinding(input),input,objective??null])):null;
   if(key===currentKey)return;
   currentKey=key;

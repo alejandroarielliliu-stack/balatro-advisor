@@ -1,5 +1,5 @@
 import {ALL_JOKER_FACTS} from '../catalog/all-joker-facts.js';
-import {blindRequirement} from '../catalog/blinds.js';
+import {blindRequirement,SUIT_DEBUFF_BOSSES} from '../catalog/blinds.js';
 import {HAND_BASES} from '../catalog/initial.js';
 import type {HandId} from '../catalog/initial.js';
 import {PLANET_HANDS} from '../rules/planet.js';
@@ -36,6 +36,12 @@ export interface PartialScoreProxyEstimate {
  logScoreToBoss:number;
  deckAssumed:'observed'|'unknown_conservative';
  composition:ProxyCompositionSummary;
+}
+
+export interface PartialScoreProxyOptions {
+ /** Enable calibrated H1 repeatability, discard, and boss-modifier discounts (`shadow-2.1-cal`).
+  * Defaults to `false` so production `utility-2.1-bt` remains bit-for-bit identical. */
+ calibrated?:boolean|undefined;
 }
 
 const DECAYING_IDS=new Set(['popcorn','ice_cream','selzer','gros_michel']);
@@ -87,6 +93,103 @@ function scoringCardsCount(hand:HandId):number {
  }
 }
 
+function calibratedDiscardFactor(hand:HandId,effectiveDiscards:number):number {
+ if(effectiveDiscards>=3)return 1.0;
+ if(effectiveDiscards===2){
+  if(hand==='high_card'||hand==='pair')return 1.0;
+  if(hand==='two_pair'||hand==='three_kind')return 0.94;
+  return 0.90;
+ }
+ if(effectiveDiscards===1){
+  if(hand==='high_card')return 1.0;
+  if(hand==='pair')return 0.95;
+  if(hand==='two_pair')return 0.86;
+  if(hand==='three_kind')return 0.82;
+  return 0.76;
+ }
+ // 0 discards (e.g. The Water): drawing multi-card combos is sharply constrained.
+ if(hand==='high_card')return 1.0;
+ if(hand==='pair')return 0.90;
+ if(hand==='two_pair')return 0.72;
+ if(hand==='three_kind')return 0.68;
+ return 0.55;
+}
+
+function calibratedHandRepeatabilityFactor(
+ hand:HandId,
+ jokers:readonly JokerInstance[],
+ handCounts:Record<string,Fact<number>>|undefined,
+ level:number,
+ deckSuitsMaxRatio:number,
+ deckRankMaxRatio:number,
+ effectiveDiscards:number,
+ nextBlindBossId:string,
+ hasChicot:boolean,
+):number {
+ const has=new Set(jokers.map(j=>j.catalogId));
+ const played=value(handCounts?.[hand])??0;
+ const historyBoost=played>=8?0.08:played>=4?0.04:0;
+ const levelBoost=level>=4?0.06:level>=2?0.03:0;
+ let base:number;
+ let hasEnabler=false;
+ switch(hand){
+  case 'high_card': base=1.0; hasEnabler=true; break;
+  case 'pair': base=0.98; hasEnabler=true; break;
+  case 'two_pair': base=Math.min(0.95,0.80+historyBoost+levelBoost); hasEnabler=true; break;
+  case 'three_kind': {
+   const rankBoost=deckRankMaxRatio>=0.14?0.16:deckRankMaxRatio>=0.11?0.08:0;
+   hasEnabler=rankBoost>0;
+   base=Math.min(0.90,0.48+rankBoost+historyBoost+levelBoost);
+   break;
+  }
+  case 'flush': {
+   const utility=(has.has('four_fingers')||has.has('smeared')?0.24:0)
+    +(deckSuitsMaxRatio>=0.42?0.26:deckSuitsMaxRatio>=0.34?0.15:0);
+   hasEnabler=utility>0;
+   base=Math.min(0.92,0.40+utility+historyBoost+levelBoost);
+   break;
+  }
+  case 'straight': {
+   const utility=(has.has('shortcut')?0.28:0)+(has.has('four_fingers')?0.18:0);
+   hasEnabler=utility>0;
+   base=Math.min(0.90,0.34+utility+historyBoost+levelBoost);
+   break;
+  }
+  case 'full_house': {
+   const rankBoost=deckRankMaxRatio>=0.14?0.20:deckRankMaxRatio>=0.11?0.10:0;
+   hasEnabler=rankBoost>0;
+   base=Math.min(0.86,0.32+rankBoost+historyBoost+levelBoost);
+   break;
+  }
+  default: base=0.30; break;
+ }
+ let factor=base*calibratedDiscardFactor(hand,effectiveDiscards);
+ if(!hasChicot){
+  if(nextBlindBossId==='the_needle'){
+   // Single-hand variance: missing one draw on a combo hand is immediately lethal.
+   if(hand==='flush'||hand==='straight'||hand==='full_house')factor*=hasEnabler?0.88:0.74;
+   else if(hand==='three_kind'||hand==='two_pair')factor*=0.88;
+   else factor*=0.95;
+  } else if(nextBlindBossId==='the_manacle'){
+   if(hand==='flush'||hand==='straight'||hand==='full_house')factor*=0.82;
+   else if(hand==='three_kind'||hand==='two_pair')factor*=0.88;
+   else if(hand==='pair')factor*=0.94;
+   else factor*=0.97;
+  } else if(nextBlindBossId==='the_hook'){
+   if(hand==='flush'||hand==='straight'||hand==='full_house'||hand==='three_kind'||hand==='two_pair')factor*=0.84;
+   else factor*=0.92;
+  } else if(nextBlindBossId==='the_mouth'){
+   if(hand==='flush'||hand==='straight'||hand==='full_house')factor*=0.72;
+   else if(hand==='three_kind')factor*=0.82;
+   else if(hand==='two_pair')factor*=0.90;
+   else factor*=0.96;
+  } else if(nextBlindBossId==='the_house'){
+   factor*=0.86;
+  }
+ }
+ return Math.max(0.15,Math.min(1.0,factor));
+}
+
 function handRepeatabilityFactor(
  hand:HandId,
  jokers:readonly JokerInstance[],
@@ -133,6 +236,23 @@ interface JokerHandBonus {
  hasUnknownCounter:boolean;
 }
 
+interface CalibratedJokerContext {
+ calibrated:boolean;
+ repeatFactor:number;
+ debuffedSuit:'S'|'H'|'D'|'C'|undefined;
+ debuffedSuitRatio:number;
+ darkSuitRatio:number;
+}
+
+const SUIT_JOKER_TARGET:Readonly<Record<string,'S'|'H'|'D'|'C'>>={
+ greedy_joker:'D',
+ lusty_joker:'H',
+ wrathful_joker:'S',
+ gluttenous_joker:'C',
+ arrowhead:'S',
+ onyx_agate:'C',
+};
+
 function evaluateSingleJokerForHand(
  joker:JokerInstance,
  state:GameStateV02,
@@ -142,6 +262,7 @@ function evaluateSingleJokerForHand(
  discardsPerRound:number,
  bossId:string,
  deckSummary:ReturnType<typeof inspectDeckMaterial>,
+ cal?:CalibratedJokerContext,
 ):JokerHandBonus {
  const id=joker.catalogId;
  const ed=value(joker.edition)??'base';
@@ -151,8 +272,12 @@ function evaluateSingleJokerForHand(
  let isDormantXMult=false;
  let hasUnknownCounter=false;
 
+ const calibrated=Boolean(cal?.calibrated);
  const hasChicot=jokers.some(j=>j.catalogId==='chicot');
  const faceDebuffed=bossId==='the_plant'&&!hasChicot;
+ const isNeedle=calibrated&&bossId==='the_needle'&&!hasChicot;
+ const activeSuitRatio=calibrated&&cal?.debuffedSuit?Math.max(0.05,1-cal.debuffedSuitRatio):1;
+ const suitDebuffedThisJoker=Boolean(calibrated&&cal?.debuffedSuit&&SUIT_JOKER_TARGET[id]===cal.debuffedSuit);
  const hasPareidolia=jokers.some(j=>j.catalogId==='pareidolia');
  const hasSmeared=jokers.some(j=>j.catalogId==='smeared');
  const cards=scoringCardsCount(hand);
@@ -175,7 +300,7 @@ function evaluateSingleJokerForHand(
   case 'gros_michel': mult+=15; break;
   case 'popcorn': mult+=cMult!==undefined?Math.max(0,cMult):12; break;
   case 'ice_cream': chips+=cChips!==undefined?Math.max(0,cChips):60; break;
-  case 'mystic_summit': mult+=15; break;
+  case 'mystic_summit': mult+=isNeedle?10:15; break;
   case 'misprint': mult+=11.5; break;
   case 'raised_fist': mult+=8; break;
   case 'banner': chips+=30*Math.max(0,discardsPerRound-1); break;
@@ -223,20 +348,22 @@ function evaluateSingleJokerForHand(
 
   // Card-triggered +Mult / +Chips (conservative expectation from scoring count)
   case 'greedy_joker': case 'lusty_joker': case 'wrathful_joker': case 'gluttenous_joker': {
-   const suitHits=hand==='flush'?(hasSmeared?4:3.5):cards*(hasSmeared?0.45:0.25);
-   mult+=3*suitHits;
+   if(!suitDebuffedThisJoker){
+    const suitHits=hand==='flush'?(hasSmeared?4:3.5):cards*(hasSmeared?0.45:0.25);
+    mult+=3*suitHits*activeSuitRatio;
+   }
    break;
   }
-  case 'even_steven': mult+=4*cards*0.38; break;
-  case 'odd_todd': chips+=31*cards*0.38; break;
-  case 'scholar': chips+=20*Math.min(2,cards*0.18); mult+=4*Math.min(2,cards*0.18); break;
-  case 'fibonacci': mult+=8*cards*0.35; break;
-  case 'walkie_talkie': chips+=10*cards*0.20; mult+=4*cards*0.20; break;
-  case 'scary_face': if(!faceDebuffed)chips+=30*cards*(hasPareidolia?1:0.28); break;
-  case 'smiley': if(!faceDebuffed)mult+=5*cards*(hasPareidolia?1:0.28); break;
-  case 'shoot_the_moon': if(!faceDebuffed)mult+=13*0.65; break;
-  case 'onyx_agate': mult+=7*(hand==='flush'?2.5:cards*0.25); break;
-  case 'arrowhead': chips+=50*(hand==='flush'?2.5:cards*0.25); break;
+  case 'even_steven': mult+=4*cards*0.38*activeSuitRatio; break;
+  case 'odd_todd': chips+=31*cards*0.38*activeSuitRatio; break;
+  case 'scholar': chips+=20*Math.min(2,cards*0.18)*activeSuitRatio; mult+=4*Math.min(2,cards*0.18)*activeSuitRatio; break;
+  case 'fibonacci': mult+=8*cards*0.35*activeSuitRatio; break;
+  case 'walkie_talkie': chips+=10*cards*0.20*activeSuitRatio; mult+=4*cards*0.20*activeSuitRatio; break;
+  case 'scary_face': if(!faceDebuffed)chips+=30*cards*(hasPareidolia?1:0.28)*activeSuitRatio; break;
+  case 'smiley': if(!faceDebuffed)mult+=5*cards*(hasPareidolia?1:0.28)*activeSuitRatio; break;
+  case 'shoot_the_moon': if(!faceDebuffed)mult+=13*0.65*activeSuitRatio; break;
+  case 'onyx_agate': if(!suitDebuffedThisJoker)mult+=7*(hand==='flush'?2.5:cards*0.25)*activeSuitRatio; break;
+  case 'arrowhead': if(!suitDebuffedThisJoker)chips+=50*(hand==='flush'?2.5:cards*0.25)*activeSuitRatio; break;
   case 'wee': chips+=cChips??0; break;
 
   // Observed-history & counter-scaling +Mult / +Chips (honest floor if counter unknown!)
@@ -261,7 +388,8 @@ function evaluateSingleJokerForHand(
   case 'photograph': {
    if(!faceDebuffed){
     const hasChad=jokers.some(j=>j.catalogId==='hanging_chad');
-    const faceProb=hasPareidolia?1.0:(cards>=4?0.75:cards>=2?0.55:0.35);
+    const baseFaceProb=hasPareidolia?1.0:(cards>=4?0.75:cards>=2?0.55:0.35);
+    const faceProb=baseFaceProb*(isNeedle?0.75:1.0)*activeSuitRatio;
     const eff=hasChad?1+(Math.pow(2,3)-1)*faceProb:1+faceProb;
     xmult*=eff;
    } else {
@@ -272,13 +400,28 @@ function evaluateSingleJokerForHand(
   case 'card_sharp': {
    if(bossId==='the_eye'||handsPerRound<=1){
     isDormantXMult=true;
+   } else if(calibrated){
+    // Scale expected Card Sharp repeats by the hand's repeatability (Flush/Straight repeat less than Pair).
+    const repeatsAfterFirst=Math.max(0,handsPerRound*(cal?.repeatFactor??1)-1);
+    xmult*=(1+repeatsAfterFirst*3)/Math.max(1,1+repeatsAfterFirst);
    } else {
     // Active on hands 2..N of the round; effective average multiplier across the round.
     xmult*=(1+(handsPerRound-1)*3)/handsPerRound;
    }
    break;
   }
-  case 'blackboard': xmult*=2.1; break; // conservative reliability without assuming black-only deck
+  case 'blackboard': {
+   if(!calibrated){
+    xmult*=2.1;
+   } else {
+    const darkRatio=cal?.darkSuitRatio??0.5;
+    let factor=darkRatio>=0.65?2.2:1.65;
+    if(isNeedle)factor=Math.min(factor,1.35);
+    if(discardsPerRound===0)factor=Math.min(factor,1.35);
+    xmult*=factor;
+   }
+   break;
+  }
   case 'ramen': xmult*=cX100!==undefined?Math.max(1,cX100/100):1.85; break;
   case 'acrobat': xmult*=(handsPerRound<=1?3:(handsPerRound-1+3)/handsPerRound); break;
   case 'baseball': {
@@ -328,14 +471,14 @@ function evaluateSingleJokerForHand(
    break;
   }
   case 'triboulet': {
-   if(!faceDebuffed)xmult*=1.8;
+   if(!faceDebuffed)xmult*=1+(1.8-1)*(isNeedle?0.75:1.0)*activeSuitRatio;
    else isDormantXMult=true;
    break;
   }
   case 'baron': {
    if(!faceDebuffed&&deckSummary){
     const kings=deckSummary.full.ranks.K??0;
-    const heldKings=Math.min(3,(kings/Math.max(1,deckSummary.full.total))*5);
+    const heldKings=Math.min(3,(kings/Math.max(1,deckSummary.full.total))*5)*activeSuitRatio;
     const factor=Math.pow(1.5,heldKings);
     xmult*=factor;
     if(factor<=1.1)isDormantXMult=true;
@@ -344,10 +487,10 @@ function evaluateSingleJokerForHand(
    }
    break;
   }
-  case 'bloodstone': xmult*=hand==='flush'?1.75:1.15; break;
-  case 'ancient': xmult*=hand==='flush'?1.8:1.15; break;
-  case 'flower_pot': xmult*=cards>=4?1.5:1; if(cards<4)isDormantXMult=true; break;
-  case 'seeing_double': xmult*=cards>=4?1.6:1; if(cards<4)isDormantXMult=true; break;
+  case 'bloodstone': xmult*=hand==='flush'?(isNeedle?1.45:1.75):1.15; break;
+  case 'ancient': xmult*=hand==='flush'?(isNeedle?1.45:1.8):1.15; break;
+  case 'flower_pot': xmult*=cards>=4?(isNeedle?1.25:1.5):1; if(cards<4)isDormantXMult=true; break;
+  case 'seeing_double': xmult*=cards>=4?(isNeedle?1.35:1.6):1; if(cards<4)isDormantXMult=true; break;
   case 'idol': isDormantXMult=true; break;
   default: {
    // Generic fallback from FIT_PROFILES for lesser-used flat scoring jokers.
@@ -368,7 +511,11 @@ function evaluateSingleJokerForHand(
 /** Analytical H1 round-score estimator for partial or unknown decks.
  * Never invents hidden cards or RNG; strictly reflects observed hand bases,
  * jokers, editions, known counters, vouchers, resources, and boss modifiers. */
-export function estimatePartialRunScore(state:GameStateV02):PartialScoreProxyEstimate {
+export function estimatePartialRunScore(
+ state:GameStateV02,
+ options:PartialScoreProxyOptions={},
+):PartialScoreProxyEstimate {
+ const calibrated=Boolean(options.calibrated);
  const jokers=value(state.observed.jokers)??[];
  const nextBlind=value(state.observed.nextBlind);
  const visibleBoss=value(state.observed.visibleBoss);
@@ -384,10 +531,15 @@ export function estimatePartialRunScore(state:GameStateV02):PartialScoreProxyEst
  const consumables=value(ctx?.consumables)??[];
  const deckSummary=inspectDeckMaterial(state);
 
+ const hasObservatory=vouchers.includes('v_observatory');
+ const hasChicot=jokers.some(j=>j.catalogId==='chicot');
+
  const rawHands=value(state.observed.resources.handsPerRound)??(deckId==='blue'?5:4);
  const rawDiscards=value(state.observed.resources.discardsPerRound)??3;
- const effectiveHands=nextBlindBossId==='the_needle'?1:Math.max(1,rawHands);
- const effectiveDiscards=nextBlindBossId==='the_water'?0:Math.max(0,rawDiscards);
+ const effectiveHands=nextBlindBossId==='the_needle'&&(!calibrated||!hasChicot)?1:Math.max(1,rawHands);
+ const effectiveDiscards=(nextBlindBossId==='the_water'&&(!calibrated||!hasChicot))
+  ?0
+  :(calibrated&&nextBlindBossId==='the_house'&&!hasChicot?Math.max(0,rawDiscards-1):Math.max(0,rawDiscards));
 
  const fallbackNextTarget=blindRequirement(ante,nextBlind?.kind??'small',nextBlindBossId,'blue');
  const nextBlindTarget=value(nextBlind?.target)??(fallbackNextTarget.ok?fallbackNextTarget.target:300);
@@ -395,31 +547,75 @@ export function estimatePartialRunScore(state:GameStateV02):PartialScoreProxyEst
  const bossTarget=value(visibleBoss?.target)??(nextBlind?.kind==='boss'?nextBlindTarget:(fallbackBossTarget.ok?fallbackBossTarget.target:nextBlindTarget*2));
 
  let deckSuitsMaxRatio=0.25;
+ let deckRankMaxRatio=4/52;
+ let darkSuitRatio=0.50;
  if(deckSummary&&deckSummary.full.total>0){
   const maxSuit=Math.max(deckSummary.full.suits.S,deckSummary.full.suits.H,deckSummary.full.suits.D,deckSummary.full.suits.C);
   deckSuitsMaxRatio=maxSuit/deckSummary.full.total;
+  const maxRank=Math.max(0,...Object.values(deckSummary.full.ranks));
+  deckRankMaxRatio=maxRank/deckSummary.full.total;
+  darkSuitRatio=(deckSummary.full.suits.S+deckSummary.full.suits.C)/deckSummary.full.total;
  }
 
- const hasObservatory=vouchers.includes('v_observatory');
- const hasChicot=jokers.some(j=>j.catalogId==='chicot');
+ const debuffedSuit=calibrated&&!hasChicot?SUIT_DEBUFF_BOSSES[nextBlindBossId]:undefined;
+ const debuffedSuitRatio=debuffedSuit
+  ?(deckSummary&&deckSummary.full.total>0
+    ?Math.max(0.05,Math.min(0.95,(deckSummary.full.suits[debuffedSuit]??0)/deckSummary.full.total))
+    :0.25)
+  :0;
+
  const hasBlueprint=jokers.filter(j=>j.catalogId==='blueprint'||j.catalogId==='brainstorm').length;
  const physicalScoring=jokers.filter(j=>j.catalogId!=='blueprint'&&j.catalogId!=='brainstorm');
 
- let bestEval:HandEvaluation|null=null;
- let unknownCounterCount=0;
+ interface RawHandEval {
+  hand:HandId;
+  perHandRaw:number;
+  repeat:number;
+  eyeFactor:number;
+  suitBossFactor:number;
+  activeChips:number;
+  activeFlatMult:number;
+  xmult:number;
+  activeXMultCount:number;
+  dormantXMultCount:number;
+  handUnknownCounters:number;
+ }
+
+ const rawEvals:RawHandEval[]=[];
 
  for(const hand of EVALUATED_HANDS){
   const base=handBaseFor(state,hand);
-  let chips=(nextBlindBossId==='the_flint'?Math.max(1,Math.floor(base.chips/2)):base.chips)+expectedCardChips(hand);
-  let mult=nextBlindBossId==='the_flint'?Math.max(1,Math.floor(base.mult/2)):base.mult;
+  const repeat=calibrated
+   ?calibratedHandRepeatabilityFactor(hand,jokers,handCounts,base.level,deckSuitsMaxRatio,deckRankMaxRatio,effectiveDiscards,nextBlindBossId,hasChicot)
+   :handRepeatabilityFactor(hand,jokers,handCounts,base.level,deckSuitsMaxRatio);
+
+  let baseChips=base.chips;
+  let baseMult=base.mult;
+  if(calibrated&&nextBlindBossId==='the_arm'&&!hasChicot&&base.level>1&&effectiveHands>1){
+   let levelSum=0;
+   for(let h=0;h<effectiveHands;h++)levelSum+=Math.max(1,base.level-h);
+   const avgLevel=levelSum/effectiveHands;
+   const [l1Chips,l1Mult]=HAND_BASES[hand];
+   const frac=(avgLevel-1)/(base.level-1);
+   baseChips=l1Chips+(base.chips-l1Chips)*frac;
+   baseMult=l1Mult+(base.mult-l1Mult)*frac;
+  }
+
+  const cardChipsScale=calibrated&&debuffedSuit?Math.max(0.1,1-debuffedSuitRatio):1;
+  let chips=(nextBlindBossId==='the_flint'&&(!calibrated||!hasChicot)?Math.max(1,Math.floor(baseChips/2)):baseChips)+expectedCardChips(hand)*cardChipsScale;
+  let mult=nextBlindBossId==='the_flint'&&(!calibrated||!hasChicot)?Math.max(1,Math.floor(baseMult/2)):baseMult;
   let xmult=1;
   let activeChips=0,activeFlatMult=0,activeXMultCount=0,dormantXMultCount=0;
   let bestCopyableValue=0;
   let bestCopyBonus:JokerHandBonus|null=null;
   let handUnknownCounters=0;
 
+  const calCtx:CalibratedJokerContext|undefined=calibrated
+   ?{calibrated:true,repeatFactor:repeat,debuffedSuit,debuffedSuitRatio,darkSuitRatio}
+   :undefined;
+
   for(const joker of physicalScoring){
-   const b=evaluateSingleJokerForHand(joker,state,jokers,hand,effectiveHands,effectiveDiscards,nextBlindBossId,deckSummary);
+   const b=evaluateSingleJokerForHand(joker,state,jokers,hand,effectiveHands,effectiveDiscards,nextBlindBossId,deckSummary,calCtx);
    chips+=b.chips;
    mult+=b.mult;
    xmult*=b.xmult;
@@ -448,7 +644,8 @@ export function estimatePartialRunScore(state:GameStateV02):PartialScoreProxyEst
 
   // Steel cards in observed deck contribute conservative held-in-hand x1.5 expectation.
   if(deckSummary&&deckSummary.full.total>0&&(deckSummary.full.enhancements.steel??0)>0){
-   const heldSteels=Math.min(3,((deckSummary.full.enhancements.steel??0)/deckSummary.full.total)*4);
+   const steelActiveScale=calibrated&&debuffedSuit?Math.max(0.25,1-debuffedSuitRatio):1;
+   const heldSteels=Math.min(3,((deckSummary.full.enhancements.steel??0)/deckSummary.full.total)*4)*steelActiveScale;
    xmult*=Math.pow(1.5,heldSteels);
   }
 
@@ -465,17 +662,76 @@ export function estimatePartialRunScore(state:GameStateV02):PartialScoreProxyEst
    ?Math.floor(Math.pow(Math.floor((chips+mult*xmult)/2),2))
    :Math.floor(chips*mult*xmult);
 
-  const repeat=handRepeatabilityFactor(hand,jokers,handCounts,base.level,deckSuitsMaxRatio);
   const eyeFactor=nextBlindBossId==='the_eye'&&!hasChicot?0.68:1.0;
-  const roundScore=Math.max(1,Math.floor(perHandRaw*effectiveHands*repeat*eyeFactor));
+  const suitBossFactor=calibrated&&debuffedSuit
+   ?(hand==='flush'?Math.max(0.2,1-debuffedSuitRatio*0.9):Math.max(0.5,1-debuffedSuitRatio*0.5))
+   :1.0;
+  rawEvals.push({hand,perHandRaw,repeat,eyeFactor,suitBossFactor,activeChips,activeFlatMult,xmult,activeXMultCount,dormantXMultCount,handUnknownCounters});
+ }
 
+ // Under calibrated mode, hands where the primary combo misses (the `1 - repeat` fraction)
+ // still play a reliable secondary fallback hand (`pair` / `two_pair`, or `high_card` for `pair`),
+ // except under The Mouth where switching hand types is forbidden.
+ let highCardFloor=0;
+ let pairFloor=0;
+ let twoPairFloor=0;
+ const secondaryAllowed=calibrated&&!(nextBlindBossId==='the_mouth'&&!hasChicot);
+ if(secondaryAllowed){
+  for(const e of rawEvals){
+   const reliable=e.perHandRaw*e.repeat*e.suitBossFactor;
+   if(e.hand==='high_card')highCardFloor=reliable;
+   else if(e.hand==='pair')pairFloor=reliable;
+   else if(e.hand==='two_pair')twoPairFloor=reliable;
+  }
+ }
+
+ let bestEval:HandEvaluation|null=null;
+ let unknownCounterCount=0;
+ for(const e of rawEvals){
+  let roundScore:number;
+  if(!calibrated){
+   roundScore=Math.max(1,Math.floor(e.perHandRaw*effectiveHands*e.repeat*e.eyeFactor*e.suitBossFactor));
+  } else {
+   const primaryPart=e.perHandRaw*e.repeat*e.suitBossFactor;
+   let secondaryPerHand=0;
+   if(secondaryAllowed&&e.repeat<1){
+    if(e.hand==='pair')secondaryPerHand=highCardFloor;
+    else if(e.hand==='two_pair')secondaryPerHand=pairFloor;
+    else if(e.hand!=='high_card')secondaryPerHand=Math.max(pairFloor,twoPairFloor);
+    secondaryPerHand=Math.min(e.perHandRaw*e.suitBossFactor,secondaryPerHand);
+   }
+   const effectivePerHand=primaryPart+secondaryPerHand*(1-e.repeat);
+   roundScore=Math.max(1,Math.floor(effectivePerHand*effectiveHands*e.eyeFactor));
+  }
   if(!bestEval||roundScore>bestEval.roundScore){
-   bestEval={hand,perHand:perHandRaw,roundScore,activeChips,activeFlatMult,activeXMultProduct:xmult,activeXMultCount,dormantXMultCount};
-   unknownCounterCount=handUnknownCounters;
+   bestEval={
+    hand:e.hand,
+    perHand:e.perHandRaw,
+    roundScore,
+    activeChips:e.activeChips,
+    activeFlatMult:e.activeFlatMult,
+    activeXMultProduct:e.xmult,
+    activeXMultCount:e.activeXMultCount,
+    dormantXMultCount:e.dormantXMultCount,
+   };
+   unknownCounterCount=e.handUnknownCounters;
   }
  }
 
  const chosen=bestEval!;
+ let bossRoundScore=chosen.roundScore;
+ if(calibrated&&nextBlind?.kind!=='boss'&&bossId!=='none'&&!hasChicot){
+  if(bossId==='the_needle')bossRoundScore=Math.max(1,Math.floor(chosen.perHand*0.80));
+  else if(bossId==='the_flint')bossRoundScore=Math.max(1,Math.floor(chosen.roundScore*0.45));
+  else if(bossId==='the_eye')bossRoundScore=Math.max(1,Math.floor(chosen.roundScore*0.68));
+  else if(bossId==='the_water')bossRoundScore=Math.max(1,Math.floor(chosen.roundScore*0.72));
+  else if(bossId==='the_arm')bossRoundScore=Math.max(1,Math.floor(chosen.roundScore*0.80));
+  else if(SUIT_DEBUFF_BOSSES[bossId])bossRoundScore=Math.max(1,Math.floor(chosen.roundScore*0.82));
+  else if(bossId==='the_house'||bossId==='the_hook'||bossId==='the_manacle'||bossId==='the_mouth'){
+   bossRoundScore=Math.max(1,Math.floor(chosen.roundScore*0.85));
+  }
+ }
+
  const bossCounterPenalty=
   (bossId==='the_plant'&&!hasChicot&&jokers.some(j=>FACE_RELIANT_IDS.has(j.catalogId)))?1
   :(bossId==='the_eye'&&!hasChicot&&jokers.some(j=>j.catalogId==='card_sharp'))?0.8
@@ -494,7 +750,7 @@ export function estimatePartialRunScore(state:GameStateV02):PartialScoreProxyEst
   nextBlindTarget,
   bossTarget,
   logScoreToNextBlind:Number(Math.log10(Math.max(1,chosen.roundScore)/Math.max(1,nextBlindTarget)).toFixed(4)),
-  logScoreToBoss:Number(Math.log10(Math.max(1,chosen.roundScore)/Math.max(1,bossTarget)).toFixed(4)),
+  logScoreToBoss:Number(Math.log10(Math.max(1,bossRoundScore)/Math.max(1,bossTarget)).toFixed(4)),
   deckAssumed:deckSummary?'observed':'unknown_conservative',
   composition:{
    activeChips:chosen.activeChips,
