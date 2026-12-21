@@ -9,6 +9,8 @@ import { ACTIVE_SHOP_ENGINE, assessRunWithActiveShopPolicy, assessRunWithShopPla
 import { assessShopWithSelectiveSim, runSelectiveShopSimulation, SELECTIVE_SIM_BUDGET_MS, SELECTIVE_SIM_UNCERTAINTY_THRESHOLD } from '../src/advisor/selective-sim.js';
 import { assessShopShadow, SHADOW_POLICY_VERSION } from '../src/advisor/utility-policy.js';
 import { UTILITY_MODEL_V2_1_BT } from '../src/advisor/models/utility-v2.1-bt.js';
+import { extractStateValueFeatures, predictStateValue, STATE_VALUE_FEATURE_KEYS, VALUE_ESTIMATOR_SCHEMA } from '../src/advisor/value-estimator.js';
+import type { ValueEstimatorArtifact } from '../src/advisor/value-estimator.js';
 import { known, success } from './helpers.js';
 
 const unknown = (reason: string) => ({ status: 'unknown', reason } as const);
@@ -383,4 +385,87 @@ test('Fase 2.1c: simByActionId selectivo solo corre con mazo conocido y uncertai
   });
   assert.equal(realTied.selectiveSim.triggered, true);
   assert.ok(realTied.selectiveSim.elapsedMs < 350, `Simulación selectiva excedió tope: ${realTied.selectiveSim.elapsedMs}ms`);
+});
+
+test('Fase 2.2: value-estimator extrae 20 rasgos H1 acotados, ancla reveals a 0 y no altera 2.1-bt cuando se omite', () => {
+  const shopState = makeShopState({
+    ante: 3, money: 16, deckUnknown: true, nextKind: 'big', nextTarget: 2800, bossTarget: 4000,
+    jokers: [mkJoker('j-1', 'joker', 2)],
+    cardOffers: [
+      { offerId: 'o-abs', catalogId: 'abstract_joker', label: 'Abstract Joker', kind: 'joker', price: known(4), edition: known('base'), stickers: known([]) },
+    ],
+    packOffers: [{ offerId: 'p-buf', catalogId: 'buffoon-normal', price: known(4) }],
+  });
+
+  // 1. State value features are finite, H1-only, and cover exact schema.
+  const feats = extractStateValueFeatures(shopState);
+  assert.deepEqual(Object.keys(feats), [...STATE_VALUE_FEATURE_KEYS]);
+  for (const k of STATE_VALUE_FEATURE_KEYS) {
+    assert.ok(Number.isFinite(feats[k]), `Rasgo no finito: ${k}`);
+  }
+
+  // 2. Without valueModel, utility-2.1-bt keeps deltaValue* strictly 0 with knownFlag=0.
+  const withoutVal = assessShopShadow(shopState, { model: UTILITY_MODEL_V2_1_BT });
+  for (const r of withoutVal.ranked) {
+    assert.equal(r.features.values.deltaValueSurvive3R, 0);
+    assert.equal(r.features.values.deltaValueExpectedAnte, 0);
+    assert.equal(r.features.knownFlags.deltaValueSurvive3R, 0);
+  }
+
+  // 3. With a ValueEstimatorArtifact, deterministic buy_joker gets real delta while hold & reveal actions stay anchored at 0.
+  const syntheticValueModel: ValueEstimatorArtifact = {
+    modelVersion: 'value-test-1',
+    schemaVersion: VALUE_ESTIMATOR_SCHEMA,
+    trainedAt: '2026-12-21T00:00:00Z',
+    corpusHash: 'test',
+    survive3R: {
+      bias: 0.2,
+      weights: { proxyLogScoreToNext: 1.4, activeFlatMultNorm: 0.9, moneyNorm: 0.2 },
+    },
+    expectedDeltaAnte: {
+      bias: 0.4,
+      weights: { proxyLogScoreToBoss: 0.6, activeFlatMultNorm: 0.5, scalingCountNorm: 0.4 },
+    },
+    metrics: {
+      trainCases: 100, trainSeeds: 20, cvSurvive3RAuc: 0.78, cvSurvive3RLogLoss: 0.52,
+      cvSurvive3RBrier: 0.18, cvDeltaAnteRmse: 0.35, cvDeltaAnteR2: 0.31,
+    },
+  };
+  const pred = predictStateValue(shopState, syntheticValueModel);
+  assert.ok(pred.survive3RProb > 0 && pred.survive3RProb < 1);
+  assert.ok(pred.expectedDeltaAnteNorm >= 0 && pred.expectedDeltaAnteNorm <= 1.5);
+
+  const withVal = assessShopShadow(shopState, { model: UTILITY_MODEL_V2_1_BT, valueModel: syntheticValueModel });
+  const holdItem = withVal.ranked.find(r => r.candidate.action.kind === 'hold')!;
+  const buyItem = withVal.ranked.find(r => r.candidate.action.actionId === 'buy_joker:o-abs')!;
+  const packItem = withVal.ranked.find(r => r.candidate.action.actionId === 'open_pack:p-buf')!;
+  const rerollItem = withVal.ranked.find(r => r.candidate.action.kind === 'reroll')!;
+
+  assert.equal(holdItem.features.values.deltaValueSurvive3R, 0);
+  assert.equal(packItem.features.values.deltaValueSurvive3R, 0, 'open_pack debe anclarse a delta=0 para no penalizar contenido oculto.');
+  assert.equal(packItem.features.values.deltaValueExpectedAnte, 0);
+  assert.equal(rerollItem.features.values.deltaValueSurvive3R, 0, 'reroll debe anclarse a delta=0.');
+  assert.ok((buyItem.features.values.deltaValueSurvive3R ?? 0) > 0, `Esperaba delta supervivencia > 0 al comprar Abstract Joker, obtuvo ${buyItem.features.values.deltaValueSurvive3R}`);
+  assert.ok((buyItem.features.values.deltaValueExpectedAnte ?? 0) > 0);
+  assert.equal(buyItem.features.knownFlags.deltaValueSurvive3R, 1);
+
+  // Because 2.1-bt has no weights on deltaValue* and this shop is already in survival, scores remain identical.
+  assert.equal(withVal.selectedAction.actionId, withoutVal.selectedAction.actionId);
+
+  // 4. Hidden 3R crisis escalation: a shop that clears next blind (growth) escalates to survival when valueModel predicts < 0.78.
+  const hiddenCrisisState = makeShopState({
+    ante: 4, money: 45, deckUnknown: true, nextKind: 'small', nextTarget: 5000, bossTarget: 10000,
+    jokers: [mkJoker('j-1', 'half_joker', 3), mkJoker('j-2', 'jolly', 2)],
+    cardOffers: [
+      { offerId: 'o-const', catalogId: 'constellation', label: 'Constellation', kind: 'joker', price: known(6), edition: known('base'), stickers: known([]) },
+    ],
+  });
+  const withoutEscalation = assessShopShadow(hiddenCrisisState, { model: UTILITY_MODEL_V2_1_BT });
+  const lowSurvModel: ValueEstimatorArtifact = {
+    ...syntheticValueModel,
+    survive3R: { bias: 0.4, weights: {} }, // sigmoid(0.4) = 0.5987 < 0.78
+  };
+  const withEscalation = assessShopShadow(hiddenCrisisState, { model: UTILITY_MODEL_V2_1_BT, valueModel: lowSurvModel });
+  assert.equal(withoutEscalation.regime, 'growth');
+  assert.equal(withEscalation.regime, 'survival', 'Debe escalar growth -> survival cuando survive3RProb < 0.78.');
 });

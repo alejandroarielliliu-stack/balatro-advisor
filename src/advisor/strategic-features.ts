@@ -12,6 +12,8 @@ import {
  effectiveInterestReserve,isFinalBossShop,ownsCashScalingJoker,projectEconomicHorizon,shopAnte,
 } from './shop-fallback.js';
 import {inferPrimaryHand} from './skip-tag-strategy.js';
+import {predictStateValue} from './value-estimator.js';
+import type {StateValuePrediction,ValueEstimatorArtifact} from './value-estimator.js';
 
 const value=<T>(fact:Fact<T>|undefined):T|undefined=>fact?.status==='known'?fact.value:undefined;
 const clamp=(x:number,lo:number,hi:number)=>Math.max(lo,Math.min(hi,x));
@@ -33,6 +35,8 @@ export interface FeatureExtractionContext {
  baseProxy?:PartialScoreProxyEstimate|undefined;
  baseHorizonCash?:number|null|undefined;
  simByActionId?:ReadonlyMap<string,SimulationSignal>|undefined;
+ valueModel?:ValueEstimatorArtifact|undefined;
+ baseValue?:StateValuePrediction|undefined;
 }
 
 function topHandsByLevel(state:GameStateV02):{primary:HandId|null;tiedTop:Set<HandId>;mostPlayed:HandId|null} {
@@ -64,11 +68,14 @@ function topHandsByLevel(state:GameStateV02):{primary:HandId|null;tiedTop:Set<Ha
  return {primary:strictPrimary,tiedTop:tied,mostPlayed};
 }
 
-/** Determine the active strategic regime strictly from observed H1 facts. */
+/** Determine the active strategic regime strictly from observed H1 facts.
+ * When a calibrated Phase 2.2 `baseSurvive3RProb` is supplied, escalate hidden
+ * 3-round survival crises (< 0.78) from growth -> survival before Ante 7. */
 export function detectStrategicRegime(
  state:GameStateV02,
  baseProxy:PartialScoreProxyEstimate,
  baseSimWinRate?:number,
+ baseSurvive3RProb?:number,
 ):StrategicRegime {
  const ante=shopAnte(state)??1;
  const nextBlind=value(state.observed.nextBlind);
@@ -79,6 +86,7 @@ export function detectStrategicRegime(
   return 'survival';
  }
  if(ante>=7||isFinalBossShop(state))return 'endgame';
+ if(baseSurvive3RProb!==undefined&&baseSurvive3RProb<0.78)return 'survival';
  return 'growth';
 }
 
@@ -92,7 +100,6 @@ export function extractStrategicFeatures(
  const baseProxy=context.baseProxy??estimatePartialRunScore(state);
  const afterProxy=candidate.action.kind==='hold'?baseProxy:estimatePartialRunScore(candidate.projectedState);
  const sim=context.simByActionId?.get(candidate.action.actionId);
- const regime=detectStrategicRegime(state,baseProxy,sim?.baseWinRate);
 
  const ante=shopAnte(state)??1;
  const moneyBefore=value(state.observed.money)??0;
@@ -115,6 +122,24 @@ export function extractStrategicFeatures(
  const baseHorizon=context.baseHorizonCash!==undefined?context.baseHorizonCash:projectEconomicHorizon(state,moneyBefore,3,false);
  const afterHorizon=candidate.action.kind==='hold'?baseHorizon:projectEconomicHorizon(candidate.projectedState,moneyAfter,3,false);
  const deltaHorizon=baseHorizon!==null&&afterHorizon!==null?afterHorizon-baseHorizon:null;
+
+ // Short-horizon learned state-value delta (Phase 2.2).
+ // Anchored to 0 for `hold` and hidden-info reveals (`open_pack`/`reroll`) so deterministic
+ // board upgrades cannot artificially penalize unopened packs/rerolls before their contents are observed.
+ // Scaled x5 (clamped [-2, 2]) so +10% 3R survival or +0.4 Ante lives on unit feature scale.
+ const valueModel=context.valueModel;
+ const baseVal=valueModel
+  ?(context.baseValue??predictStateValue(state,valueModel,{proxy:baseProxy,horizonCash3R:baseHorizon}))
+  :undefined;
+ const regime=detectStrategicRegime(state,baseProxy,sim?.baseWinRate,baseVal?.survive3RProb);
+ let deltaValueSurvive3R=0;
+ let deltaValueExpectedAnte=0;
+ const valueKnown:0|1=valueModel?1:0;
+ if(valueModel&&baseVal&&candidate.action.kind!=='hold'&&!candidate.action.revealsHiddenInfo){
+  const afterVal=predictStateValue(candidate.projectedState,valueModel,{proxy:afterProxy,horizonCash3R:afterHorizon});
+  deltaValueSurvive3R=clamp((afterVal.survive3RProb-baseVal.survive3RProb)*5,-2,2);
+  deltaValueExpectedAnte=clamp((afterVal.expectedDeltaAnteNorm-baseVal.expectedDeltaAnteNorm)*5,-2,2);
+ }
 
  const deltaLogNext=afterProxy.logScoreToNextBlind-baseProxy.logScoreToNextBlind;
  const deltaLogBoss=afterProxy.logScoreToBoss-baseProxy.logScoreToBoss;
@@ -255,6 +280,10 @@ export function extractStrategicFeatures(
   deltaSimWinRate:sim?clamp(sim.candidateWinRate-sim.baseWinRate,-1,1):0,
   simSpareHandRate:sim?sim.candidateSpareHandRate:0,
 
+  // 1b. Learned 3-round state value delta (Phase 2.2; 0 when no valueModel or reveal action).
+  deltaValueSurvive3R,
+  deltaValueExpectedAnte,
+
   // 2. Analytical H1 partial-deck score proxy (ALWAYS available, zero hidden draws).
   proxyLogScoreToNext:clamp(afterProxy.logScoreToNextBlind,-2,2),
   deltaProxyLogScore:clamp(deltaLogNext,-1.5,2.0),
@@ -325,6 +354,8 @@ export function extractStrategicFeatures(
   simWinRate:sim?1:0,
   deltaSimWinRate:sim?1:0,
   simSpareHandRate:sim?1:0,
+  deltaValueSurvive3R:valueKnown,
+  deltaValueExpectedAnte:valueKnown,
   deltaHorizonCash3RNorm:deltaHorizon!==null?1:0,
   packEvNetNorm:candidate.packEv?1:0,
   proxyLogScoreToNext:1,

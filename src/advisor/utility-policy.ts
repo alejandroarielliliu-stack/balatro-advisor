@@ -11,6 +11,8 @@ import type {ShopRecommendation,VisiblePurchaseKind} from './shop-fallback.js';
 import {projectEconomicHorizon} from './shop-fallback.js';
 import {extractStrategicFeatures} from './strategic-features.js';
 import type {SimulationSignal} from './strategic-features.js';
+import {predictStateValue} from './value-estimator.js';
+import type {ValueEstimatorArtifact} from './value-estimator.js';
 
 export const SHADOW_POLICY_VERSION='shadow-utility-2.0-seed';
 
@@ -44,6 +46,8 @@ export interface ShadowShopAssessment {
 
 const FEATURE_LABELS_ES:Readonly<Record<string,string>>={
  deltaSimWinRate:'sube la supervivencia simulada',
+ deltaValueSurvive3R:'sube la supervivencia estimada a 3 rondas',
+ deltaValueExpectedAnte:'mejora el avance esperado de Antes',
  deltaProxyLogScore:'mejora la puntuación proyectada para la ciega',
  deltaProxyLogBoss:'refuerza el margen frente al jefe',
  closesNextBlindGap:'cubre el déficit de puntuación inmediato',
@@ -186,6 +190,7 @@ function toShopRecommendation(
 
 export interface ShadowShopOptions {
  model?:UtilityModelArtifact|undefined;
+ valueModel?:ValueEstimatorArtifact|undefined;
  simByActionId?:ReadonlyMap<string,SimulationSignal>|undefined;
  packContext?:PackEvContext|undefined;
  objective?:ShopPlan|undefined;
@@ -216,6 +221,9 @@ export function assessShopShadow(
  const baseProxy=estimatePartialRunScore(state);
  const moneyNow=state.observed.money.status==='known'?state.observed.money.value:0;
  const baseHorizonCash=projectEconomicHorizon(state,moneyNow,3,false);
+ const baseValue=options.valueModel
+  ?predictStateValue(state,options.valueModel,{proxy:baseProxy,horizonCash3R:baseHorizonCash})
+  :undefined;
  const simHold=options.simByActionId?.get('hold');
  const packCtx:PackEvContext=options.packContext??{
   simulated:Boolean(simHold),
@@ -229,6 +237,8 @@ export function assessShopShadow(
    baseProxy,
    baseHorizonCash,
    simByActionId:options.simByActionId,
+   valueModel:options.valueModel,
+   baseValue,
   });
   const score=scoreFeatureVector(features,model);
   return {candidate,features,score};
