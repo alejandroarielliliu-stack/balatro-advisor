@@ -31,11 +31,19 @@ import {
  UNMODELED_ACTIVE_ECON_JOKERS,effectiveInterestReserve,freePack,freeShelfOffer,interestLost,isFinalBossShop,
  jokerName,missingShopInput,ownsCashScalingJoker,packEvShopChoice,projectEconomicHorizon,recommendVisibleShop,
 } from './shop-fallback.js';
+import {UTILITY_MODEL_V2_1_BT} from './models/utility-v2.1-bt.js';
+import {estimatePartialRunScore} from './partial-score-proxy.js';
+import type {PartialScoreProxyEstimate} from './partial-score-proxy.js';
+import {assessShopShadow} from './utility-policy.js';
+import type {StrategicRegime} from './decision-contract.js';
 import type {ShopRecommendation} from './shop-fallback.js';
 export {projectEconomicHorizon} from './shop-fallback.js';
 export type {ShopRecommendation} from './shop-fallback.js';
 
 export const RUN_DIAGNOSIS_POLICY='run-diagnosis-1.9';
+export type ShopDiagnosisEngine='utility-2.1-bt'|'legacy-1.9';
+export const ACTIVE_SHOP_ENGINE:ShopDiagnosisEngine='utility-2.1-bt';
+export const ACTIVE_SHOP_POLICY_VERSION='utility-2.1-bt';
 export type RunPriority='survival'|'consistency'|'economy'|'scaling'|'optimization';
 type Samples=32|64|128;
 type Estimate=Extract<BlindSurvivalEstimate,{status:'estimated'}>;
@@ -953,6 +961,63 @@ export function assessRunWithShopPlans(state:GameState,estimate:EstimateRound=es
   shop:result.shop,shopComparison:{plans:ranked.map(item=>toShopPlan(state,item)),reveals,pending:limitations,incomplete:comparisonIncomplete,
    threatLabel:threat&&base.threat?'Ante '+threat.ante+' · '+(threat.kind==='boss'?'Jefe':threat.kind==='big'?'Ciega grande':'Ciega pequeña'):null,
    preferred:result.preferred}};
+}
+
+function proxyPriority(state:GameStateV02,baseProxy:PartialScoreProxyEstimate,regime:StrategicRegime):Pick<RunDiagnosis,'priority'|'reason'> {
+ if(baseProxy.logScoreToNextBlind<0||regime==='survival'){
+  return {priority:'survival',reason:'Con el equipo actual la puntuación estimada queda por debajo o justa para la próxima ciega.'};
+ }
+ if(baseProxy.logScoreToNextBlind<0.15){
+  return {priority:'consistency',reason:'La próxima ciega queda justa según la estimación analítica del equipo actual.'};
+ }
+ if(baseProxy.logScoreToBoss<0.10){
+  return {priority:'scaling',reason:'La próxima ciega parece accesible, pero el próximo jefe exige más escalado.'};
+ }
+ const reserve=effectiveInterestReserve(state),money=value(state.observed.money);
+ if(money!==undefined&&(money<5||reserve!==null&&money<reserve)){
+  return {priority:'economy',reason:'Hay margen estimado para ganar y conservar saldo para intereses.'};
+ }
+ return {priority:'optimization',reason:'Tu mesa actual mantiene margen estimado frente a la próxima ciega.'};
+}
+
+/** Active browser shop engine dispatcher. Defaults to the promoted `utility-2.1-bt`
+ * model for shop states while keeping `run-diagnosis-1.9` selectable as a reproducible
+ * fallback (`engine: 'legacy-1.9'`) and for non-shop states. Strictly read-only (H1/H2). */
+export function assessRunWithActiveShopPolicy(
+ state:GameState,
+ estimate:EstimateRound=estimateBlindSurvival,
+ timeBudgetMs=Infinity,
+ objective?:ShopPlan,
+ engine:ShopDiagnosisEngine=ACTIVE_SHOP_ENGINE,
+):RunAssessment {
+ if(engine==='legacy-1.9'||state.schemaVersion!=='0.2'||state.phase!=='shop'){
+  return assessRunWithShopPlans(state,estimate,timeBudgetMs,objective);
+ }
+ const reveals=inspectShopReveals(state,objective?.purchaseReserve===undefined?{}:{minimumReserve:objective.purchaseReserve});
+ const missing=missingShopInput(state);
+ if(missing){
+  const baseProxy=estimatePartialRunScore(state);
+  const regime:StrategicRegime=baseProxy.logScoreToNextBlind<0?'survival':'growth';
+  const limitations=[missing.reason];
+  return {
+   diagnosis:{...proxyPriority(state,baseProxy,regime),next:null,later:null,limitations},
+   shop:missing,
+   shopComparison:{plans:[],reveals,pending:limitations,incomplete:true,threatLabel:null,preferred:null},
+  };
+ }
+ const shadow=assessShopShadow(state,{model:UTILITY_MODEL_V2_1_BT,objective});
+ const limitations:string[]=['Modelo estratégico utility-2.1-bt (evaluación analítica H1/H2).'];
+ if(shadow.shop.kind==='pack'&&shadow.shop.basis==='pool_ev'){
+  limitations.push('El contenido del sobre cerrado sigue siendo desconocido; la sugerencia se basa en probabilidades del catálogo base 1.0.1o.');
+ }
+ if(reveals.some(item=>item.conditional)){
+  limitations.push('Renovar o abrir un sobre cambia las opciones. Los resultados de esa revelación quedan pendientes.');
+ }
+ return {
+  diagnosis:{...proxyPriority(state,shadow.baseProxy,shadow.regime),next:null,later:null,limitations},
+  shop:shadow.shop,
+  shopComparison:{plans:[],reveals,pending:limitations,incomplete:false,threatLabel:null,preferred:null},
+ };
 }
 
 /** The scoring cache is separate from the offer list. Preserve the original

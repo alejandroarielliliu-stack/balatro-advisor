@@ -6,6 +6,7 @@ import {UTILITY_MODEL_V2_0_SEED} from './models/utility-v2.0-seed.js';
 import {estimatePartialRunScore} from './partial-score-proxy.js';
 import type {PartialScoreProxyEstimate} from './partial-score-proxy.js';
 import type {PackEvContext} from './pack-ev.js';
+import type {ShopPlan} from './shop-context.js';
 import type {ShopRecommendation,VisiblePurchaseKind} from './shop-fallback.js';
 import {projectEconomicHorizon} from './shop-fallback.js';
 import {extractStrategicFeatures} from './strategic-features.js';
@@ -102,26 +103,45 @@ function topPositiveContributions(
  return items.sort((a,b)=>b.contribution-a.contribution);
 }
 
+const REGIME_LABELS_ES:Readonly<Record<StrategicRegime,string>>={
+ survival:'Supervivencia',
+ growth:'Crecimiento',
+ endgame:'Tramo final',
+};
+
+const FREE_PACK_TIE_PRIORITY:Readonly<Record<string,number>>={
+ celestial:0,
+ buffoon:1,
+ arcana:2,
+ spectral:3,
+ standard:4,
+};
+
 function buildSpanishReason(
  chosen:ScoredShadowCandidate,
  regime:StrategicRegime,
  baseProxy:PartialScoreProxyEstimate,
 ):string {
  const action=chosen.candidate.action;
+ const regimeLabel=REGIME_LABELS_ES[regime];
  if(action.kind==='hold'){
   const marginNote=baseProxy.logScoreToNextBlind>=0.12
-   ?'tu mesa actual mantiene margen estimado frente a la ciega'
+   ?'tu mesa mantiene margen estimado frente a la ciega'
    :'ninguna oferta visible supera el coste de oportunidad';
-  return `Pasa a la siguiente ronda (régimen ${regime}): ${marginNote} y conviene conservar $${action.moneyAfter??0}.`;
+  return `${regimeLabel}: ${marginNote}; conviene conservar $${action.moneyAfter??0}.`;
  }
  const reasons=chosen.topContributions
   .filter(c=>c.contribution>0.12&&Object.hasOwn(FEATURE_LABELS_ES,c.feature))
   .slice(0,3)
   .map(c=>FEATURE_LABELS_ES[c.feature]!);
  const summary=reasons.length?reasons.join('; '):'mejor balance utilidad/coste entre las alternativas legales';
- const moneySuffix=action.moneyAfter!==null?` Quedan $${action.moneyAfter}.`:'';
+ // `buy` and `plan` recommendations already receive balance text from the shop speech UI;
+ // keep balance explicit for `reroll` and `open_pack` where the UI prints `reason` as-is.
+ const appendsOwnBalance=action.kind==='reroll'||action.kind==='open_pack';
+ const moneySuffix=appendsOwnBalance&&action.moneyAfter!==null?` Quedan $${action.moneyAfter}.`:'';
+ const freePrefix=action.metadata.isFree&&!summary.includes('$0')?'Oferta gratuita ($0): ':'';
  const revealNote=action.revealsHiddenInfo?' Contenido oculto (EV de catálogo H1).':'';
- return `Modelo 2.0 (${regime}): ${summary}.${moneySuffix}${revealNote}`;
+ return `${regimeLabel}: ${freePrefix}${summary}.${moneySuffix}${revealNote}`;
 }
 
 function toShopRecommendation(
@@ -168,17 +188,31 @@ export interface ShadowShopOptions {
  model?:UtilityModelArtifact|undefined;
  simByActionId?:ReadonlyMap<string,SimulationSignal>|undefined;
  packContext?:PackEvContext|undefined;
+ objective?:ShopPlan|undefined;
 }
 
-/** Run the unified Advisor 2.0 shadow utility policy on a shop state.
+function candidateTieOrder(a:ScoredShadowCandidate,b:ScoredShadowCandidate):number {
+ if(b.score!==a.score)return b.score-a.score;
+ if(a.candidate.action.price!==b.candidate.action.price)return a.candidate.action.price-b.candidate.action.price;
+ // Break exact ties between $0 packs by general Balatro non-dilution priority (Celestial > Buffoon > Arcana > Spectral > Standard).
+ if(a.candidate.action.kind==='open_pack'&&b.candidate.action.kind==='open_pack'){
+  const pa=FREE_PACK_TIE_PRIORITY[a.candidate.action.metadata.packFamily??'']??9;
+  const pb=FREE_PACK_TIE_PRIORITY[b.candidate.action.metadata.packFamily??'']??9;
+  if(pa!==pb)return pa-pb;
+ }
+ return 0;
+}
+
+/** Run the unified Advisor 2.0/2.1 utility policy on a shop state.
  * Completely side-effect-free, <2 ms typical latency, strictly H1/H2.
- * Never mutates `state` and never modifies production `run-diagnosis-1.9`. */
+ * Never mutates `state`. */
 export function assessShopShadow(
  state:GameStateV02,
  options:ShadowShopOptions={},
 ):ShadowShopAssessment {
  const started=performance.now();
  const model=options.model??UTILITY_MODEL_V2_0_SEED;
+ const objective=options.objective;
  const baseProxy=estimatePartialRunScore(state);
  const moneyNow=state.observed.money.status==='known'?state.observed.money.value:0;
  const baseHorizonCash=projectEconomicHorizon(state,moneyNow,3,false);
@@ -186,6 +220,7 @@ export function assessShopShadow(
  const packCtx:PackEvContext=options.packContext??{
   simulated:Boolean(simHold),
   ...(simHold?{baseWinRate:simHold.baseWinRate,baseStable:simHold.baseWinRate>=0.9}:{}),
+  ...(objective?{objective}:{}),
  };
 
  const candidates=generateShopCandidates(state,packCtx);
@@ -209,18 +244,28 @@ export function assessShopShadow(
   score:entry.score,
   marginOverHold:Number((entry.score-holdEntry.score).toFixed(4)),
   topContributions:topPositiveContributions(entry.features,holdEntry.features,model),
- })).sort((a,b)=>b.score-a.score||a.candidate.action.price-b.candidate.action.price);
+ })).sort(candidateTieOrder);
 
- // Respect explicit holdThreshold: only act if the best non-hold option beats hold by >= holdThreshold.
- const bestNonHold=scored.find(s=>s.candidate.action.kind!=='hold');
- const chosen=bestNonHold&&bestNonHold.marginOverHold>=holdThreshold
-  ?bestNonHold
-  :scored.find(s=>s.candidate.action.kind==='hold')??scored[0]!;
+ const holdScored=scored.find(s=>s.candidate.action.kind==='hold')??scored[0]!;
+ const reserve=objective?.purchaseReserve;
+ const fitsObjective=(item:ScoredShadowCandidate)=>{
+  if(objective?.need==='save')return false;
+  if(reserve===undefined)return true;
+  const act=item.candidate.action;
+  if(act.price===0||(item.candidate.immediateNetCashGain??-1)>=0)return true;
+  return act.moneyAfter===null||act.moneyAfter>=reserve;
+ };
+
+ // Respect explicit holdThreshold and optional user shop plan objective.
+ const bestNonHold=scored.find(s=>s.candidate.action.kind!=='hold'&&fitsObjective(s));
+ const chosen=bestNonHold&&bestNonHold.marginOverHold>=holdThreshold?bestNonHold:holdScored;
 
  const runnerUp=scored.find(s=>s.candidate.action.actionId!==chosen.candidate.action.actionId);
  const gap=runnerUp?Math.max(0,chosen.score-runnerUp.score):2.0;
  const uncertainty=Number((1/(1+gap)).toFixed(4));
- const reason=buildSpanishReason(chosen,regime,baseProxy);
+ const reason=objective?.need==='save'&&chosen.candidate.action.kind==='hold'
+  ?`Plan activo de ahorro: conserva $${chosen.candidate.action.moneyAfter??0} para una compra posterior.`
+  :buildSpanishReason(chosen,regime,baseProxy);
  const shop=toShopRecommendation(chosen,reason);
 
  return {

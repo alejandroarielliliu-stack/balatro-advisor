@@ -1,16 +1,51 @@
-import {RUN_DIAGNOSIS_POLICY} from '../advisor/run-diagnosis.js';
-import type {RunAssessment} from '../advisor/run-diagnosis.js';
+import {ACTIVE_SHOP_ENGINE,ACTIVE_SHOP_POLICY_VERSION,RUN_DIAGNOSIS_POLICY} from '../advisor/run-diagnosis.js';
+import type {RunAssessment,ShopDiagnosisEngine} from '../advisor/run-diagnosis.js';
 import type {GameState} from '../state/model.js';
 import {analysisBinding,canonical} from '../storage/confirmed-record.js';
 import type {RunDiagnosisResponse} from './run-diagnosis-worker.js';
 import {currentShopPlan} from './shop-plan-view.js';
+
+export const SHOP_ENGINE_STORAGE_KEY='balatro-advisor.shop-engine.v1';
 
 export type RunDiagnosisView=
  |{status:'idle'|'pending'}
  |{status:'ready';result:RunAssessment}
  |{status:'unavailable';reason:string};
 
-export function createRunDiagnosisController(changed:()=>void){
+export interface RunDiagnosisControllerOptions {
+ engine?:ShopDiagnosisEngine;
+}
+
+function parseEngineToken(raw:string|null|undefined):ShopDiagnosisEngine|null {
+ if(!raw)return null;
+ const norm=raw.trim().toLowerCase();
+ if(norm==='legacy-1.9'||norm==='1.9'||norm===RUN_DIAGNOSIS_POLICY)return 'legacy-1.9';
+ if(norm==='utility-2.1-bt'||norm==='2.1-bt'||norm==='2.1')return 'utility-2.1-bt';
+ return null;
+}
+
+/** Read-only resolution of the active browser shop engine (`utility-2.1-bt` by default,
+ * with `legacy-1.9` selectable via controller option, `?shopEngine=1.9`/`?advisor=1.9`,
+ * or read-only `localStorage` override). Never writes storage. */
+export function resolveShopDiagnosisEngine(explicit?:ShopDiagnosisEngine):ShopDiagnosisEngine {
+ if(explicit)return explicit;
+ try{
+  const search=typeof location==='object'&&location&&typeof location.search==='string'?location.search:'';
+  if(search){
+   const params=new URLSearchParams(search);
+   const fromQuery=parseEngineToken(params.get('shopEngine')??params.get('advisor'));
+   if(fromQuery)return fromQuery;
+  }
+ }catch{/* Ignore non-browser environments without location. */}
+ try{
+  const stored=typeof localStorage==='object'&&localStorage?localStorage.getItem(SHOP_ENGINE_STORAGE_KEY):null;
+  const fromStorage=parseEngineToken(stored);
+  if(fromStorage)return fromStorage;
+ }catch{/* Read-only fallback lookup never blocks advice. */}
+ return ACTIVE_SHOP_ENGINE;
+}
+
+export function createRunDiagnosisController(changed:()=>void,options?:RunDiagnosisControllerOptions){
  let view:RunDiagnosisView={status:'idle'};
  let currentKey:string|null=null,requestId=0;
  let worker:Worker|undefined,debounce:ReturnType<typeof setTimeout>|undefined,timeout:ReturnType<typeof setTimeout>|undefined;
@@ -26,7 +61,9 @@ export function createRunDiagnosisController(changed:()=>void){
  function update(state:GameState|null){
   const input=state&&(state.phase==='shop'||state.phase==='blind_select')?state:null;
   const objective=input?.phase==='shop'?currentShopPlan(input):undefined;
-  const key=input?JSON.stringify(canonical([RUN_DIAGNOSIS_POLICY,analysisBinding(input),input,objective??null])):null;
+  const engine=resolveShopDiagnosisEngine(options?.engine);
+  const policyVersion=engine==='legacy-1.9'?RUN_DIAGNOSIS_POLICY:ACTIVE_SHOP_POLICY_VERSION;
+  const key=input?JSON.stringify(canonical([policyVersion,analysisBinding(input),input,objective??null])):null;
   if(key===currentKey)return;
   currentKey=key;
   const request=++requestId;
@@ -58,7 +95,7 @@ export function createRunDiagnosisController(changed:()=>void){
    active.onmessageerror=()=>{if(worker===active)fail();};
    inFlight=true;
    timeout=setTimeout(fail,15_000);
-   try{active.postMessage({requestId:request,key,state:input,...(objective?{objective}:{})});}
+   try{active.postMessage({requestId:request,key,state:input,engine,...(objective?{objective}:{})});}
    catch{fail();}
   },80);
  }

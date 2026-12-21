@@ -5,6 +5,7 @@ import { parseState } from '../src/state/validation.js';
 import type { CurrentShopOffer, GameStateV02, JokerInstance } from '../src/state/model.js';
 import { estimatePartialRunScore } from '../src/advisor/partial-score-proxy.js';
 import { generateShopCandidates } from '../src/advisor/candidate-generator.js';
+import { ACTIVE_SHOP_ENGINE, assessRunWithActiveShopPolicy, assessRunWithShopPlans } from '../src/advisor/run-diagnosis.js';
 import { assessShopShadow, SHADOW_POLICY_VERSION } from '../src/advisor/utility-policy.js';
 import { known, success } from './helpers.js';
 
@@ -27,6 +28,7 @@ function makeShopState(opts: {
   const base = success(parseState(readFileSync(new URL('../../examples/shop-purchase.json', import.meta.url), 'utf8'))) as GameStateV02;
   const ante = opts.ante ?? 2;
   const nextKind = opts.nextKind ?? 'boss';
+  base.schemaVersion = '0.2';
   base.phase = 'shop';
   base.phaseData = { origin: known({ ante, kind: nextKind === 'boss' ? 'big' : 'small' }) };
   base.observed.money = known(opts.money ?? 28);
@@ -210,4 +212,78 @@ test('Fase 2.0: Hermit +$17, Hologram + naipe $1, Astronomer con sobre gratis y 
   const scalerRes = assessShopShadow(unknownScalerState);
   assert.notEqual(scalerRes.selectedAction.sellInstanceId, 'j-1');
   assert.notEqual(scalerRes.selectedAction.sellInstanceId, 'j-2');
+});
+
+test('Promoción 2.1-bt: assessRunWithActiveShopPolicy usa utility-2.1-bt por defecto, preserva legacy-1.9 y respeta H1/save/pack-tie', () => {
+  assert.equal(ACTIVE_SHOP_ENGINE, 'utility-2.1-bt');
+
+  // 1. Default browser shop path uses utility-2.1-bt (no Monte Carlo timeout, fast analytical H1).
+  const state = makeShopState({
+    ante: 2,
+    money: 28,
+    nextKind: 'boss',
+    nextTarget: 1600,
+    bossTarget: 1600,
+    jokers: [
+      mkJoker('j-1', 'vampire', 3, { x100: unknown('contador no expuesto') }),
+      mkJoker('j-2', 'mail', 2),
+    ],
+    cardOffers: [
+      { offerId: 'o-abstract', catalogId: 'abstract_joker', label: 'Abstract Joker', kind: 'joker', price: known(4), edition: known('base'), stickers: known([]) },
+    ],
+  });
+  const before = structuredClone(state);
+  const promoted = assessRunWithActiveShopPolicy(state);
+  assert.equal(promoted.diagnosis.priority, 'survival');
+  assert.equal(promoted.shop?.kind, 'buy');
+  if (promoted.shop?.kind === 'buy') {
+    assert.equal(promoted.shop.offerId, 'o-abstract');
+    assert.ok(!promoted.shop.reason.includes('Quedan $'), 'El copy de compra no debe duplicar el saldo que añade la vista.');
+  }
+  assert.deepEqual(state, before, 'Nunca debe mutar el estado observado.');
+
+  // 2. Selectable fallback engine='legacy-1.9' matches assessRunWithShopPlans verbatim.
+  const fallback = assessRunWithActiveShopPolicy(state, undefined, 10_000, undefined, 'legacy-1.9');
+  const legacyDirect = assessRunWithShopPlans(state, undefined, 10_000);
+  assert.deepEqual(fallback, legacyDirect);
+
+  // 3. H1 honesty: unknown offer price/edition returns missing-input compare prompt instead of guessing.
+  const incompleteState = structuredClone(state);
+  incompleteState.observed.shop = known({
+    shopId: 'incomplete-1',
+    cardOffers: [
+      { offerId: 'o-unk', catalogId: 'joker', label: 'Joker', kind: 'joker', price: unknown('precio pendiente'), edition: unknown('edición pendiente'), stickers: known([]) },
+    ],
+    voucherOffers: [],
+    packOffers: [],
+    ignoredOtherOffers: [],
+  });
+  const missingRes = assessRunWithActiveShopPolicy(incompleteState);
+  assert.equal(missingRes.shop?.kind, 'compare');
+  assert.equal(missingRes.shopComparison?.incomplete, true);
+
+  // 4. Objective need='save' forces hold cleanly without buying.
+  const saveRes = assessRunWithActiveShopPolicy(state, undefined, 10_000, { need: 'save' });
+  assert.equal(saveRes.shop?.kind, 'hold');
+
+  // 5. Coupon Tag ($0 packs): Celestial Pack breaks tie ahead of Standard Pack.
+  const freePackState = makeShopState({
+    ante: 2,
+    money: 28,
+    nextKind: 'big',
+    nextTarget: 1200,
+    bossTarget: 1600,
+    jokers: [mkJoker('j-1', 'gros_michel', 2), mkJoker('j-2', 'blue_joker', 2)],
+    packOffers: [
+      { offerId: 'p-std-mega', catalogId: 'standard-mega', price: known(0), couponed: true },
+      { offerId: 'p-cel-norm', catalogId: 'celestial-normal', price: known(0), couponed: true },
+    ],
+  });
+  const freeRes = assessRunWithActiveShopPolicy(freePackState);
+  assert.equal(freeRes.shop?.kind, 'pack');
+  if (freeRes.shop?.kind === 'pack') {
+    assert.equal(freeRes.shop.offerId, 'p-cel-norm');
+    assert.equal(freeRes.shop.free, true);
+    assert.match(freeRes.shop.reason, /\$0/);
+  }
 });

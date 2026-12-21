@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {setTimeout as wait} from 'node:timers/promises';
+import {ACTIVE_SHOP_ENGINE} from '../src/advisor/run-diagnosis.js';
 import {createNewRun} from '../src/run/start.js';
-import {createRunDiagnosisController} from '../src/ui/run-diagnosis-client.js';
+import {createRunDiagnosisController,resolveShopDiagnosisEngine,SHOP_ENGINE_STORAGE_KEY} from '../src/ui/run-diagnosis-client.js';
 import type {RunDiagnosisRequest,RunDiagnosisResponse} from '../src/ui/run-diagnosis-worker.js';
 import {known,success} from './helpers.js';
 
@@ -48,6 +49,66 @@ test('rejects a stale worker result even when an imported state shares the same 
  }finally{
   controller.update(null);
   if(original)Object.defineProperty(globalThis,'Worker',original);
+  else Reflect.deleteProperty(globalThis,'Worker');
+ }
+});
+
+test('browser shop diagnosis defaults to utility-2.1-bt and allows read-only fallback to legacy-1.9',async()=>{
+ assert.equal(ACTIVE_SHOP_ENGINE,'utility-2.1-bt');
+ assert.equal(resolveShopDiagnosisEngine(),'utility-2.1-bt');
+ assert.equal(resolveShopDiagnosisEngine('legacy-1.9'),'legacy-1.9');
+
+ const origLocation=Object.getOwnPropertyDescriptor(globalThis,'location');
+ const origStorage=Object.getOwnPropertyDescriptor(globalThis,'localStorage');
+ const origWorker=Object.getOwnPropertyDescriptor(globalThis,'Worker');
+ let storageWrites=0;
+ const backing=new Map<string,string>();
+ const fakeStorage={
+  getItem:(k:string)=>backing.get(k)??null,
+  setItem:(k:string,v:string)=>{storageWrites++;backing.set(k,v);},
+ };
+ const jobs:RunDiagnosisRequest[]=[];
+ class FakeWorker {
+  onmessage?:(message:{data:RunDiagnosisResponse})=>void;
+  postMessage(input:RunDiagnosisRequest){jobs.push(input);}
+  terminate(){}
+ }
+ Object.defineProperty(globalThis,'localStorage',{configurable:true,value:fakeStorage});
+ Object.defineProperty(globalThis,'Worker',{configurable:true,value:FakeWorker});
+ try{
+  Object.defineProperty(globalThis,'location',{configurable:true,value:{search:'?shopEngine=1.9'}});
+  assert.equal(resolveShopDiagnosisEngine(),'legacy-1.9');
+  Object.defineProperty(globalThis,'location',{configurable:true,value:{search:'?advisor=run-diagnosis-1.9'}});
+  assert.equal(resolveShopDiagnosisEngine(),'legacy-1.9');
+  Object.defineProperty(globalThis,'location',{configurable:true,value:{search:''}});
+  backing.set(SHOP_ENGINE_STORAGE_KEY,'legacy-1.9');
+  assert.equal(resolveShopDiagnosisEngine(),'legacy-1.9');
+  backing.clear();
+  assert.equal(resolveShopDiagnosisEngine(),'utility-2.1-bt');
+  assert.equal(storageWrites,0,'Resolving the shop engine must be strictly read-only.');
+
+  const run=success(createNewRun({runId:'engine-dispatch-test',deckId:'red',profileConfirmed:true,updatedAt:'2026-11-27T12:00:00Z'}));
+  const defaultCtrl=createRunDiagnosisController(()=>{});
+  const legacyCtrl=createRunDiagnosisController(()=>{},{engine:'legacy-1.9'});
+  try{
+   defaultCtrl.update(run);
+   legacyCtrl.update(run);
+   await wait(110);
+   assert.equal(jobs.length,2);
+   assert.equal(jobs[0]!.engine,'utility-2.1-bt');
+   assert.equal(jobs[1]!.engine,'legacy-1.9');
+   assert.notEqual(jobs[0]!.key,jobs[1]!.key,'Distinct shop engines must produce distinct cache keys.');
+   assert.equal(storageWrites,0);
+  }finally{
+   defaultCtrl.update(null);
+   legacyCtrl.update(null);
+  }
+ }finally{
+  if(origLocation)Object.defineProperty(globalThis,'location',origLocation);
+  else Reflect.deleteProperty(globalThis,'location');
+  if(origStorage)Object.defineProperty(globalThis,'localStorage',origStorage);
+  else Reflect.deleteProperty(globalThis,'localStorage');
+  if(origWorker)Object.defineProperty(globalThis,'Worker',origWorker);
   else Reflect.deleteProperty(globalThis,'Worker');
  }
 });
