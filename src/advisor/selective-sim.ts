@@ -201,7 +201,7 @@ export function assessShopWithSelectiveSim(
   simulated:false,
   ...(options.objective?{objective:options.objective}:{}),
  };
- const baseCandidates=options.pregeneratedCandidates??generateShopCandidates(state,basePackCtx);
+ const baseCandidates=options.pregeneratedCandidates??generateShopCandidates(state,basePackCtx,options.shopCal2B?{shopCal2B:true}:undefined);
  const initial=assessShopShadow(state,{...options,pregeneratedCandidates:baseCandidates});
 
  const selectiveSim=runSelectiveShopSimulation(state,initial,{

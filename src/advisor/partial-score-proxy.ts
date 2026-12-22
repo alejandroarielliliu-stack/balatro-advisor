@@ -46,6 +46,9 @@ export interface PartialScoreProxyOptions {
  /** Fase A (A1/A2): canonical joker IDs (`trousers`, `caino`, `madness`) + no invented unknown counters.
   * Defaults to `false` so production and A0 control remain bit-for-bit identical to 7f41dd1. */
  strictObservedCounters?:boolean|undefined;
+ /** Paso 2B (`A2-cal`): canonical ID matching in scaling/econ composition sets (`trousers`, `caino`, `golden_joker`).
+  * Defaults to `false` so A0/A1/A2 remain strictly without drift. */
+ shopCal2B?:boolean|undefined;
 }
 
 const DECAYING_IDS=new Set(['popcorn','ice_cream','selzer','gros_michel']);
@@ -554,6 +557,7 @@ export function estimatePartialRunScore(
 ):PartialScoreProxyEstimate {
  const calibrated=Boolean(options.calibrated);
  const strictObservedCounters=Boolean(options.strictObservedCounters);
+ const shopCal2B=Boolean(options.shopCal2B);
  const jokers=value(state.observed.jokers)??[];
  const nextBlind=value(state.observed.nextBlind);
  const visibleBoss=value(state.observed.visibleBoss);
@@ -776,8 +780,17 @@ export function estimatePartialRunScore(
   :(bossId==='the_needle'&&!hasChicot&&chosen.perHand<bossTarget)?0.7
   :0;
 
- const scalingCount=jokers.filter(j=>TIER2_SCALING_JOKERS.has(j.catalogId)||TIER3_XMULT_JOKERS.has(j.catalogId)).length;
- const econCount=jokers.filter(j=>ECON_JOKERS.has(j.catalogId)||UNMODELED_ACTIVE_ECON_JOKERS.has(j.catalogId)).length;
+ const inSet2B=(id:string,set:ReadonlySet<string>):boolean=>{
+  if(set.has(id))return true;
+  if(!shopCal2B)return false;
+  const norm=normalizeCanonicalJokerId(id);
+  if(set.has(norm))return true;
+  if(norm==='trousers'&&set.has('spare_trousers'))return true;
+  if(norm==='caino'&&set.has('canio'))return true;
+  return false;
+ };
+ const scalingCount=jokers.filter(j=>inSet2B(j.catalogId,TIER2_SCALING_JOKERS)||inSet2B(j.catalogId,TIER3_XMULT_JOKERS)).length;
+ const econCount=jokers.filter(j=>inSet2B(j.catalogId,ECON_JOKERS)||inSet2B(j.catalogId,UNMODELED_ACTIVE_ECON_JOKERS)).length;
  const decayingCount=jokers.filter(j=>DECAYING_IDS.has(j.catalogId)).length;
 
  return {

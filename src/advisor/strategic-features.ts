@@ -47,6 +47,9 @@ export interface FeatureExtractionContext {
  /** Fase A (A1/A2): canonical joker ID parity + no invented unknown counters in proxy/features.
   * Defaults to `false` for bit-for-bit A0 control parity. */
  strictObservedCounters?:boolean|undefined;
+ /** Paso 2B (`A2-cal`): 2B.1 fidelity fixes (active econ exclusion from early replacesWeakOrDecaying,
+  * canonical ID lookup in sets). Defaults to `false` so A0/A1/A2 remain strictly without drift. */
+ shopCal2B?:boolean|undefined;
 }
 
 function topHandsByLevel(state:GameStateV02):{primary:HandId|null;tiedTop:Set<HandId>;mostPlayed:HandId|null} {
@@ -123,8 +126,9 @@ export function extractStrategicFeatures(
  const calibrated=Boolean(context.calibrated);
  const mcRegime=Boolean(context.mcRegime);
  const strictObservedCounters=Boolean(context.strictObservedCounters);
- const proxyOpts=(calibrated||strictObservedCounters)
-  ?{...(calibrated?{calibrated:true}:{}),...(strictObservedCounters?{strictObservedCounters:true}:{})}
+ const shopCal2B=Boolean(context.shopCal2B);
+ const proxyOpts=(calibrated||strictObservedCounters||shopCal2B)
+  ?{...(calibrated?{calibrated:true}:{}),...(strictObservedCounters?{strictObservedCounters:true}:{}),...(shopCal2B?{shopCal2B:true}:{})}
   :undefined;
  const baseProxy=context.baseProxy??estimatePartialRunScore(state,proxyOpts);
  const afterProxy=candidate.action.kind==='hold'?baseProxy:estimatePartialRunScore(candidate.projectedState,proxyOpts);
@@ -132,7 +136,7 @@ export function extractStrategicFeatures(
  const inSet=(id:string|undefined,set:ReadonlySet<string>):boolean=>{
   if(!id)return false;
   if(set.has(id))return true;
-  if(!strictObservedCounters)return false;
+  if(!strictObservedCounters&&!shopCal2B)return false;
   const norm=normalizeCanonicalJokerId(id);
   if(set.has(norm))return true;
   if(norm==='trousers'&&set.has('spare_trousers'))return true;
@@ -223,8 +227,12 @@ export function extractStrategicFeatures(
   ?(ante<=3?1.1:0.6)
   :0;
 
- const boughtIsDecayingLate=!!boughtId&&DECAYING_LATE_JOKERS.has(boughtId)&&ante>=4;
- const boughtIsPureUtility=!!boughtId&&TIER0_UTILITY_JOKERS.has(boughtId)&&!ECON_JOKERS.has(boughtId)&&!UNMODELED_ACTIVE_ECON_JOKERS.has(boughtId);
+ const boughtIsDecayingLate=shopCal2B
+  ?(inSet(boughtId,DECAYING_LATE_JOKERS)&&ante>=4)
+  :(!!boughtId&&DECAYING_LATE_JOKERS.has(boughtId)&&ante>=4);
+ const boughtIsPureUtility=shopCal2B
+  ?(inSet(boughtId,TIER0_UTILITY_JOKERS)&&!inSet(boughtId,ECON_JOKERS)&&!inSet(boughtId,UNMODELED_ACTIVE_ECON_JOKERS))
+  :(!!boughtId&&TIER0_UTILITY_JOKERS.has(boughtId)&&!ECON_JOKERS.has(boughtId)&&!UNMODELED_ACTIVE_ECON_JOKERS.has(boughtId));
  const isDormantXMultBought=isBuyOrSwap&&inSet(boughtId,TIER3_XMULT_JOKERS)&&deltaXMult<=0.05&&deltaFlatMult<=0;
  const sellsUnknownCounterScaler=isSellOrSwap&&soldHasUnknownCounter&&(soldScalingVal>0||soldEconVal>0)?1:0;
 
@@ -232,9 +240,12 @@ export function extractStrategicFeatures(
  const nerfsStencil=ownsStencil&&candidate.action.kind==='buy_joker'&&boughtId!=='stencil'
   &&(candidate.boughtJokerEdition??'base')!=='negative'&&openSlots<=1&&!boughtIsUniversalXMult;
 
+ const soldIsActiveEcon2B=shopCal2B&&(inSet(soldId,ECON_JOKERS)||inSet(soldId,UNMODELED_ACTIVE_ECON_JOKERS));
  const replacesWeakOrDecaying=candidate.action.kind==='swap_joker'&&!!soldId
   &&!soldHasUnknownCounter
-  &&(DECAYING_LATE_JOKERS.has(soldId)||TIER0_UTILITY_JOKERS.has(soldId)||(ECON_JOKERS.has(soldId)&&isFinalBossShop(state)))
+  &&(shopCal2B
+   ?(inSet(soldId,DECAYING_LATE_JOKERS)||(inSet(soldId,TIER0_UTILITY_JOKERS)&&!soldIsActiveEcon2B)||(soldIsActiveEcon2B&&isFinalBossShop(state)))
+   :(DECAYING_LATE_JOKERS.has(soldId)||TIER0_UTILITY_JOKERS.has(soldId)||(ECON_JOKERS.has(soldId)&&isFinalBossShop(state))))
   &&(deltaLogNext>0.05||boughtIsUniversalXMult);
 
  const sellsAstronomerWithFree=Boolean(candidate.action.metadata.sellsAstronomer)&&hasFreeOfferInShop;

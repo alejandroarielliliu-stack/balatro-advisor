@@ -7,6 +7,7 @@ import {
   type ExecutorCapabilities,
   type StructuredShopPlan,
   type StructuredShopStep,
+  type SwapPostBuyConfirmationResult,
   type SwapValidationResult,
 } from './contract.js';
 
@@ -388,5 +389,96 @@ export function revalidateSwapPostSell(
     creditLimitAfterSell,
     slotsAfterSell,
     occupiedAfterSell,
+  };
+}
+
+/** Verify post-buy state after step 2 (buy) of a swap:
+ * (1) sold instanceId is absent from inventory,
+ * (2) a new instanceId for the bought catalogId appeared AND count increased by +1 (safe with duplicates),
+ * (3) buyOfferId disappeared from shop cardOffers,
+ * (4) observed money matches exact `moneyAfterSell - buyPrice`. */
+export function confirmSwapPostBuy(
+  stateAfterSell: GameStateV02,
+  stateAfterBuy: GameStateV02,
+  expected: {
+    sellInstanceId: string;
+    buyOfferId: string;
+    boughtCatalogId: string;
+    buyPrice: number;
+  },
+): SwapPostBuyConfirmationResult {
+  const { sellInstanceId, buyOfferId, boughtCatalogId, buyPrice } = expected;
+  const base = { sellInstanceId, buyOfferId, boughtCatalogId };
+  if (stateAfterBuy.phase !== 'shop') {
+    return {
+      ok: false,
+      code: 'not_in_shop',
+      reason: `El estado tras la compra ya no está en tienda (fase=${stateAfterBuy.phase}).`,
+      ...base,
+    };
+  }
+  const jokersBeforeBuy = factVal(stateAfterSell.observed.jokers);
+  const jokersAfterBuy = factVal(stateAfterBuy.observed.jokers);
+  const shopAfterBuy = factVal(stateAfterBuy.observed.shop);
+  const moneyAfterSell = factVal(stateAfterSell.observed.money);
+  const moneyAfterBuy = factVal(stateAfterBuy.observed.money);
+  if (!jokersBeforeBuy || !jokersAfterBuy || !shopAfterBuy || moneyAfterSell === undefined || moneyAfterBuy === undefined) {
+    return {
+      ok: false,
+      code: 'incomplete_state',
+      reason: 'Estado incompleto tras la compra para confirmar inventario, oferta y saldo.',
+      ...base,
+    };
+  }
+  if (jokersAfterBuy.some(j => j.instanceId === sellInstanceId)) {
+    return {
+      ok: false,
+      code: 'sold_joker_still_present',
+      reason: `El comodín vendido (${sellInstanceId}) sigue presente tras la compra.`,
+      ...base,
+    };
+  }
+  const expectedCat = normalizeCanonicalJokerId(boughtCatalogId);
+  const beforeIds = new Set(jokersBeforeBuy.map(j => j.instanceId));
+  const addedMatching = jokersAfterBuy.filter(
+    j => !beforeIds.has(j.instanceId) && normalizeCanonicalJokerId(j.catalogId) === expectedCat,
+  );
+  const countBefore = jokersBeforeBuy.filter(j => normalizeCanonicalJokerId(j.catalogId) === expectedCat).length;
+  const countAfter = jokersAfterBuy.filter(j => normalizeCanonicalJokerId(j.catalogId) === expectedCat).length;
+  if (addedMatching.length !== 1 || countAfter !== countBefore + 1) {
+    return {
+      ok: false,
+      code: 'bought_joker_missing',
+      reason: `No se confirmó una nueva instancia de ${boughtCatalogId} (añadidas=${addedMatching.length}, conteo ${countBefore} -> ${countAfter}).`,
+      ...base,
+    };
+  }
+  if (shopAfterBuy.cardOffers.some(o => o.offerId === buyOfferId)) {
+    return {
+      ok: false,
+      code: 'offer_still_present',
+      reason: `La oferta comprada (${buyOfferId}) sigue visible en tienda tras la compra.`,
+      ...base,
+      acquiredInstanceId: addedMatching[0]!.instanceId,
+    };
+  }
+  const expectedMoneyAfterBuy = moneyAfterSell - buyPrice;
+  if (moneyAfterBuy !== expectedMoneyAfterBuy) {
+    return {
+      ok: false,
+      code: 'money_mismatch',
+      reason: `Saldo posterior divergente: esperado $${expectedMoneyAfterBuy} ($${moneyAfterSell} - $${buyPrice}), observado $${moneyAfterBuy}.`,
+      ...base,
+      acquiredInstanceId: addedMatching[0]!.instanceId,
+      expectedMoneyAfterBuy,
+      actualMoneyAfterBuy: moneyAfterBuy,
+    };
+  }
+  return {
+    ok: true,
+    ...base,
+    acquiredInstanceId: addedMatching[0]!.instanceId,
+    expectedMoneyAfterBuy,
+    actualMoneyAfterBuy: moneyAfterBuy,
   };
 }

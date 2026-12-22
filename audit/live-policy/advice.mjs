@@ -38,7 +38,7 @@ function currentBlind(visible) {
 }
 
 export function adaptLiveState(input, tracker, options = {}) {
-  const phaseA = resolvePhaseAConfig(options.phaseA ?? (options.recoverCounters !== undefined || options.structuredSwaps !== undefined ? options : undefined));
+  const phaseA = resolvePhaseAConfig(options.phaseA ?? (options.recoverCounters !== undefined || options.structuredSwaps !== undefined || options.shopCal2B !== undefined ? options : undefined));
   const visible = visibleState(input);
   let ante = visible.ante_num;
   let blindKind = currentBlind(visible);
@@ -249,11 +249,13 @@ async function workerLoop() {
           const is21Mc = policyMode==='utility-2.1-mc';
           const is21 = policyMode==='utility-2.1-bt' || is21Mc;
           const strictObservedCounters = resolvedPhaseA.recoverCounters;
+          const shopCal2B = Boolean(resolvedPhaseA.shopCal2B);
           const shadow = assessShopWithSelectiveSim(state, {
             ...(is22 ? { model: UTILITY_MODEL_V2_2, valueModel: VALUE_MODEL_V2_2 } : {}),
             ...(is21 ? { model: UTILITY_MODEL_V2_1_BT } : {}),
             ...(is21Mc ? { calibrated: true, mcRegime: true } : {}),
             ...(strictObservedCounters ? { strictObservedCounters: true } : {}),
+            ...(shopCal2B ? { shopCal2B: true } : {}),
             selectiveSim: is21Mc
               ? {
                   engine: 'fast-mc',
@@ -352,8 +354,8 @@ export function createLiveAdvisor(options = {}) {
   const policyMode = options.policy ?? 'utility-2.1-mc';
   const epsilon = Number(options.epsilon) || 0;
   const phaseA = resolvePhaseAConfig(
-    options.phaseA ?? (options.arm !== undefined || options.recoverCounters !== undefined || options.structuredSwaps !== undefined
-      ? { arm: options.arm, recoverCounters: options.recoverCounters, structuredSwaps: options.structuredSwaps }
+    options.phaseA ?? (options.arm !== undefined || options.recoverCounters !== undefined || options.structuredSwaps !== undefined || options.shopCal2B !== undefined
+      ? { arm: options.arm, recoverCounters: options.recoverCounters, structuredSwaps: options.structuredSwaps, shopCal2B: options.shopCal2B }
       : undefined),
   );
   let worker;

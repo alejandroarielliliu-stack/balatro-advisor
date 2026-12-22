@@ -203,6 +203,8 @@ export interface ShadowShopOptions {
  /** Fase A (A1/A2): enforce canonical joker IDs and avoid invented unknown counters in proxy/features/MC.
   * Defaults to `false` so production and A0 control remain bit-for-bit identical to 7f41dd1. */
  strictObservedCounters?:boolean|undefined;
+ /** Paso 2B (`A2-cal`): opt-in 2B shop fidelity/calibration flag. Defaults to `false` (A0/A1/A2 zero drift). */
+ shopCal2B?:boolean|undefined;
  /** Internal optimization: reuse pre-generated candidates when `packCtx` is unchanged (e.g. second pass of `assessShopWithSelectiveSim`). */
  pregeneratedCandidates?:readonly GeneratedShopCandidate[]|undefined;
 }
@@ -232,9 +234,10 @@ export function assessShopShadow(
  const calibrated=Boolean(options.calibrated);
  const mcRegime=Boolean(options.mcRegime);
  const strictObservedCounters=Boolean(options.strictObservedCounters);
+ const shopCal2B=Boolean(options.shopCal2B);
  const simSurvivalCutoff=mcRegime?0.65:0.85;
- const proxyOpts=(calibrated||strictObservedCounters)
-  ?{...(calibrated?{calibrated:true}:{}),...(strictObservedCounters?{strictObservedCounters:true}:{})}
+ const proxyOpts=(calibrated||strictObservedCounters||shopCal2B)
+  ?{...(calibrated?{calibrated:true}:{}),...(strictObservedCounters?{strictObservedCounters:true}:{}),...(shopCal2B?{shopCal2B:true}:{})}
   :undefined;
  const baseProxy=estimatePartialRunScore(state,proxyOpts);
  const moneyNow=state.observed.money.status==='known'?state.observed.money.value:0;
@@ -257,7 +260,7 @@ export function assessShopShadow(
     ...(objective?{objective}:{}),
    });
 
- const candidates=options.pregeneratedCandidates??generateShopCandidates(state,packCtx);
+ const candidates=options.pregeneratedCandidates??generateShopCandidates(state,packCtx,shopCal2B?{shopCal2B:true}:undefined);
  const extracted=candidates.map(candidate=>{
   const features=extractStrategicFeatures(state,candidate,{
    baseProxy,
@@ -268,6 +271,7 @@ export function assessShopShadow(
    ...(calibrated?{calibrated:true}:{}),
    ...(mcRegime?{mcRegime:true}:{}),
    ...(strictObservedCounters?{strictObservedCounters:true}:{}),
+   ...(shopCal2B?{shopCal2B:true}:{}),
   });
   const score=scoreFeatureVector(features,model);
   return {candidate,features,score};

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { adaptLiveState, createLiveAdvisor } from './advice.mjs';
 import { parseBalatroBotJokerTooltip, extractBalatroBotPublicCounters } from './public-counters-adapter.mjs';
-import { executeStructuredSwap, mapAdvisorShopAction, validateVisibleSwapPreSell } from './sweep.mjs';
+import { confirmVisibleSwapPostBuy, executeStructuredSwap, mapAdvisorShopAction, snapshotVisiblePostSell, validateVisibleSwapPreSell } from './sweep.mjs';
 import {
   assertNoH1OrSeedLeak,
   evaluateShopCases,
@@ -215,6 +215,49 @@ test('Fase A ejecutor de swaps: completa sell->revalidación->buy, soporta comod
   const negSellVis = structuredClone(visInitial);
   negSellVis.jokers.cards[1].modifier = { edition: 'NEGATIVE' };
   assert.equal(validateVisibleSwapPreSell(negSellVis, 102, 201).code, 'no_slots_after_sell');
+
+  // 4. Post-buy confirmation rejects silent buy failure (even with duplicate key) and money mismatch.
+  let badBuyVis = structuredClone(visInitial);
+  const badSwaps = { recommended: 1, executable: 1, completed: 0, rejectedPreSell: 0, orphanSells: 0, divergences: 0 };
+  const badRows = [];
+  const badAnoms = [];
+  const badExec = async (decision) => {
+    if (decision.method === 'sell') {
+      const removed = badBuyVis.jokers.cards.splice(decision.params.joker, 1)[0];
+      badBuyVis.jokers.count = badBuyVis.jokers.cards.length;
+      badBuyVis.money += removed.cost.sell;
+    } else if (decision.method === 'buy') {
+      // Simulate silent money divergence after buy!
+      const bought = badBuyVis.shop.cards.splice(decision.params.card, 1)[0];
+      badBuyVis.shop.count = badBuyVis.shop.cards.length;
+      badBuyVis.jokers.cards.push(bought);
+      badBuyVis.jokers.count = badBuyVis.jokers.cards.length;
+      // Forgot to deduct buy price ($5) -> money_mismatch!
+    }
+  };
+  const badRes = await executeStructuredSwap({
+    mapped, title: 'Vende Jolly -> Compra Photograph', execStep: badExec,
+    getVisible: () => badBuyVis, getTracker: null, phaseA: { arm: 'A2', recoverCounters: true, structuredSwaps: true },
+    writeRow: r => badRows.push(r), anomalies: badAnoms, step: 7, swaps: badSwaps,
+  });
+  assert.equal(badRes.completed, false);
+  assert.equal(badSwaps.completed, 0);
+  assert.equal(badSwaps.divergences, 1);
+  assert.equal(badRes.postBuyCheck?.code, 'money_mismatch');
+  assert.equal(badRows.some(r => r.type === 'swap_post_buy_divergence' && r.code === 'money_mismatch'), true);
+  assert.equal(badAnoms.some(a => a.kind === 'swap_post_buy_divergence'), true);
+
+  // Duplicate joker check: owning one j_jolly before buy requires a NEW id & count 1 -> 2.
+  const dupAfterSell = {
+    state: 'SHOP', money: 10,
+    jokers: { count: 1, limit: 5, cards: [{ id: 101, key: 'j_jolly', set: 'JOKER' }] },
+    shop: { count: 1, cards: [{ id: 205, key: 'j_jolly', set: 'JOKER', cost: { buy: 3 } }] },
+  };
+  const snapDup = snapshotVisiblePostSell(dupAfterSell);
+  const dupUnchanged = { state: 'SHOP', money: 7, jokers: { count: 1, limit: 5, cards: [{ id: 101, key: 'j_jolly', set: 'JOKER' }] }, shop: { count: 0, cards: [] } };
+  assert.equal(confirmVisibleSwapPostBuy(snapDup, dupUnchanged, { sellId: 102, buyId: 205, boughtCatalogId: 'jolly', buyPrice: 3 }).code, 'bought_joker_missing');
+  const dupAdded = { state: 'SHOP', money: 7, jokers: { count: 2, limit: 5, cards: [{ id: 101, key: 'j_jolly', set: 'JOKER' }, { id: 205, key: 'j_jolly', set: 'JOKER' }] }, shop: { count: 0, cards: [] } };
+  assert.equal(confirmVisibleSwapPostBuy(snapDup, dupAdded, { sellId: 102, buyId: 205, boughtCatalogId: 'jolly', buyPrice: 3 }).ok, true);
 });
 
 test('Fase A replay-shop.mjs: separa A1-A3 y A4-A8 con victorias y derrotas, cero fugas H1 y no cuenta ventas aisladas como swaps/gasto', async () => {

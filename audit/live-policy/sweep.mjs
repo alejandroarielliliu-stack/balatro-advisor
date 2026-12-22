@@ -11,7 +11,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { adaptLiveState, createLiveAdvisor, visibleState } from './advice.mjs';
 import { resolvePhaseAConfig, normalizeCanonicalJokerId } from '../../dist/src/advisor/shadow22/contract.js';
-import { validateSwapPreSell, revalidateSwapPostSell } from '../../dist/src/advisor/shadow22/actions.js';
+import { validateSwapPreSell, revalidateSwapPostSell, confirmSwapPostBuy } from '../../dist/src/advisor/shadow22/actions.js';
 import { interestCap } from '../../dist/src/catalog/economy-vouchers.js';
 import { chooseHand, observedMouthLock } from './choose_hand.mjs';
 import { planInRoundScoringConsumable, planSafeConsumableUse } from './consumables.mjs';
@@ -219,13 +219,95 @@ export function revalidateVisibleSwapPostSell(visibleAfterSell, buyId, expectedC
   return { ok: true, buyIdx, buyPrice, moneyAfterSell, moneyAfterBuy: moneyAfterSell - buyPrice };
 }
 
-/** Execute a verified 2-step structured swap (sell -> revalidate -> buy), logging explicit divergence on failure. */
+/** Snapshot immutable post-sell inventory/money facts BEFORE running step 2 (buy),
+ * so in-place mocks or subsequent state transitions cannot alias the pre-buy baseline. */
+export function snapshotVisiblePostSell(visibleAfterSell) {
+  const jokers = (visibleAfterSell?.jokers?.cards ?? []).map(c => ({
+    id: c.id,
+    cat: normalizeCanonicalJokerId(c.key ?? ''),
+  }));
+  return {
+    jokerIds: new Set(jokers.map(j => j.id)),
+    catalogCounts: jokers.reduce((acc, j) => {
+      acc.set(j.cat, (acc.get(j.cat) ?? 0) + 1);
+      return acc;
+    }, new Map()),
+    moneyAfterSell: Number(visibleAfterSell?.money),
+  };
+}
+
+/** Confirm post-buy visible state after step 2 (buy) of a swap:
+ * sold joker absent, a new joker instance appeared AND bought catalog count increased by +1,
+ * bought offer disappeared from shop, and balance matches exact `moneyAfterSell - buyPrice`. */
+export function confirmVisibleSwapPostBuy(postSellSnapshot, visibleAfterBuy, expected, options = {}) {
+  const { sellId, buyId, boughtCatalogId, buyPrice } = expected;
+  if (visibleAfterBuy?.state !== 'SHOP') {
+    return { ok: false, code: 'not_in_shop', reason: `Fase tras compra es ${visibleAfterBuy?.state ?? '?'}, no SHOP.` };
+  }
+  const jokersAfter = visibleAfterBuy.jokers?.cards ?? [];
+  const shopAfter = visibleAfterBuy.shop?.cards ?? [];
+  const moneyAfterBuy = Number(visibleAfterBuy.money);
+  if (!Number.isFinite(postSellSnapshot?.moneyAfterSell) || !Number.isFinite(moneyAfterBuy)) {
+    return { ok: false, code: 'incomplete_state', reason: 'Saldo incompleto tras la compra para confirmar el swap.' };
+  }
+  if (jokersAfter.some(j => j.id === sellId)) {
+    return { ok: false, code: 'sold_joker_still_present', reason: `Comodín vendido (id=${sellId}) sigue presente tras la compra.` };
+  }
+  const expectedCat = normalizeCanonicalJokerId(boughtCatalogId ?? '');
+  const addedMatching = jokersAfter.filter(
+    j => !postSellSnapshot.jokerIds.has(j.id) && (!expectedCat || normalizeCanonicalJokerId(j.key ?? '') === expectedCat),
+  );
+  const countBefore = expectedCat ? (postSellSnapshot.catalogCounts.get(expectedCat) ?? 0) : postSellSnapshot.jokerIds.size;
+  const countAfter = expectedCat
+    ? jokersAfter.filter(j => normalizeCanonicalJokerId(j.key ?? '') === expectedCat).length
+    : jokersAfter.length;
+  if (addedMatching.length !== 1 || countAfter !== countBefore + 1) {
+    return {
+      ok: false,
+      code: 'bought_joker_missing',
+      reason: `No se confirmó una nueva instancia de ${boughtCatalogId || buyId} (añadidas=${addedMatching.length}, conteo ${countBefore} -> ${countAfter}).`,
+    };
+  }
+  if (shopAfter.some(c => c.id === buyId)) {
+    return { ok: false, code: 'offer_still_present', reason: `La oferta comprada (id=${buyId}) sigue en tienda tras la compra.` };
+  }
+  const expectedMoneyAfterBuy = postSellSnapshot.moneyAfterSell - buyPrice;
+  if (moneyAfterBuy !== expectedMoneyAfterBuy) {
+    return {
+      ok: false,
+      code: 'money_mismatch',
+      reason: `Saldo posterior divergente: esperado $${expectedMoneyAfterBuy} ($${postSellSnapshot.moneyAfterSell} - $${buyPrice}), observado $${moneyAfterBuy}.`,
+      expectedMoneyAfterBuy,
+      actualMoneyAfterBuy: moneyAfterBuy,
+    };
+  }
+  if (options.adaptedStateAfterSell && options.adaptedStateAfterBuy && options.sellInstanceId && options.buyOfferId && boughtCatalogId) {
+    const h2Confirm = confirmSwapPostBuy(options.adaptedStateAfterSell, options.adaptedStateAfterBuy, {
+      sellInstanceId: options.sellInstanceId,
+      buyOfferId: options.buyOfferId,
+      boughtCatalogId,
+      buyPrice,
+    });
+    if (!h2Confirm.ok) return h2Confirm;
+  }
+  return {
+    ok: true,
+    acquiredId: addedMatching[0].id,
+    expectedMoneyAfterBuy,
+    actualMoneyAfterBuy: moneyAfterBuy,
+  };
+}
+
+/** Execute a verified 2-step structured swap (sell -> revalidate -> buy -> confirm), logging explicit divergence on failure. */
 export async function executeStructuredSwap({ mapped, title, execStep, getVisible, getTracker, phaseA, writeRow, anomalies, step, swaps }) {
   await execStep(
     { method: 'sell', params: { joker: mapped.sell.joker }, reason: `Sweep Swap (1/2 venta): ${title || mapped.sell.catalogId || mapped.sell.id}.` },
     'swap_sell',
   );
   const afterSellVis = getVisible();
+  const postSellSnapshot = snapshotVisiblePostSell(afterSellVis);
+  const buyCardBeforeBuy = (afterSellVis?.shop?.cards ?? []).find(c => c.id === mapped.buy.id);
+  const expectedBoughtCatalog = mapped.buy.catalogId || buyCardBeforeBuy?.key || '';
   let adaptedAfterSell = null;
   try {
     if (afterSellVis?.state === 'SHOP' && getTracker) {
@@ -267,6 +349,56 @@ export async function executeStructuredSwap({ mapped, title, execStep, getVisibl
     { method: 'buy', params: { card: postCheck.buyIdx }, reason: `Sweep Swap (2/2 compra): ${title || mapped.buy.catalogId || mapped.buy.id}.` },
     'swap_buy',
   );
+  const afterBuyVis = getVisible();
+  let adaptedAfterBuy = null;
+  try {
+    if (afterBuyVis?.state === 'SHOP' && getTracker) {
+      adaptedAfterBuy = adaptLiveState(afterBuyVis, getTracker(), { phaseA }).state;
+    }
+  } catch { /* fallback cleanly to direct visible confirmation */ }
+  const postBuyCheck = confirmVisibleSwapPostBuy(
+    postSellSnapshot,
+    afterBuyVis,
+    {
+      sellId: mapped.sell.id,
+      buyId: mapped.buy.id,
+      boughtCatalogId: expectedBoughtCatalog,
+      buyPrice: postCheck.buyPrice,
+    },
+    {
+      adaptedStateAfterSell: adaptedAfterSell,
+      adaptedStateAfterBuy: adaptedAfterBuy,
+      sellInstanceId: mapped.sell.offerId,
+      buyOfferId: mapped.buy.offerId,
+    },
+  );
+  if (!postBuyCheck.ok) {
+    if (swaps) {
+      swaps.orphanSells++;
+      swaps.divergences++;
+    }
+    if (anomalies) {
+      anomalies.push({
+        kind: 'swap_post_buy_divergence',
+        step,
+        ante: afterBuyVis?.ante_num ?? 0,
+        money: afterBuyVis?.money ?? 0,
+        detail: `Divergencia post-compra (${postBuyCheck.code}): ${postBuyCheck.reason}`,
+      });
+    }
+    if (writeRow) {
+      writeRow({
+        type: 'swap_post_buy_divergence',
+        step,
+        sell: mapped.sell,
+        buy: { ...mapped.buy, card: postCheck.buyIdx },
+        code: postBuyCheck.code,
+        reason: postBuyCheck.reason,
+        moneyAfter: afterBuyVis?.money ?? null,
+      });
+    }
+    return { completed: false, orphanSell: true, postCheck, postBuyCheck };
+  }
   if (swaps) swaps.completed++;
   if (writeRow) {
     writeRow({
@@ -274,10 +406,11 @@ export async function executeStructuredSwap({ mapped, title, execStep, getVisibl
       step,
       sell: mapped.sell,
       buy: { ...mapped.buy, card: postCheck.buyIdx },
-      moneyAfter: getVisible()?.money ?? null,
+      acquiredId: postBuyCheck.acquiredId,
+      moneyAfter: afterBuyVis?.money ?? null,
     });
   }
-  return { completed: true, orphanSell: false, postCheck };
+  return { completed: true, orphanSell: false, postCheck, postBuyCheck };
 }
 
 /** BalatroBot only supports buy then use (rejecting buy_use on full tray) and its
@@ -992,7 +1125,7 @@ export function parseSweepArgs(args = process.argv.slice(2)) {
     },
   });
   if (!values.output || (!values.lote && !values.seeds)) {
-    throw new Error('Uso: node audit/live-policy/sweep.mjs --output <dir> (--lote <lote.json> | --seeds S1,S2,...) [--port 12346] [--policy utility-2.1-mc|utility-2.1-bt|legacy-1.9|shadow-2.2] [--phase-a A0|A1|A2] [--epsilon 0] [--deck BLUE] [--stake WHITE] [--max-actions 600] [--resume]');
+    throw new Error('Uso: node audit/live-policy/sweep.mjs --output <dir> (--lote <lote.json> | --seeds S1,S2,...) [--port 12346] [--policy utility-2.1-mc|utility-2.1-bt|legacy-1.9|shadow-2.2] [--phase-a A0|A1|A2|A2-cal] [--epsilon 0] [--deck BLUE] [--stake WHITE] [--max-actions 600] [--resume]');
   }
   const epsilon = values.epsilon ? Number(values.epsilon) : 0;
   if (!Number.isFinite(epsilon) || epsilon < 0 || epsilon > 0.5) {
