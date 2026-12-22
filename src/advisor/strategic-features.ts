@@ -1,5 +1,8 @@
 import {ALL_JOKER_FACTS} from '../catalog/all-joker-facts.js';
+import {blindRequirement} from '../catalog/blinds.js';
 import type {HandId} from '../catalog/initial.js';
+import {inspectDeckMaterial} from '../state/deck-material.js';
+import type {DeckMaterial} from '../state/deck-material.js';
 import type {Fact,GameStateV02} from '../state/model.js';
 import type {GeneratedShopCandidate} from './candidate-generator.js';
 import {FEATURE_SCHEMA_VERSION} from './decision-contract.js';
@@ -25,6 +28,24 @@ const UNIVERSAL_SCALING_XMULT=new Set([
  'card_sharp','ramen','photograph','baseball','steel_joker','drivers_license',
  'triboulet','canio','yorick',
 ]);
+/** Fresh X1.0 scalers driven by future shop actions independent of current deck enhancements. */
+const SHOP_ACTION_XMULT_SCALERS=new Set(['hologram','constellation','campfire']);
+/** Fresh X1.0 scalers requiring observed compatible cards in the H1 deck to scale/activate. */
+const DECK_DEPENDENT_XMULT_SCALERS=new Set(['vampire','lucky_cat','steel_joker','glass']);
+
+function deckCompatCards(normId:string,deckSummary:DeckMaterial|undefined):number {
+ if(!deckSummary)return 0;
+ const enh=deckSummary.full.enhancements;
+ if(normId==='vampire'){
+  let total=0;
+  for(const [k,n] of Object.entries(enh))if(k!=='none')total+=n;
+  return total;
+ }
+ if(normId==='lucky_cat')return enh.lucky??0;
+ if(normId==='steel_joker')return enh.steel??0;
+ if(normId==='glass')return enh.glass??0;
+ return 0;
+}
 
 export interface SimulationSignal {
  baseWinRate:number;
@@ -47,9 +68,13 @@ export interface FeatureExtractionContext {
  /** Fase A (A1/A2): canonical joker ID parity + no invented unknown counters in proxy/features.
   * Defaults to `false` for bit-for-bit A0 control parity. */
  strictObservedCounters?:boolean|undefined;
- /** Paso 2B (`A2-cal`): 2B.1 fidelity fixes (active econ exclusion from early replacesWeakOrDecaying,
-  * canonical ID lookup in sets). Defaults to `false` so A0/A1/A2 remain strictly without drift. */
+ /** Paso 2B (`A2-cal`): 2B.1 fidelity + 2B.2 strategic calibration (continuous swap friction,
+  * horizon boss propagation, dormant xMult separation). Defaults to `false` so A0/A1/A2 remain without drift. */
  shopCal2B?:boolean|undefined;
+ /** Internal per-shop cache for leave-one-out proxy estimates (<= 5 entries/shop, zero state mutation). */
+ leaveOneOutProxyCache?:Map<string,PartialScoreProxyEstimate>|undefined;
+ /** Internal per-shop cached H1 deck material summary (avoids rescanning deck per candidate). */
+ baseDeckSummary?:DeckMaterial|null|undefined;
 }
 
 function topHandsByLevel(state:GameStateV02):{primary:HandId|null;tiedTop:Set<HandId>;mostPlayed:HandId|null} {
@@ -193,6 +218,24 @@ export function extractStrategicFeatures(
   ?clamp(deltaLogBoss/Math.max(0.15,-baseProxy.logScoreToBoss+0.15),0,1.5)
   :0;
 
+ // Paso 2B.2 (Opción 1): continuous horizon-boss target (Ante + 1 standard 1x boss when ante < 8)
+ // used ONLY to modulate surplus cash holding (`holdExcessCashOverCap`) without double-counting `deltaLogNext` in `closesBossGap`.
+ const nextBlindObs=value(state.observed.nextBlind);
+ const effectiveAnte=nextBlindObs?.ante??ante;
+ const nextKindObs=nextBlindObs?.kind??'small';
+ const roundsToAnte8=Math.max(0,(8-effectiveAnte)*3+(nextKindObs==='small'?2:nextKindObs==='big'?1:0));
+ const horizonFactor=clamp(roundsToAnte8/12,0,1);
+ let baseLogHorizon:number|null=null;
+ if(shopCal2B&&effectiveAnte<8){
+  const deckIdObs=value(state.observed.deckId)??'blue';
+  const stakeIdObs=value(state.observed.stakeId)??'white';
+  const horizonReq=blindRequirement(effectiveAnte+1,'boss','the_psychic',deckIdObs,stakeIdObs);
+  if(horizonReq.ok){
+   const horizonTarget=Math.max(1,horizonReq.target);
+   baseLogHorizon=Math.log10(Math.max(1,baseProxy.roundScoreEstimate)/horizonTarget);
+  }
+ }
+
  // Composition balance features (directly addresses WHITE5A1 5x-xMult-0-flatMult and WHITE5B2 Vampire X1.0!).
  const needsBaseMult=baseProxy.composition.activeFlatMult<6&&baseProxy.composition.unknownCounterCount===0;
  const needsChips=baseProxy.composition.activeChips<40;
@@ -318,9 +361,101 @@ export function extractStrategicFeatures(
  }
  const surplusBefore=Math.max(0,moneyBefore-reserve);
  const staysAboveReserve=moneyAfter>=reserve?1:0;
- const holdExcessCashOverCap=candidate.action.kind==='hold'&&!ownsCashScaler
+ let holdExcessCashOverCap=candidate.action.kind==='hold'&&!ownsCashScaler
   ?(isFinalBossShop(state)?clamp(moneyBefore/20,0,2.5):clamp(Math.max(0,moneyBefore-reserve-4)/20,0,2.5))
   :0;
+ if(shopCal2B&&candidate.action.kind==='hold'&&!ownsCashScaler&&!isFinalBossShop(state)&&moneyBefore>reserve){
+  const horizonLog=baseLogHorizon!==null?Math.min(baseProxy.logScoreToBoss,baseLogHorizon):baseProxy.logScoreToBoss;
+  const horizonPressure=clamp((0.15-horizonLog)/0.45,0,1);
+  const excessOverReserve=Math.max(0,moneyBefore-reserve);
+  holdExcessCashOverCap=clamp(
+   (Math.max(0,excessOverReserve-4*(1-horizonPressure))/20)*(1+0.5*horizonPressure),
+   0,
+   2.5,
+  );
+ }
+
+ // Paso 2B.2 (c): separate shop-action scalers vs deck-dependent scalers in `isDormantXMultWhenStarving`.
+ const deckSummary=shopCal2B
+  ?(context.baseDeckSummary===undefined?inspectDeckMaterial(state):context.baseDeckSummary??undefined)
+  :undefined;
+ let isDormantXMultWhenStarvingVal=isDormantXMultBought&&needsBaseMult?1:0;
+ if(shopCal2B&&isDormantXMultBought&&needsBaseMult&&regime==='growth'&&roundsToAnte8>0){
+  const boughtNorm=normalizeCanonicalJokerId(boughtId??'');
+  if(SHOP_ACTION_XMULT_SCALERS.has(boughtNorm)){
+   isDormantXMultWhenStarvingVal=clamp(1-0.65*horizonFactor,0.35,1.0);
+  } else if(DECK_DEPENDENT_XMULT_SCALERS.has(boughtNorm)){
+   const compat=deckCompatCards(boughtNorm,deckSummary);
+   if(compat>0){
+    isDormantXMultWhenStarvingVal=clamp(1-0.50*horizonFactor*clamp(compat/4,0,1),0.50,1.0);
+   }
+  }
+ }
+
+ // Paso 2B.2 (a): continuous `isSwapAction` friction with 0.35 floor, core-joker protection,
+ // leave-one-out marginality guard (>= 0.30 cutoff), late additive-scaler discount, and MC survival ceiling.
+ let isSwapActionVal=candidate.action.kind==='swap_joker'?1:0;
+ if(shopCal2B&&candidate.action.kind==='swap_joker'&&soldJokerInstance&&soldId){
+  const normSold=normalizeCanonicalJokerId(soldId);
+  const soldStaticOrActiveCore=soldScalingVal>0
+   ||soldEconVal>0
+   ||soldHasUnknownCounter
+   ||inSet(soldId,TIER3_XMULT_JOKERS)
+   ||normSold==='blueprint'
+   ||normSold==='brainstorm'
+   ||normSold==='madness';
+  const simDropBlocked=Boolean(
+   sim&&(
+    sim.candidateWinRate<sim.baseWinRate-0.10
+    ||sim.candidateWinRate<Math.min(sim.baseWinRate-0.05,0.90)
+   ),
+  );
+  const survivalProxyBlocked=regime==='survival'
+   &&deltaLogNext<0
+   &&(!sim||(sim.candidateWinRate-sim.baseWinRate)<=0.02);
+
+  if(!soldStaticOrActiveCore&&!simDropBlocked&&!survivalProxyBlocked){
+   const cache=context.leaveOneOutProxyCache;
+   let withoutSoldProxy=cache?.get(soldJokerInstance.instanceId);
+   if(!withoutSoldProxy){
+    const withoutState:GameStateV02={
+     ...state,
+     observed:{
+      ...state.observed,
+      jokers:{status:'known',source:'manual',value:owned.filter(j=>j.instanceId!==soldJokerInstance.instanceId)},
+     },
+    };
+    withoutSoldProxy=estimatePartialRunScore(withoutState,proxyOpts);
+    cache?.set(soldJokerInstance.instanceId,withoutSoldProxy);
+   }
+   const soldMarginalLog=Math.max(0,baseProxy.logScoreToNextBlind-withoutSoldProxy.logScoreToNextBlind);
+   const soldProvidesActiveXMult=(baseProxy.composition.activeXMultProduct/Math.max(1,withoutSoldProxy.composition.activeXMultProduct))>1.20;
+   if(!soldProvidesActiveXMult&&soldMarginalLog<0.30){
+    const soldReplaceability=clamp(1-soldMarginalLog/0.25,0,1);
+    let effectiveBoughtScaling=boughtScalingVal;
+    if(isDormantXMultBought){
+     const boughtNorm=normalizeCanonicalJokerId(boughtId??'');
+     if(SHOP_ACTION_XMULT_SCALERS.has(boughtNorm)){
+      effectiveBoughtScaling=boughtScalingVal*horizonFactor;
+     } else if(DECK_DEPENDENT_XMULT_SCALERS.has(boughtNorm)){
+      const compat=deckCompatCards(boughtNorm,deckSummary);
+      effectiveBoughtScaling=compat>0?boughtScalingVal*horizonFactor*clamp(compat/4,0,1):0;
+     } else {
+      effectiveBoughtScaling=0;
+     }
+    } else if(boughtScalingVal>0&&!inSet(boughtId,TIER3_XMULT_JOKERS)&&deltaLogNext<=0.05){
+     effectiveBoughtScaling=boughtScalingVal*horizonFactor;
+    }
+    const scalingStep=clamp(effectiveBoughtScaling/1.2,0,1);
+    const scoreStep=clamp((deltaLogNext-0.12)/0.25,0,1);
+    const upgradeStrength=Math.max(scalingStep,scoreStep);
+    if(upgradeStrength>0){
+     const relief=0.65*upgradeStrength*(0.15+0.85*soldReplaceability);
+     isSwapActionVal=clamp(1-relief,0.35,1.0);
+    }
+   }
+  }
+ }
  const immediateNetCashGainNorm=candidate.action.kind==='buy_use_tarot'
   ?clamp((candidate.immediateNetCashGain??0)/10,-1.5,3.0)
   :0;
@@ -362,7 +497,7 @@ export function extractStrategicFeatures(
   addsActiveXMult:isBuyOrSwap&&deltaXMult>=0.35?clamp(Math.log2(Math.max(1,afterProxy.composition.activeXMultProduct/Math.max(1,baseProxy.composition.activeXMultProduct))),0,2.0):0,
   addsScalingPotential:Number((boughtScalingVal-soldScalingVal).toFixed(3)),
   addsEconEngine:Number((boughtEconVal-soldEconVal).toFixed(3)),
-  isDormantXMultWhenStarving:isDormantXMultBought&&needsBaseMult?1:0,
+  isDormantXMultWhenStarving:isDormantXMultWhenStarvingVal,
   sellsUnknownCounterScaler,
   replacesWeakOrDecaying:replacesWeakOrDecaying?1:0,
   isDecayingLate:isBuyOrSwap&&boughtIsDecayingLate?1:0,
@@ -402,7 +537,7 @@ export function extractStrategicFeatures(
   hasFlashCardReroll:candidate.action.kind==='reroll'&&ownsFlashCard?1:0,
   isLateFullSlotSpectral,
   isHoldAction:candidate.action.kind==='hold'?1:0,
-  isSwapAction:candidate.action.kind==='swap_joker'?1:0,
+  isSwapAction:isSwapActionVal,
   isStandaloneSell:candidate.action.kind==='sell_joker'?1:0,
   openSlotRatio:slots>0?openSlots/slots:0,
   anteProgress:clamp(ante/8,0.125,1.25),

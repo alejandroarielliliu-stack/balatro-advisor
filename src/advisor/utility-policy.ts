@@ -1,3 +1,5 @@
+import {inspectDeckMaterial} from '../state/deck-material.js';
+import type {DeckMaterial} from '../state/deck-material.js';
 import type {GameStateV02} from '../state/model.js';
 import {generateShopCandidates} from './candidate-generator.js';
 import type {GeneratedShopCandidate} from './candidate-generator.js';
@@ -207,6 +209,9 @@ export interface ShadowShopOptions {
  shopCal2B?:boolean|undefined;
  /** Internal optimization: reuse pre-generated candidates when `packCtx` is unchanged (e.g. second pass of `assessShopWithSelectiveSim`). */
  pregeneratedCandidates?:readonly GeneratedShopCandidate[]|undefined;
+ /** Internal optimization: reuse leave-one-out proxy cache & deck summary across Pass 1 and Pass 2. */
+ sharedLeaveOneOutCache?:Map<string,PartialScoreProxyEstimate>|undefined;
+ sharedDeckSummary?:DeckMaterial|null|undefined;
 }
 
 function candidateTieOrder(a:ScoredShadowCandidate,b:ScoredShadowCandidate):number {
@@ -261,6 +266,10 @@ export function assessShopShadow(
    });
 
  const candidates=options.pregeneratedCandidates??generateShopCandidates(state,packCtx,shopCal2B?{shopCal2B:true}:undefined);
+ const leaveOneOutProxyCache=shopCal2B?(options.sharedLeaveOneOutCache??new Map<string,PartialScoreProxyEstimate>()):undefined;
+ const baseDeckSummary=shopCal2B
+  ?(options.sharedDeckSummary===undefined?(inspectDeckMaterial(state)??null):options.sharedDeckSummary)
+  :undefined;
  const extracted=candidates.map(candidate=>{
   const features=extractStrategicFeatures(state,candidate,{
    baseProxy,
@@ -271,7 +280,7 @@ export function assessShopShadow(
    ...(calibrated?{calibrated:true}:{}),
    ...(mcRegime?{mcRegime:true}:{}),
    ...(strictObservedCounters?{strictObservedCounters:true}:{}),
-   ...(shopCal2B?{shopCal2B:true}:{}),
+   ...(shopCal2B?{shopCal2B:true,leaveOneOutProxyCache,baseDeckSummary}:{}),
   });
   const score=scoreFeatureVector(features,model);
   return {candidate,features,score};

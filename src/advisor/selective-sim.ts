@@ -1,9 +1,11 @@
 import type {GameStateV02} from '../state/model.js';
+import {inspectDeckMaterial} from '../state/deck-material.js';
 import {generateShopCandidates,refreshPackCandidatesEv} from './candidate-generator.js';
 import {estimateFastBlindMc,FAST_BLIND_MC_DEFAULT_SAMPLES} from './fast-blind-mc.js';
 import {estimateBlindSurvival} from './next-blind-survival.js';
 import type {BlindSurvivalEstimate,BlindSurvivalOptions} from './next-blind-survival.js';
 import type {PackEvContext} from './pack-ev.js';
+import type {PartialScoreProxyEstimate} from './partial-score-proxy.js';
 import {projectUpcomingRound} from './shop-joker-survival.js';
 import type {SimulationSignal} from './strategic-features.js';
 import {assessShopShadow} from './utility-policy.js';
@@ -202,7 +204,10 @@ export function assessShopWithSelectiveSim(
   ...(options.objective?{objective:options.objective}:{}),
  };
  const baseCandidates=options.pregeneratedCandidates??generateShopCandidates(state,basePackCtx,options.shopCal2B?{shopCal2B:true}:undefined);
- const initial=assessShopShadow(state,{...options,pregeneratedCandidates:baseCandidates});
+ const sharedLeaveOneOutCache=options.shopCal2B?(options.sharedLeaveOneOutCache??new Map<string,PartialScoreProxyEstimate>()):undefined;
+ const sharedDeckSummary=options.shopCal2B?(options.sharedDeckSummary===undefined?(inspectDeckMaterial(state)??null):options.sharedDeckSummary):undefined;
+ const passSharedOpts=options.shopCal2B?{sharedLeaveOneOutCache,sharedDeckSummary}:{};
+ const initial=assessShopShadow(state,{...options,...passSharedOpts,pregeneratedCandidates:baseCandidates});
 
  const selectiveSim=runSelectiveShopSimulation(state,initial,{
   ...options.selectiveSim,
@@ -241,6 +246,7 @@ export function assessShopWithSelectiveSim(
   );
  const refined=assessShopShadow(state,{
   ...options,
+  ...passSharedOpts,
   simByActionId:selectiveSim.simByActionId,
   ...(useMcRegime?{mcRegime:true}:{}),
   pregeneratedCandidates:pass2Candidates,
