@@ -1,7 +1,9 @@
 import type {GameStateV02} from '../state/model.js';
+import {generateShopCandidates,refreshPackCandidatesEv} from './candidate-generator.js';
 import {estimateFastBlindMc,FAST_BLIND_MC_DEFAULT_SAMPLES} from './fast-blind-mc.js';
 import {estimateBlindSurvival} from './next-blind-survival.js';
 import type {BlindSurvivalEstimate,BlindSurvivalOptions} from './next-blind-survival.js';
+import type {PackEvContext} from './pack-ev.js';
 import {projectUpcomingRound} from './shop-joker-survival.js';
 import type {SimulationSignal} from './strategic-features.js';
 import {assessShopShadow} from './utility-policy.js';
@@ -179,8 +181,8 @@ export function assessShopWithSelectiveSim(
  state:GameStateV02,
  options:ShadowShopOptions&{selectiveSim?:SelectiveSimOptions|false|undefined}={},
 ):SelectiveShopAssessment {
- const initial=assessShopShadow(state,options);
  if(options.selectiveSim===false||options.simByActionId){
+  const initial=assessShopShadow(state,options);
   return {
    ...initial,
    selectiveSim:{
@@ -194,6 +196,14 @@ export function assessShopWithSelectiveSim(
   };
  }
 
+ const started=performance.now();
+ const basePackCtx:PackEvContext=options.packContext??{
+  simulated:false,
+  ...(options.objective?{objective:options.objective}:{}),
+ };
+ const baseCandidates=options.pregeneratedCandidates??generateShopCandidates(state,basePackCtx);
+ const initial=assessShopShadow(state,{...options,pregeneratedCandidates:baseCandidates});
+
  const selectiveSim=runSelectiveShopSimulation(state,initial,{
   ...options.selectiveSim,
   ...(options.strictObservedCounters&&options.selectiveSim?.strictObservedCounters===undefined
@@ -203,7 +213,7 @@ export function assessShopWithSelectiveSim(
  if(!selectiveSim.simByActionId){
   return {
    ...initial,
-   elapsedMs:Number((initial.elapsedMs+selectiveSim.elapsedMs).toFixed(2)),
+   elapsedMs:Number((performance.now()-started).toFixed(2)),
    selectiveSim,
   };
  }
@@ -211,16 +221,33 @@ export function assessShopWithSelectiveSim(
  const useMcRegime=Boolean(options.mcRegime||(options.selectiveSim&&options.selectiveSim.engine==='fast-mc'));
  const simCutoff=useMcRegime?0.65:0.85;
  const simHold=selectiveSim.simByActionId.get('hold');
- const packCtxUnchanged=Boolean(options.calibrated&&!options.packContext&&simHold&&simHold.baseWinRate>=simCutoff);
+ const packCtxUnchanged=Boolean(options.packContext||(options.calibrated&&simHold&&simHold.baseWinRate>=simCutoff));
+ const pass2Candidates=packCtxUnchanged
+  ?baseCandidates
+  :refreshPackCandidatesEv(
+   state,
+   baseCandidates,
+   options.calibrated
+    ?{
+      simulated:Boolean(simHold&&simHold.baseWinRate<simCutoff),
+      ...(simHold&&simHold.baseWinRate<simCutoff?{baseWinRate:simHold.baseWinRate,baseStable:false}:{}),
+      ...(options.objective?{objective:options.objective}:{}),
+     }
+    :{
+      simulated:Boolean(simHold),
+      ...(simHold?{baseWinRate:simHold.baseWinRate,baseStable:simHold.baseWinRate>=0.9}:{}),
+      ...(options.objective?{objective:options.objective}:{}),
+     },
+  );
  const refined=assessShopShadow(state,{
   ...options,
   simByActionId:selectiveSim.simByActionId,
   ...(useMcRegime?{mcRegime:true}:{}),
-  ...(packCtxUnchanged?{pregeneratedCandidates:initial.ranked.map(r=>r.candidate)}:{}),
+  pregeneratedCandidates:pass2Candidates,
  });
  return {
   ...refined,
-  elapsedMs:Number((initial.elapsedMs+selectiveSim.elapsedMs+refined.elapsedMs).toFixed(2)),
+  elapsedMs:Number((performance.now()-started).toFixed(2)),
   selectiveSim,
  };
 }
