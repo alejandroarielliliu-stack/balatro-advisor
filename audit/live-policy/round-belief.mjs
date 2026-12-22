@@ -421,11 +421,11 @@ export function createRoundBeliefTracker() {
     const jokers = beforeVisible?.jokers?.cards ?? [];
     const owns = key => jokers.some(j => j?.key === key && !j.state?.debuff);
 
-    // 1. Rearrange consumes zero cards; verify hand unchanged.
-    if (method === 'rearrange') {
+    // 1. Rearrange or in-round joker sell (e.g. Verdant Leaf) consumes zero cards; verify hand unchanged.
+    if (method === 'rearrange' || method === 'sell') {
       const afterCards = afterVisible.hand?.cards ?? [];
       if (afterCards.length !== prevHandResolved.length) {
-        dropToUnknown('rearrange_hand_length_mismatch', null);
+        dropToUnknown(`${method}_hand_length_mismatch`, null);
       }
       return;
     }

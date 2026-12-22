@@ -985,7 +985,7 @@ class Hand {
             break;
           case 25:
             // Hack
-            if(card[RANK] <= _5) {
+            if(notStone && card[RANK] <= _5) {
               this.triggerCard(card, true);
             }
             break;

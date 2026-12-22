@@ -17,7 +17,7 @@ const phases = {
   BLIND_SELECT: new Set(['select','skip']),
   SHOP: new Set(['next_round','buy','sell','use','reroll','rearrange']),
   SMODS_BOOSTER_OPENED: new Set(['pack']),
-  SELECTING_HAND: new Set(['play','discard','use','rearrange']),
+  SELECTING_HAND: new Set(['play','discard','use','rearrange','sell']),
   ROUND_EVAL: new Set(['cash_out']),
 };
 const sha = value => createHash('sha256').update(value).digest('hex');

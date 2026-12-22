@@ -18,9 +18,23 @@ import type {BlindSurvivalEstimate} from './next-blind-survival.js';
 
 export const FAST_BLIND_MC_DEFAULT_SAMPLES=32 as const;
 
+export interface FastBlindMcDecisionEvent {
+ trial:number;
+ step:number;
+ action:'play'|'discard';
+ playCardIndices:number[];
+ previewScore:number|null;
+ resolvedScore:number|null;
+ moneyBefore:number;
+ moneyAfter:number;
+ hiddenCount:number;
+ ancientSuitUsed:number|null;
+}
+
 export interface FastBlindMcOptions {
  samples?:number|undefined;
  deadlineMs?:number|undefined;
+ onDecision?:((event:FastBlindMcDecisionEvent)=>void)|undefined;
 }
 
 export interface FastBlindMcEstimated {
@@ -107,6 +121,7 @@ interface CompiledJoker {
  cMult:number|undefined;
  cChips:number|undefined;
  cX100:number|undefined;
+ cSuit:number|undefined;
  fallbackMult:number;
  fallbackChips:number;
  eternal:boolean;
@@ -118,6 +133,7 @@ interface CompiledBlindState {
  ok:true;
  boss:string;
  target:number;
+ oxTargetHand:number;
  isPlasma:boolean;
  handsPerRound:number;
  discardsPerRound:number;
@@ -165,6 +181,7 @@ interface RolloutRuntime {
  handsLeft:number;
  discardsLeft:number;
  remainingCount:number;
+ money:number;
  greenDelta:number;
  busDelta:number;
  trousersDelta:number;
@@ -179,6 +196,7 @@ interface PlayEvaluation {
  handIdx:number;
  scoringMask:number;
  scoredFace:boolean;
+ moneyAfter:number;
 }
 
 interface BestPlayChoice extends PlayEvaluation {
@@ -357,6 +375,8 @@ function precompileState(state:GameStateV02):CompiledBlindState|{ok:false;reason
   const cMult=knownCounter(j,'mult','greenMult');
   const cChips=knownCounter(j,'chips');
   const cX100=knownCounter(j,'x100');
+  const rawSuit=knownCounter(j,'suit');
+  const cSuit=rawSuit!==undefined&&Number.isInteger(rawSuit)&&rawSuit>=0&&rawSuit<=3?rawSuit:undefined;
   const facts=ALL_JOKER_FACTS[id];
   const artId=facts?.artId;
   const profile=artId?FIT_PROFILES[artId]:undefined;
@@ -370,6 +390,7 @@ function precompileState(state:GameStateV02):CompiledBlindState|{ok:false;reason
    cMult,
    cChips,
    cX100,
+   cSuit,
    fallbackMult,
    fallbackChips,
    eternal,
@@ -377,6 +398,17 @@ function precompileState(state:GameStateV02):CompiledBlindState|{ok:false;reason
    rarity:facts?.rarity??1,
   };
  });
+
+ // The Ox locks onto the player's most-played hand at blind start (highest tier wins ties; High Card if all 0).
+ let oxTargetHand=0;
+ if(boss==='the_ox'){
+  let maxPlayed=-1;
+  for(let i=HAND_ORDER.length-1;i>=0;i--){
+   const played=playedHistory[i]??0;
+   if(played>maxPlayed){maxPlayed=played;oxTargetHand=i;}
+  }
+  if(maxPlayed<=0)oxTargetHand=0;
+ }
 
  // Verdant Leaf: all cards are debuffed until 1 joker is sold.
  if(boss==='verdant_leaf'){
@@ -402,6 +434,7 @@ function precompileState(state:GameStateV02):CompiledBlindState|{ok:false;reason
   ok:true,
   boss,
   target,
+  oxTargetHand,
   isPlasma:deckId==='plasma',
   handsPerRound,
   discardsPerRound,
@@ -565,12 +598,17 @@ function scorePlay(
  held:readonly CompiledCard[],
  rng:()=>number,
  preview:boolean,
+ hasHiddenHeld=false,
 ):PlayEvaluation {
  const {handIdx,scoringMask}=classifyPlay(play,cfg.hasFourFingers,cfg.hasShortcut,cfg.hasSmeared);
 
- if(cfg.boss==='the_psychic'&&play.length<5)return {score:0,handIdx,scoringMask,scoredFace:false};
- if(cfg.boss==='the_eye'&&(rt.playedHandsMask&(1<<handIdx)))return {score:0,handIdx,scoringMask,scoredFace:false};
- if(cfg.boss==='the_mouth'&&rt.mouthHand>=0&&rt.mouthHand!==handIdx)return {score:0,handIdx,scoringMask,scoredFace:false};
+ let effectiveMoney=rt.money;
+ if(cfg.boss==='the_tooth')effectiveMoney-=play.length;
+ if(cfg.boss==='the_ox'&&handIdx===cfg.oxTargetHand)effectiveMoney=0;
+
+ if(cfg.boss==='the_psychic'&&play.length<5)return {score:0,handIdx,scoringMask,scoredFace:false,moneyAfter:effectiveMoney};
+ if(cfg.boss==='the_eye'&&(rt.playedHandsMask&(1<<handIdx)))return {score:0,handIdx,scoringMask,scoredFace:false,moneyAfter:effectiveMoney};
+ if(cfg.boss==='the_mouth'&&rt.mouthHand>=0&&rt.mouthHand!==handIdx)return {score:0,handIdx,scoringMask,scoredFace:false,moneyAfter:effectiveMoney};
 
  const lvl=rt.handLevels[handIdx]??1;
  let chips=rt.handChips[handIdx]??5;
@@ -634,6 +672,7 @@ function scorePlay(
 
   for(let t=0;t<triggers;t++){
    chips+=c.chips;
+   if(c.seal===SEAL_GOLD)effectiveMoney+=3;
    if(c.enh===ENH_MULT)mult+=4;
    else if(c.enh===ENH_GLASS)mult*=2;
    else if(c.enh===ENH_LUCKY){
@@ -670,9 +709,11 @@ function scorePlay(
        else if(rng()<0.5)mult*=1.5;
       }
       break;
-     case 'ancient':
-      if(suitMatchesIdx(c,rt.ancientSuit,cfg.hasSmeared))mult*=1.5;
+     case 'ancient': {
+      const targetSuit=j.cSuit!==undefined?j.cSuit:rt.ancientSuit;
+      if(suitMatchesIdx(c,targetSuit,cfg.hasSmeared))mult*=1.5;
       break;
+     }
     }
    }
   }
@@ -682,7 +723,7 @@ function scorePlay(
  let lowestHeldIdx=-1,lowestHeldRv=99;
  for(let i=0;i<held.length;i++){
   const c=held[i]!;
-  if(c.debuffed||c.enh===ENH_STONE)continue;
+  if(c.enh===ENH_STONE)continue;
   if(c.rv<=lowestHeldRv){lowestHeldRv=c.rv;lowestHeldIdx=i;}
  }
  for(let i=0;i<held.length;i++){
@@ -705,8 +746,8 @@ function scorePlay(
   }
  }
 
- let blackboardOk=true;
- if(cfg.hasBlackboard){
+ let blackboardOk=!(preview&&hasHiddenHeld);
+ if(cfg.hasBlackboard&&blackboardOk){
   for(let i=0;i<held.length;i++){
    const c=held[i]!;
    if(c.enh===ENH_WILD)continue;
@@ -745,8 +786,8 @@ function scorePlay(
     case 'banner': chips+=30*rt.discardsLeft; break;
     case 'stuntman': chips+=250; break;
     case 'blue_joker': chips+=2*rt.remainingCount; break;
-    case 'bull': chips+=2*Math.max(0,cfg.money); break;
-    case 'bootstraps': mult+=2*Math.floor(Math.max(0,cfg.money)/5); break;
+    case 'bull': chips+=2*Math.max(0,effectiveMoney); break;
+    case 'bootstraps': mult+=2*Math.floor(Math.max(0,effectiveMoney)/5); break;
     case 'swashbuckler': mult+=Math.max(0,cfg.totalSellSum-j.sellVal); break;
     case 'erosion': if(cfg.cards.length<cfg.startingDeckSize)mult+=4*(cfg.startingDeckSize-cfg.cards.length); break;
     case 'stone': chips+=25*cfg.totalStones; break;
@@ -779,8 +820,11 @@ function scorePlay(
     case 'acrobat': if(rt.handsLeft===1)mult*=3; break;
     case 'stencil': mult*=Math.max(1,cfg.jokerSlots-cfg.nonStencils); break;
     case 'ramen': {
-     const baseX=j.cX100!==undefined?j.cX100/100:1.85;
-     mult*=Math.max(1,baseX-0.01*rt.discardedCardsCount);
+     // Never invent an optimistic ×1.85 when x100 is unknown; apply conservative ×1.0 floor until observed/tracked.
+     if(j.cX100!==undefined){
+      const baseX=j.cX100/100;
+      mult*=Math.max(1,baseX-0.01*rt.discardedCardsCount);
+     }
      break;
     }
     case 'throwback': mult*=1+0.25*cfg.blindsSkipped; break;
@@ -820,7 +864,7 @@ function scorePlay(
  } else {
   score=Math.floor(chips*mult);
  }
- return {score,handIdx,scoringMask,scoredFace};
+ return {score,handIdx,scoringMask,scoredFace,moneyAfter:effectiveMoney};
 }
 
 /** Generate high-value legal plays from visible hand cards (fast, structural). */
@@ -1056,6 +1100,7 @@ export function estimateFastBlindMc(
  const started=performance.now();
  const samples=Math.max(1,Math.floor(options.samples??FAST_BLIND_MC_DEFAULT_SAMPLES));
  const deadlineMs=options.deadlineMs;
+ const onDecision=options.onDecision;
 
  const cfg=precompileState(state);
  if(!cfg.ok){
@@ -1084,6 +1129,7 @@ export function estimateFastBlindMc(
   handsLeft:cfg.handsPerRound,
   discardsLeft:cfg.discardsPerRound,
   remainingCount:0,
+  money:cfg.money,
   greenDelta:0,
   busDelta:0,
   trousersDelta:0,
@@ -1122,13 +1168,15 @@ export function estimateFastBlindMc(
   rt.mouthHand=-1;
   rt.handsLeft=cfg.handsPerRound;
   rt.discardsLeft=cfg.discardsPerRound;
+  rt.money=cfg.money;
   rt.greenDelta=0;
   rt.busDelta=0;
   rt.trousersDelta=0;
   rt.runnerDelta=0;
   rt.squareDelta=0;
   rt.discardedCardsCount=0;
-  rt.ancientSuit=Math.floor(rng()*4);
+  const knownAncientSuit=cfg.jokers.find(j=>j.id==='ancient'&&j.cSuit!==undefined)?.cSuit;
+  rt.ancientSuit=knownAncientSuit!==undefined?knownAncientSuit:Math.floor(rng()*4);
 
   if(needsJokerReset){
    for(let i=0;i<cfg.jokers.length;i++){
@@ -1179,14 +1227,16 @@ export function estimateFastBlindMc(
    let bestPlay:BestPlayChoice|null=null;
    if(visibleHand.length>0){
     const cands=generateCandidatePlays(cfg,visibleHand,forcedCard);
+    const hasHiddenHeld=faceDownSet.size>0;
     for(let ci=0;ci<cands.length;ci++){
      const play=cands[ci]!;
+     // Strictly H1: ex-ante play comparison only inspects visible held cards, never face-down identities.
      heldScratch.length=0;
-     for(let hi=0;hi<hand.length;hi++){
-      const hc=hand[hi]!;
+     for(let hi=0;hi<visibleHand.length;hi++){
+      const hc=visibleHand[hi]!;
       if(!play.includes(hc))heldScratch.push(hc);
      }
-     const res=scorePlay(cfg,rt,play,heldScratch,rng,true);
+     const res=scorePlay(cfg,rt,play,heldScratch,rng,true,hasHiddenHeld);
      if(!bestPlay||res.score>bestPlay.score){
       bestPlay={...res,play};
      }
@@ -1203,6 +1253,20 @@ export function estimateFastBlindMc(
    if(shouldDiscard){
     const disc=chooseDiscard(cfg,rt,hand,faceDownSet,bestPlay,forcedCard);
     if(disc.length>0){
+     if(onDecision){
+      onDecision({
+       trial,
+       step:guard,
+       action:'discard',
+       playCardIndices:disc.map(c=>c.idx),
+       previewScore:bestPlay?.score??null,
+       resolvedScore:null,
+       moneyBefore:rt.money,
+       moneyAfter:rt.money,
+       hiddenCount:faceDownSet.size,
+       ancientSuitUsed:cfg.jokers.some(j=>j.id==='ancient')?rt.ancientSuit:null,
+      });
+     }
      for(let i=hand.length-1;i>=0;i--){
       const hc=hand[i]!;
       if(disc.includes(hc)){
@@ -1242,8 +1306,25 @@ export function estimateFastBlindMc(
     }
    }
 
-   const outcome=scorePlay(cfg,rt,chosenPlay,hand,rng,false);
+   const moneyBefore=rt.money;
+   const hiddenBefore=faceDownSet.size;
+   const outcome=scorePlay(cfg,rt,chosenPlay,hand,rng,false,false);
    score+=outcome.score;
+   rt.money=outcome.moneyAfter;
+   if(onDecision){
+    onDecision({
+     trial,
+     step:guard,
+     action:'play',
+     playCardIndices:chosenPlay.map(c=>c.idx),
+     previewScore:bestPlay?.score??null,
+     resolvedScore:outcome.score,
+     moneyBefore,
+     moneyAfter:rt.money,
+     hiddenCount:hiddenBefore,
+     ancientSuitUsed:cfg.jokers.some(j=>j.id==='ancient')?rt.ancientSuit:null,
+    });
+   }
    rt.handsLeft--;
 
    const hIdx=outcome.handIdx;

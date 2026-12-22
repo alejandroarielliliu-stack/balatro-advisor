@@ -24,6 +24,9 @@ export const XMULT_JOKERS = new Set([
 
 export const BOSS_WALL_OX_ACORN_NAMES = new Set(['The Wall', 'The Ox', 'Amber Acorn']);
 
+export const RANDOM_SCORING_JOKERS = new Set(['j_misprint', 'j_bloodstone']);
+export const SCORE_MISMATCH_REL_THRESHOLD = 0.15;
+
 export const DEFEAT_AUTOPSY_TAGS = [
   'VERDANT_LEAF_UNSOLD',
   'SLOT_LOCK_5_5',
@@ -32,7 +35,75 @@ export const DEFEAT_AUTOPSY_TAGS = [
   'ORACLE_GAP',
   'BOSS_WALL_OX_ACORN',
   'EARLY_A1_A3',
+  'SCORE_MISMATCH',
 ];
+
+function isHiddenItem(item) {
+  if (!item) return false;
+  if (Array.isArray(item.state)) return item.state.includes('HIDDEN');
+  return Boolean(item.state?.hidden);
+}
+
+function isDebuffedItem(item) {
+  if (!item) return false;
+  if (Array.isArray(item.state)) return item.state.includes('DEBUFF');
+  return Boolean(item.state?.debuff);
+}
+
+function isLuckyCard(card) {
+  if (!card) return false;
+  const enh = String(card.modifier?.enhancement ?? '').toUpperCase();
+  if (enh === 'LUCKY') return true;
+  return /\bLucky\b/i.test(String(card.label ?? ''));
+}
+
+function activeBlindName(vis) {
+  const cur = vis ? Object.values(vis.blinds ?? {}).find(b => b?.status === 'CURRENT') : null;
+  return cur?.name ?? null;
+}
+
+/** Detect deterministic score discrepancies >15% excluding pure RNG (Misprint, Bloodstone, Lucky) and hidden/Flint hands. */
+export function detectScoreMismatch(intentRow, appliedRow, seed = '?') {
+  const decision = intentRow?.decision;
+  const vis = intentRow?.visible;
+  if (!decision || decision.method !== 'play' || !vis) return null;
+  if (decision.mode && decision.mode !== 'pilot-efhiii' && decision.mode !== 'visible-score') return null;
+  const predicted = Number(decision.best?.score);
+  const actual = Number(appliedRow?.scoreDelta);
+  if (!Number.isFinite(predicted) || !Number.isFinite(actual) || predicted <= 0 || actual <= 0) return null;
+
+  const blindName = activeBlindName(vis);
+  if (blindName === 'The Flint') return null;
+
+  const jokers = vis.jokers?.cards ?? [];
+  if (jokers.some(isHiddenItem)) return null;
+  const activeJokerKeys = jokers.filter(j => !isDebuffedItem(j)).map(j => j?.key).filter(Boolean);
+  if (activeJokerKeys.some(k => RANDOM_SCORING_JOKERS.has(k))) return null;
+
+  const handCards = vis.hand?.cards ?? [];
+  if (handCards.some(isHiddenItem)) return null;
+  const playedIndices = Array.isArray(decision.params?.cards) ? decision.params.cards : [];
+  for (const idx of playedIndices) {
+    const c = handCards[idx];
+    if (c && !isDebuffedItem(c) && isLuckyCard(c)) return null;
+  }
+
+  const relErr = Math.abs(predicted - actual) / actual;
+  if (relErr <= SCORE_MISMATCH_REL_THRESHOLD) return null;
+
+  return {
+    seed,
+    stepId: appliedRow?.id ?? intentRow?.id ?? null,
+    ante: Number(vis.ante_num ?? 0),
+    round: Number(vis.round_num ?? 0),
+    blindName,
+    handType: decision.best?.hand ?? '?',
+    predicted,
+    actual,
+    relErr: round(relErr, 4),
+    jokers: jokers.map(j => j?.key ?? '?'),
+  };
+}
 
 function mulberry32(seed) {
   let a = seed >>> 0;
@@ -112,6 +183,7 @@ export function inspectRunJournal(runDir) {
       lastKnownJokers: null,
       lastKnownJokerLimit: null,
       soldInFatalBlind: false,
+      scoreMismatches: [],
     };
   }
   const latencies = [];
@@ -122,20 +194,35 @@ export function inspectRunJournal(runDir) {
   let lastKnownJokers = null;
   let lastKnownJokerLimit = null;
   const soldRounds = new Set();
+  const pendingPlays = new Map();
+  const scoreMismatches = [];
+  let sessionSeed = '?';
 
   for (const line of readFileSync(journalPath, 'utf8').split(/\r?\n/u)) {
     if (!line) continue;
     const row = JSON.parse(line);
-    if (row.type === 'shop_advice') {
+    if (row.type === 'session' && row.profile?.seed) {
+      sessionSeed = String(row.profile.seed);
+    } else if (row.type === 'shop_advice') {
       if (Number.isFinite(row.elapsedMs)) latencies.push(row.elapsedMs);
       const wr = row.shadow?.selectiveSim?.baseWinRate;
       if (Number.isFinite(wr)) lastShopFastMcWin = wr;
-    } else if (row.type === 'intent' && row.decision?.method === 'sell' && row.visible) {
-      soldRounds.add(`${row.visible.ante_num}:${row.visible.round_num}`);
+    } else if (row.type === 'intent' && row.visible) {
+      if (row.decision?.method === 'sell') {
+        soldRounds.add(`${row.visible.ante_num}:${row.visible.round_num}`);
+      } else if (row.decision?.method === 'play' && row.id !== undefined) {
+        pendingPlays.set(row.id, row);
+      }
     } else if (row.type === 'applied' && row.visible) {
       hasApplied = true;
       lastVisible = row.visible;
       if (isTrueVictoryState(row.visible)) sawTrueWin = true;
+      if (pendingPlays.has(row.id)) {
+        const intentRow = pendingPlays.get(row.id);
+        pendingPlays.delete(row.id);
+        const mismatch = detectScoreMismatch(intentRow, row, sessionSeed);
+        if (mismatch) scoreMismatches.push(mismatch);
+      }
       const cards = row.visible.jokers?.cards;
       if (Array.isArray(cards)) {
         const keys = cards.map(j => j?.key ?? null);
@@ -156,6 +243,7 @@ export function inspectRunJournal(runDir) {
     lastKnownJokers,
     lastKnownJokerLimit,
     soldInFatalBlind,
+    scoreMismatches,
   };
 }
 
@@ -196,6 +284,9 @@ export function reconcileRunOutcome(run, journalInfo = null) {
     ? journalInfo.lastShopFastMcWin
     : (Number.isFinite(run.lastFastMcWin) ? run.lastFastMcWin : null);
   const soldInFatalBlind = Boolean(journalInfo?.soldInFatalBlind ?? run.soldInFatalBlind ?? false);
+  const scoreMismatches = Array.isArray(journalInfo?.scoreMismatches)
+    ? journalInfo.scoreMismatches.map(m => ({ ...m, seed: run.seed ?? m.seed }))
+    : (Array.isArray(run.scoreMismatches) ? run.scoreMismatches : []);
 
   let outcome = run.outcome;
   if (journalInfo?.hasApplied) {
@@ -222,6 +313,7 @@ export function reconcileRunOutcome(run, journalInfo = null) {
     ...(fatalBlindName !== null ? { fatalBlindName } : {}),
     ...(lastFastMcWin !== null ? { lastFastMcWin } : {}),
     ...(soldInFatalBlind ? { soldInFatalBlind: true } : {}),
+    ...(scoreMismatches.length ? { scoreMismatches } : {}),
     ...(finalState !== null ? { finalState } : {}),
     ...(finalChips !== null ? { finalChips } : {}),
     ...(finalTarget !== null ? { finalTarget } : {}),
@@ -299,6 +391,7 @@ function summarizeGroup(runs, latencies) {
       : null,
     anteDist,
     lossAutopsy: summarizeLossAutopsy(runs),
+    scoreMismatches: summarizeScoreMismatches(runs),
   };
 }
 
@@ -470,7 +563,33 @@ export function renderComparisonMarkdown(report) {
       lines.push(`| \`${tag}\` | ${bv} | ${cv} | ${d >= 0 ? '+' : ''}${d} |`);
     }
   }
+  const cMm = c.scoreMismatches;
+  if (cMm && cMm.totalHands > 0) {
+    lines.push('', `## Vigía \`SCORE_MISMATCH\` candidata (>15 %, excl. Misprint/Bloodstone/Lucky): **${cMm.totalHands}** manos en **${cMm.affectedRuns}** semillas`, '', '| Semilla | Ante / Ciega | Mano | Estimado | Real | Error % | Comodines |', '|---|---|---|---:|---:|---:|---|');
+    for (const m of cMm.top.slice(0, 10)) {
+      lines.push(`| ${m.seed} | A${m.ante} ${m.blindName ?? '?'} | ${m.handType} | ${m.predicted} | ${m.actual} | ${(m.relErr * 100).toFixed(1)} % | ${m.jokers.join(', ')} |`);
+    }
+  }
   return lines.join('\n') + '\n';
+}
+
+/** Aggregate deterministic SCORE_MISMATCH hands across all runs (wins and losses). */
+export function summarizeScoreMismatches(runs) {
+  const all = [];
+  const seeds = new Set();
+  for (const run of runs) {
+    const list = Array.isArray(run?.scoreMismatches) ? run.scoreMismatches : [];
+    for (const m of list) {
+      all.push({ ...m, seed: run.seed ?? m.seed ?? '?' });
+      seeds.add(run.seed ?? m.seed ?? '?');
+    }
+  }
+  all.sort((a, b) => (b.relErr - a.relErr) || (Math.abs(b.predicted - b.actual) - Math.abs(a.predicted - a.actual)));
+  return {
+    totalHands: all.length,
+    affectedRuns: seeds.size,
+    top: all.slice(0, 20),
+  };
 }
 
 /** Deterministic multi-label defeat classifier for real (non-error) losses. */
@@ -496,6 +615,7 @@ export function classifyDefeat(run) {
   if (finalMoney >= 30) tags.push('CASH_HOARDING');
   if (lastFastMcWin !== null && lastFastMcWin >= 0.70) tags.push('ORACLE_GAP');
   if (blindName && BOSS_WALL_OX_ACORN_NAMES.has(blindName)) tags.push('BOSS_WALL_OX_ACORN');
+  if (Array.isArray(run.scoreMismatches) && run.scoreMismatches.length > 0) tags.push('SCORE_MISMATCH');
 
   return {
     seed: run.seed ?? '?',
@@ -572,6 +692,13 @@ export function renderAutopsyMarkdown(report) {
     const n = a.tagCounts[tag] ?? 0;
     const pct = a.totalLosses ? ((n / a.totalLosses) * 100).toFixed(1) : '0.0';
     lines.push(`| \`${tag}\` | ${n} | ${pct} % | ${(a.tagSeeds[tag] ?? []).join(', ') || '—'} |`);
+  }
+  const mm = report.scoreMismatches;
+  if (mm && mm.totalHands > 0) {
+    lines.push('', `## Vigía \`SCORE_MISMATCH\` (>15 %, excl. Misprint/Bloodstone/Lucky): **${mm.totalHands}** manos en **${mm.affectedRuns}** semillas`, '', '| Semilla | Ante / Ciega | Mano | Estimado | Real | Error % | Comodines |', '|---|---|---|---:|---:|---:|---|');
+    for (const m of mm.top.slice(0, 15)) {
+      lines.push(`| ${m.seed} | A${m.ante} ${m.blindName ?? '?'} | ${m.handType} | ${m.predicted} | ${m.actual} | ${(m.relErr * 100).toFixed(1)} % | ${m.jokers.join(', ')} |`);
+    }
   }
   return lines.join('\n') + '\n';
 }

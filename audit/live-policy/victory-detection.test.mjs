@@ -18,12 +18,15 @@ import {
   summarizeLossAutopsy,
   autopsyPolicyDirectory,
   renderAutopsyMarkdown,
+  detectScoreMismatch,
 } from '../competition/compare-policies.mjs';
 import {
   assertNoH1OrSeedLeak,
   sanitizeShopExitCase,
   extractShopExitCases,
 } from './replay-shop.mjs';
+import { planVerdantLeafSell } from './verdant_leaf.mjs';
+import { adaptLiveState } from './advice.mjs';
 
 test('BUG-BALATROBOT-A8-WON-FLAG: GAME_OVER en Jefe de Ante 8 con visible.won=true y chips<target se registra como derrota', () => {
   // Exact shape emitted by BalatroBot on Violet Vessel (DV2AJ1E7) and Verdant Leaf (VL5AEM7D) A8 Boss losses.
@@ -355,4 +358,152 @@ test('replay-shop.mjs sanitiza estados de salida de tienda sin fugas H1 ni de se
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('T-VERDANT-LEAF-SELL: vende el comodín de menor impacto en Verdant Leaf cuando levantar debuffs mejora la puntuación y respeta eternos/cierre seguro', () => {
+  const baseHands = {
+    'High Card': { level: 1, chips: 5, mult: 1, played: 5, played_this_round: 0 },
+    Pair: { level: 4, chips: 55, mult: 5, played: 20, played_this_round: 0 },
+    'Two Pair': { level: 2, chips: 40, mult: 3, played: 10, played_this_round: 0 },
+    'Three of a Kind': { level: 1, chips: 30, mult: 3, played: 0, played_this_round: 0 },
+    Straight: { level: 1, chips: 30, mult: 4, played: 0, played_this_round: 0 },
+    Flush: { level: 1, chips: 35, mult: 4, played: 0, played_this_round: 0 },
+    'Full House': { level: 1, chips: 40, mult: 4, played: 0, played_this_round: 0 },
+    'Four of a Kind': { level: 1, chips: 60, mult: 7, played: 0, played_this_round: 0 },
+    'Straight Flush': { level: 1, chips: 100, mult: 8, played: 0, played_this_round: 0 },
+    'Five of a Kind': { level: 1, chips: 120, mult: 12, played: 0, played_this_round: 0 },
+    'Flush House': { level: 1, chips: 140, mult: 14, played: 0, played_this_round: 0 },
+    'Flush Five': { level: 1, chips: 160, mult: 16, played: 0, played_this_round: 0 },
+  };
+
+  // VL5AMFNG-like Verdant Leaf setup: Photograph + Constellation + weak flat Joker (+4 Mult); all cards debuffed.
+  const mkCard = (id, rank, suit, debuffed = true) => ({
+    id, state: debuffed ? ['DEBUFF'] : [], label: 'Base Card', set: 'DEFAULT', modifier: {},
+    value: { rank, suit, effect: '+10 chips' }, key: `${suit}_${rank}`, cost: { buy: 1, sell: 1 },
+  });
+  const makeVis = (jokers, { debuffed = true, target = 100000, chips = 0 } = {}) => ({
+    state: 'SELECTING_HAND', ante_num: 8, round_num: 24, won: false, money: 8, deck: 'BLUE', stake: 'WHITE',
+    round: { hands_left: 4, discards_left: 3, chips, reroll_cost: 5, hands_played: 0, discards_used: 0 },
+    blinds: { boss: { name: 'Verdant Leaf', type: 'BOSS', status: 'CURRENT', score: target } },
+    jokers: { limit: 5, count: jokers.length, cards: jokers },
+    consumables: { limit: 2, count: 0, cards: [] },
+    used_vouchers: {},
+    hands: baseHands,
+    hand: {
+      limit: 8, count: 5,
+      cards: [
+        mkCard(1, 'K', 'S', debuffed), mkCard(2, 'K', 'H', debuffed),
+        mkCard(3, 'Q', 'D', debuffed), mkCard(4, 'J', 'C', debuffed), mkCard(5, '2', 'S', debuffed),
+      ],
+    },
+  });
+
+  const visSellable = makeVis([
+    { id: 10, key: 'j_photograph', label: 'Photograph', state: [], modifier: {}, cost: { sell: 2 }, value: { effect: 'First played face card gives X2 Mult when scored' } },
+    { id: 11, key: 'j_joker', label: 'Joker', state: [], modifier: {}, cost: { sell: 1 }, value: { effect: '+4 Mult' } },
+    { id: 12, key: 'j_constellation', label: 'Constellation', state: [], modifier: {}, cost: { sell: 3 }, value: { effect: 'Currently X3 Mult' } },
+  ]);
+  const sellPlan = planVerdantLeafSell(visSellable);
+  assert.ok(sellPlan, 'Debe planificar venta en Verdant Leaf cuando levantar debuff mejora el puntaje');
+  assert.equal(sellPlan.method, 'sell');
+  assert.deepEqual(sellPlan.params, { joker: 1 }, 'Debe sacrificar j_joker (índice 1) y preservar Photograph + Constellation');
+  assert.ok(sellPlan.diagnostics.afterScore > sellPlan.diagnostics.baseScore);
+
+  // Also verify BalatroBot exact debuff shape (`state: { debuff: true }` + `value.effect: "Scores no chips and all abilities are disabled"`).
+  const visBotShape = structuredClone(visSellable);
+  for (const c of visBotShape.hand.cards) {
+    c.state = { debuff: true };
+    c.value.effect = 'Scores no chips and all abilities are disabled';
+  }
+  const botSellPlan = planVerdantLeafSell(visBotShape);
+  assert.ok(botSellPlan, 'Debe limpiar también el texto debuff en value.effect al simular Verdant Leaf');
+  assert.deepEqual(botSellPlan.params, { joker: 1 });
+
+  // Hand 1 with Card Sharp (inactive on hand 1, ×3 on hands 2..N) + Foil Lusty Joker (no Hearts in pair):
+  // selling Card Sharp would give higher Hand 1 (1,250 vs 750), but keeping Card Sharp wins the round (7,500 vs 5,000).
+  const visCardSharp = makeVis([
+    { id: 20, key: 'j_lusty_joker', label: 'Lusty Joker', state: [], modifier: { edition: 'FOIL' }, cost: { sell: 3 }, value: { effect: 'Played cards with Heart suit give +3 Mult when scored' } },
+    { id: 21, key: 'j_card_sharp', label: 'Card Sharp', state: [], modifier: {}, cost: { sell: 3 }, value: { effect: 'X3 Mult if played poker hand has already been played this round' } },
+    { id: 22, key: 'j_photograph', label: 'Photograph', state: [], modifier: {}, cost: { sell: 2 }, value: { effect: 'First played face card gives X2 Mult when scored' } },
+  ]);
+  visCardSharp.hand.cards[1] = mkCard(2, 'K', 'C', true);
+  for (const c of visCardSharp.hand.cards) {
+    c.state = { debuff: true };
+    c.value.effect = 'Scores no chips and all abilities are disabled';
+  }
+  const csPlan = planVerdantLeafSell(visCardSharp);
+  assert.ok(csPlan);
+  assert.deepEqual(csPlan.params, { joker: 0 }, 'Debe sacrificar Lusty Foil y conservar Card Sharp (×3 en manos 2..N)');
+
+  // Must NOT sell eternal jokers even if all cards are debuffed.
+  const visEternalOnly = makeVis([
+    { id: 10, key: 'j_joker', label: 'Joker', state: [], modifier: { eternal: true }, cost: { sell: 1 }, value: { effect: '+4 Mult' } },
+  ]);
+  assert.equal(planVerdantLeafSell(visEternalOnly), null);
+
+  // Must NOT sell if debuffs are already lifted or if debuffed hand already clears the blind.
+  assert.equal(planVerdantLeafSell(makeVis(visSellable.jokers.cards, { debuffed: false })), null);
+  assert.equal(planVerdantLeafSell(makeVis(visSellable.jokers.cards, { target: 500 })), null);
+});
+
+test('SCORE_MISMATCH detecta discrepancias >15% en manos deterministas y excluye Misprint, Lucky y The Flint', () => {
+  const baseVis = {
+    ante_num: 5, round_num: 14,
+    blinds: { boss: { name: 'The Hook', status: 'CURRENT', score: 22000 } },
+    jokers: { cards: [{ key: 'j_raised_fist', state: [] }, { key: 'j_photograph', state: [] }] },
+    hand: { cards: [{ label: 'Base Card', modifier: {}, state: [] }, { label: 'Base Card', modifier: {}, state: [] }] },
+  };
+  const intent = { id: 191, visible: baseVis, decision: { method: 'play', mode: 'pilot-efhiii', params: { cards: [0, 1] }, best: { hand: 'pair', score: 13430 } } };
+  const applied = { id: 191, scoreDelta: 3950 };
+  const mm = detectScoreMismatch(intent, applied, 'VL5A2AJP');
+  assert.ok(mm);
+  assert.equal(mm.seed, 'VL5A2AJP');
+  assert.ok(mm.relErr > 2.0);
+
+  // Within 15% tolerance -> no mismatch.
+  assert.equal(detectScoreMismatch(intent, { id: 191, scoreDelta: 12500 }, 'VL5A2AJP'), null);
+
+  // Misprint -> excluded (pure RNG).
+  const visMisprint = structuredClone(baseVis);
+  visMisprint.jokers.cards.push({ key: 'j_misprint', state: [] });
+  assert.equal(detectScoreMismatch({ ...intent, visible: visMisprint }, applied, 'VL5A2AJP'), null);
+
+  // Lucky played card -> excluded (pure RNG).
+  const visLucky = structuredClone(baseVis);
+  visLucky.hand.cards[0].modifier = { enhancement: 'LUCKY' };
+  assert.equal(detectScoreMismatch({ ...intent, visible: visLucky }, applied, 'VL5A2AJP'), null);
+
+  // The Flint -> excluded.
+  const visFlint = structuredClone(baseVis);
+  visFlint.blinds.boss.name = 'The Flint';
+  assert.equal(detectScoreMismatch({ ...intent, visible: visFlint }, applied, 'VL5A2AJP'), null);
+});
+
+test('adaptLiveState concilia contadores públicos de Ramen (x100) y Ancient Joker (suit) desde value.effect', () => {
+  const hands = Object.fromEntries([
+    'High Card', 'Pair', 'Two Pair', 'Three of a Kind', 'Straight', 'Flush',
+    'Full House', 'Four of a Kind', 'Straight Flush', 'Five of a Kind', 'Flush House', 'Flush Five',
+  ].map(n => [n, { level: 1, chips: 10, mult: 2, played: 0, played_this_round: 0 }]));
+  const vis = {
+    state: 'SHOP', ante_num: 6, round_num: 16, won: false, money: 20, deck: 'BLUE', stake: 'WHITE',
+    round: { hands_left: 5, discards_left: 3, chips: 0, reroll_cost: 5 },
+    hand: { count: 0, limit: 8, cards: [] },
+    jokers: {
+      limit: 5, count: 2,
+      cards: [
+        { id: 100, key: 'j_ramen', label: 'Ramen', state: [], modifier: {}, cost: { sell: 3 }, value: { effect: 'X1.54 Mult, loses X0.01 Mult per card discarded' } },
+        { id: 101, key: 'j_ancient', label: 'Ancient Joker', state: [], modifier: {}, cost: { sell: 4 }, value: { effect: 'Each played card with Heart suit gives X1.5 Mult when scored, suit changes at end of round' } },
+      ],
+    },
+    consumables: { limit: 2, count: 0, cards: [] },
+    shop: { cards: [] }, vouchers: { cards: [] }, packs: { cards: [] }, used_vouchers: {},
+    blinds: { small: { status: 'DEFEATED', score: 20000 }, big: { status: 'UPCOMING', score: 30000 }, boss: { status: 'UPCOMING', name: 'The Hook', score: 40000 } },
+    hands,
+  };
+  const adapted = adaptLiveState(vis, { runId: 'counter-sync', revision: 1, lastCleared: { ante: 6, kind: 'small' }, knownDeckUnmodified: true, skips: 0, tarotsUsed: 0, planetsUsed: [] });
+  const jokers = adapted.state.observed.jokers.value;
+  assert.equal(jokers[0].counters.x100.status, 'known');
+  assert.equal(jokers[0].counters.x100.value, 154);
+  assert.equal(jokers[1].counters.suit.status, 'known');
+  assert.equal(jokers[1].counters.suit.value, 1);
 });

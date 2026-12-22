@@ -234,7 +234,7 @@ export function scoreInternal(original: GameState, input: HandInput, trace: Trac
     if(card.debuff)continue;
     let repeats=1+(card.seal==='red'?1:0);
     for(const j of jokers){
-      if(j.catalogId==='hack'&&['2','3','4','5'].includes(card.rank)||j.catalogId==='sock_and_buskin'&&face(card,physical)||j.catalogId==='dusk'&&finalHand(input,r.hands))repeats++;
+      if(j.catalogId==='hack'&&card.enhancement!=='stone'&&['2','3','4','5'].includes(card.rank)||j.catalogId==='sock_and_buskin'&&face(card,physical)||j.catalogId==='dusk'&&finalHand(input,r.hands))repeats++;
       if(j.catalogId==='selzer')repeats++;
       if(j.catalogId==='hanging_chad'&&card===scoring[0])repeats+=2;
     }
@@ -278,7 +278,7 @@ export function scoreInternal(original: GameState, input: HandInput, trace: Trac
       if(card.enhancement==='steel')multiply('Acero retenido '+card.instanceId,1.5);
       for(const j of jokers){
         applyBonus(j.catalogId,randomHeld(full,j,card,n+1));
-        if(j.catalogId==='raised_fist'&&card===lowest)add(contextRule,'Raised Fist '+card.instanceId,0,2*cardChips(card));
+        if(j.catalogId==='raised_fist'&&card===lowest){const baseRankChips=card.rank==='A'?11:Math.min(10,rankValue(card));add(contextRule,'Raised Fist '+card.instanceId,0,2*baseRankChips);}
         if(j.catalogId==='shoot_the_moon'&&card.rank==='Q')add(contextRule,'Shoot the Moon '+card.instanceId,0,13);
         if(j.catalogId==='baron'&&card.rank==='K')multiply('Baron '+card.instanceId,1.5);
       }

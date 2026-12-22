@@ -18,6 +18,7 @@ import { openPrivateGame, parsePort, resetToMenu } from './private_game.mjs';
 import { syncDeckFromBetweenRoundMultiset } from './deck-tracker.mjs';
 import { chooseHandWithExternalTiming } from './round-adapter.mjs';
 import { createRoundBeliefTracker } from './round-belief.mjs';
+import { planVerdantLeafSell } from './verdant_leaf.mjs';
 import { advanceTracker, initialTracker } from './session.mjs';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -446,6 +447,7 @@ async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stake, outD
   let shopConsUses = 0;
   let roundConsUses = 0;
   let lastConsRound = -1;
+  let verdantSellAttemptedRound = -1;
   let seenShopAdvice = new Set();
   let skipTagPackActive = false;
   let mouthLock;
@@ -471,7 +473,7 @@ async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stake, outD
         throw err;
       }
     }
-    const after = ['buy', 'pack', 'select', 'play', 'discard', 'use', 'cash_out', 'skip'].includes(decision.method)
+    const after = ['buy', 'sell', 'pack', 'select', 'play', 'discard', 'use', 'cash_out', 'skip'].includes(decision.method)
       ? await settledVisible(rpc, raw)
       : visibleState(raw);
     syncDeckFromBetweenRoundMultiset(nextTracker, after);
@@ -544,6 +546,14 @@ async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stake, outD
       let adapted = null;
       try { adapted = adaptLiveState(vis, tracker); } catch { /* pilot fallback handles cleanly */ }
       mouthLock = observedMouthLock(vis, mouthLock);
+      if (verdantSellAttemptedRound !== vis.round_num) {
+        const verdantSell = planVerdantLeafSell(vis, adapted, mouthLock, roundBelief.getDrawBelief());
+        if (verdantSell) {
+          verdantSellAttemptedRound = vis.round_num;
+          await execStep(verdantSell, 'verdant_leaf_tool');
+          continue;
+        }
+      }
       const { result: ch, timing: pilotTiming } = chooseHandWithExternalTiming(
         vis, adapted, mouthLock, roundBelief.getDrawBelief(),
       );
