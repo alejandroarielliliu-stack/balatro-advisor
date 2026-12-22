@@ -13,6 +13,58 @@ import {
   NON_MODIFYING_SPECTRALS,
   NON_MODIFYING_TAROTS,
 } from './deck-tracker.mjs';
+import {
+  canonicalizeJokerMultiset,
+  normalizeJokerCatalogId,
+  translateVisibleJoker,
+} from './round-adapter.mjs';
+
+const JOKER_ROSTER_MUTATING_CONSUMABLES = new Set([
+  'c_judgement', 'c_wraith', 'c_soul', 'c_ankh', 'c_hex', 'c_ectoplasm', 'c_wheel_of_fortune',
+]);
+const OBSERVED_HAND_TO_ID = {
+  'High Card': 'high_card',
+  Pair: 'pair',
+  'Two Pair': 'two_pair',
+  'Three of a Kind': 'three_kind',
+  Straight: 'straight',
+  Flush: 'flush',
+  'Full House': 'full_house',
+  'Four of a Kind': 'four_kind',
+  'Straight Flush': 'straight_flush',
+  'Five of a Kind': 'five_kind',
+  'Flush House': 'flush_house',
+  'Flush Five': 'flush_five',
+};
+const CONTAINED_TWO_PAIR = new Set(['two_pair', 'full_house', 'flush_house']);
+const CONTAINED_STRAIGHT = new Set(['straight', 'straight_flush']);
+
+function matchesSuitPublic(card, targetSuit, hasSmeared) {
+  if (isHiddenCard(card)) return false;
+  const enh = String(card.modifier?.enhancement ?? '').toUpperCase();
+  if (enh === 'STONE') return false;
+  if (enh === 'WILD') return true;
+  const suit = String(card.value?.suit ?? '');
+  if (!hasSmeared) return suit === targetSuit;
+  const redA = suit === 'H' || suit === 'D';
+  const redB = targetSuit === 'H' || targetSuit === 'D';
+  return redA === redB;
+}
+
+function inferPlayedHandIdFromPublicHands(beforeVisible, afterVisible) {
+  const beforeHands = beforeVisible?.hands;
+  const afterHands = afterVisible?.hands;
+  if (!beforeHands || !afterHands) return null;
+  const incremented = [];
+  for (const [name, id] of Object.entries(OBSERVED_HAND_TO_ID)) {
+    const b = beforeHands[name]?.played_this_round;
+    const a = afterHands[name]?.played_this_round;
+    if (Number.isSafeInteger(b) && Number.isSafeInteger(a) && a > b) {
+      incremented.push(id);
+    }
+  }
+  return incremented.length === 1 ? incremented[0] : null;
+}
 
 const VALID_RANKS = new Set(RANKS);
 const VALID_SUITS = new Set(['S', 'H', 'D', 'C']);
@@ -187,9 +239,11 @@ function multisetCount(specs) {
 export function createRoundBeliefTracker() {
   let capturedD0 = null; // Map<sig, { card, count }> captured between rounds (empty hand)
   let capturedD0Count = 0;
+  let capturedJokers = null; // canonical unordered VisibleJoker[] captured strictly in SHOP / BLIND_SELECT
 
   let inBlind = false;
   let blindKey = null; // `${ante}:${round}:${boss}`
+  let activeJokerBelief = null; // canonical unordered VisibleJoker[] active ONLY when hidden jokers are present
   let mode = 'unknown'; // 'exact' | 'exchangeable' | 'unknown'
   let unknownReason = 'Sin composición inicial de ciega confirmada.';
   let unknownDrawCount = null;
@@ -210,6 +264,7 @@ export function createRoundBeliefTracker() {
   function resetBlind() {
     inBlind = false;
     blindKey = null;
+    activeJokerBelief = null;
     mode = 'unknown';
     unknownReason = 'Fuera de ciega activa.';
     unknownDrawCount = null;
@@ -220,8 +275,292 @@ export function createRoundBeliefTracker() {
     prevHandResolved = [];
   }
 
+  function captureBetweenRoundJokers(visible) {
+    if (!visible || (visible.state !== 'SHOP' && visible.state !== 'BLIND_SELECT')) return false;
+    const rawJokers = visible.jokers?.cards;
+    if (!Array.isArray(rawJokers)) {
+      capturedJokers = null;
+      return false;
+    }
+    const translated = [];
+    for (const j of rawJokers) {
+      if (isHiddenCard(j)) {
+        capturedJokers = null;
+        return false;
+      }
+      const tr = translateVisibleJoker(j);
+      if (!tr) {
+        capturedJokers = null;
+        return false;
+      }
+      translated.push(tr);
+    }
+    capturedJokers = canonicalizeJokerMultiset(translated);
+    return true;
+  }
+
+  function activateJokerBeliefFromSelect(beforeVisible, afterVisible, boss) {
+    activeJokerBelief = null;
+    const afterJokers = afterVisible?.jokers?.cards;
+    if (!Array.isArray(afterJokers) || !afterJokers.some(isHiddenCard)) return;
+    if (!capturedJokers || afterJokers.length !== capturedJokers.length) return;
+    // Fail closed if any enter-blind joker could silently mutate/destroy/create jokers (e.g. Ceremonial Dagger, Riff-Raff).
+    if (capturedJokers.some(j => !j.debuffed && (
+      j.catalogId === 'ceremonial'
+      || j.catalogId === 'riff_raff'
+      || (j.catalogId === 'madness' && boss !== 'Amber Acorn')
+    ))) {
+      return;
+    }
+    const cloned = canonicalizeJokerMultiset(capturedJokers);
+    const initialHandLen = afterVisible.hand?.cards?.length ?? 0;
+    const hasMarble = cloned.some(j => !j.debuffed && j.catalogId === 'marble');
+    const hasCertificate = cloned.some(j => !j.debuffed && j.catalogId === 'certificate');
+    for (const j of cloned) {
+      if (j.debuffed) continue;
+      if (j.catalogId === 'blue_joker') {
+        if (hasMarble || hasCertificate) j.counters.chips = null;
+        else if (Number.isSafeInteger(j.counters.chips)) {
+          j.counters.chips = Math.max(0, j.counters.chips - 2 * initialHandLen);
+        }
+      } else if (j.catalogId === 'stone' && hasMarble) {
+        j.counters.chips = null;
+      }
+    }
+    activeJokerBelief = canonicalizeJokerMultiset(cloned);
+  }
+
+  function reconcileJokerBeliefInBlind(beforeVisible, decision, afterVisible, boss) {
+    if (!activeJokerBelief) return;
+    const afterJokers = afterVisible?.jokers?.cards;
+    if (!Array.isArray(afterJokers) || !afterJokers.some(isHiddenCard)) {
+      activeJokerBelief = null;
+      return;
+    }
+    if (afterJokers.length !== activeJokerBelief.length) {
+      // Fail closed on any joker count divergence.
+      activeJokerBelief = null;
+      return;
+    }
+
+    const method = decision?.method;
+    const params = decision?.params ?? {};
+    if (method === 'rearrange') return;
+    if (method === 'sell') {
+      activeJokerBelief = null;
+      return;
+    }
+
+    const next = canonicalizeJokerMultiset(activeJokerBelief);
+    const hasActiveId = id => next.some(j => !j.debuffed && j.catalogId === id);
+
+    if (method === 'use') {
+      const cons = beforeVisible?.consumables?.cards?.[params.consumable];
+      if (!cons || isHiddenCard(cons) || JOKER_ROSTER_MUTATING_CONSUMABLES.has(cons.key)) {
+        activeJokerBelief = null;
+        return;
+      }
+      if (cons.set === 'PLANET') {
+        for (const j of next) {
+          if (!j.debuffed && j.catalogId === 'constellation' && Number.isSafeInteger(j.counters.x100)) {
+            j.counters.x100 += 10;
+          }
+        }
+      } else if (cons.set === 'TAROT') {
+        for (const j of next) {
+          if (!j.debuffed && j.catalogId === 'fortune_teller' && Number.isSafeInteger(j.counters.mult)) {
+            j.counters.mult += 1;
+          }
+        }
+      }
+      if (cons.set !== 'PLANET' && !NON_MODIFYING_TAROTS.has(cons.key) && !NON_MODIFYING_SPECTRALS.has(cons.key)) {
+        // Card/deck-mutating consumable: conservatively null deck-dependent counters without dropping identity.
+        for (const j of next) {
+          if (j.debuffed) continue;
+          if (j.catalogId === 'steel_joker' || j.catalogId === 'hologram' || j.catalogId === 'glass' || j.catalogId === 'caino') {
+            j.counters.x100 = null;
+          } else if (j.catalogId === 'stone' || j.catalogId === 'blue_joker') {
+            j.counters.chips = null;
+          } else if (j.catalogId === 'erosion') {
+            j.counters.mult = null;
+          } else if (j.catalogId === 'drivers_license') {
+            j.counters.enhanced = null;
+          }
+        }
+      }
+      activeJokerBelief = canonicalizeJokerMultiset(next);
+      return;
+    }
+
+    const beforeHand = beforeVisible?.hand?.cards ?? [];
+    const afterHand = afterVisible?.hand?.cards ?? [];
+    const indices = Array.isArray(params.cards) ? params.cards : [];
+    const actedCards = indices.map(i => beforeHand[i]);
+    const anyHiddenActed = actedCards.some(isHiddenCard);
+    const drawnCount = Math.max(0, afterHand.length - (beforeHand.length - indices.length));
+    const hasSmeared = hasActiveId('smeared');
+    const hasPareidolia = hasActiveId('pareidolia');
+
+    if (method === 'discard') {
+      const tradingFired = hasActiveId('trading') && indices.length === 1 && (beforeVisible?.round?.discards_used ?? 0) === 0;
+      for (const j of next) {
+        if (j.debuffed) continue;
+        if (j.catalogId === 'ramen') {
+          if (Number.isSafeInteger(j.counters.x100)) {
+            const nx = j.counters.x100 - indices.length;
+            if (nx <= 100) {
+              // Ramen self-destructs -> fail closed.
+              activeJokerBelief = null;
+              return;
+            }
+            j.counters.x100 = nx;
+          }
+        } else if (j.catalogId === 'green_joker') {
+          const cur = Number.isSafeInteger(j.counters.mult) ? j.counters.mult
+            : Number.isSafeInteger(j.counters.greenMult) ? j.counters.greenMult : null;
+          if (cur !== null) {
+            const nm = Math.max(0, cur - 1);
+            j.counters.mult = nm;
+            j.counters.greenMult = nm;
+          }
+        } else if (j.catalogId === 'blue_joker') {
+          if (Number.isSafeInteger(j.counters.chips)) {
+            j.counters.chips = Math.max(0, j.counters.chips - 2 * drawnCount);
+          }
+        } else if (j.catalogId === 'yorick') {
+          if (Number.isSafeInteger(j.counters.remaining) && j.counters.remaining > 0) {
+            let rem = j.counters.remaining - indices.length;
+            let procs = 0;
+            while (rem <= 0) {
+              procs++;
+              rem += 23;
+            }
+            j.counters.remaining = rem;
+            if (procs > 0 && Number.isSafeInteger(j.counters.x100)) {
+              j.counters.x100 += procs * 100;
+            }
+          }
+        } else if (j.catalogId === 'castle') {
+          if (anyHiddenActed) {
+            j.counters.chips = null;
+          } else if (j.targetSuit !== null && Number.isSafeInteger(j.counters.chips)) {
+            let matches = 0;
+            for (const c of actedCards) {
+              if (!isDebuffedCard(c) && matchesSuitPublic(c, j.targetSuit, hasSmeared)) matches++;
+            }
+            j.counters.chips += 3 * matches;
+          }
+        } else if (j.catalogId === 'hit_the_road') {
+          if (anyHiddenActed) {
+            j.counters.x100 = null;
+          } else if (Number.isSafeInteger(j.counters.x100)) {
+            let jacks = 0;
+            for (const c of actedCards) {
+              if (!isDebuffedCard(c) && String(c?.modifier?.enhancement ?? '').toUpperCase() !== 'STONE' && String(c?.value?.rank ?? '') === 'J') {
+                jacks++;
+              }
+            }
+            j.counters.x100 += 50 * jacks;
+          }
+        } else if (j.catalogId === 'erosion' && tradingFired) {
+          j.counters.mult = null;
+        }
+      }
+      activeJokerBelief = canonicalizeJokerMultiset(next);
+      return;
+    }
+
+    if (method === 'play') {
+      const playedHandId = inferPlayedHandIdFromPublicHands(beforeVisible, afterVisible);
+      const anyEnhanced = actedCards.some(hasAnyEnhancementObj);
+      const anyGlass = actedCards.some(c => isHiddenCard(c) || String(c?.modifier?.enhancement ?? '').toUpperCase() === 'GLASS');
+      const anyLucky = actedCards.some(c => isHiddenCard(c) || String(c?.modifier?.enhancement ?? '').toUpperCase() === 'LUCKY');
+      const anyFace = actedCards.some(c => isFaceCardObj(c, hasPareidolia));
+      const allNonFaceVisible = !anyHiddenActed && !anyFace;
+      const anyTwo = actedCards.some(c => isHiddenCard(c) || String(c?.value?.rank ?? '') === '2');
+      const dnaFired = hasActiveId('dna') && indices.length === 1 && (beforeVisible?.round?.hands_played ?? 0) === 0;
+
+      for (const j of next) {
+        if (j.debuffed) continue;
+        if (j.catalogId === 'green_joker') {
+          const cur = Number.isSafeInteger(j.counters.mult) ? j.counters.mult
+            : Number.isSafeInteger(j.counters.greenMult) ? j.counters.greenMult : null;
+          if (cur !== null) {
+            j.counters.mult = cur + 1;
+            j.counters.greenMult = cur + 1;
+          }
+        } else if (j.catalogId === 'ice_cream') {
+          if (Number.isSafeInteger(j.counters.chips)) {
+            const nc = j.counters.chips - 5;
+            if (nc <= 0) {
+              activeJokerBelief = null;
+              return;
+            }
+            j.counters.chips = nc;
+          }
+        } else if (j.catalogId === 'selzer') {
+          if (Number.isSafeInteger(j.counters.hands)) {
+            const nh = j.counters.hands - 1;
+            if (nh <= 0) {
+              activeJokerBelief = null;
+              return;
+            }
+            j.counters.hands = nh;
+          }
+        } else if (j.catalogId === 'loyalty_card') {
+          if (Number.isSafeInteger(j.counters.remaining)) {
+            j.counters.remaining = j.counters.remaining === 0 ? 5 : j.counters.remaining - 1;
+          }
+        } else if (j.catalogId === 'square') {
+          if (indices.length === 4 && Number.isSafeInteger(j.counters.chips)) {
+            j.counters.chips += 4;
+          }
+        } else if (j.catalogId === 'blue_joker') {
+          if (boss === 'The Hook' || dnaFired) j.counters.chips = null;
+          else if (Number.isSafeInteger(j.counters.chips)) {
+            j.counters.chips = Math.max(0, j.counters.chips - 2 * drawnCount);
+          }
+        } else if (j.catalogId === 'trousers') {
+          if (playedHandId === null) j.counters.mult = null;
+          else if (CONTAINED_TWO_PAIR.has(playedHandId) && Number.isSafeInteger(j.counters.mult)) {
+            j.counters.mult += 2;
+          }
+        } else if (j.catalogId === 'runner') {
+          if (playedHandId === null) j.counters.chips = null;
+          else if (CONTAINED_STRAIGHT.has(playedHandId) && Number.isSafeInteger(j.counters.chips)) {
+            j.counters.chips += 15;
+          }
+        } else if (j.catalogId === 'ride_the_bus') {
+          if (allNonFaceVisible) {
+            if (Number.isSafeInteger(j.counters.mult)) j.counters.mult += 1;
+          } else {
+            j.counters.mult = null;
+          }
+        } else if (j.catalogId === 'wee') {
+          if (anyTwo) j.counters.chips = null;
+        } else if (j.catalogId === 'obelisk') {
+          j.counters.x100 = null;
+        } else if (j.catalogId === 'vampire' && anyEnhanced) {
+          j.counters.x100 = null;
+        } else if (j.catalogId === 'lucky_cat' && anyLucky) {
+          j.counters.x100 = null;
+        } else if ((j.catalogId === 'glass' || j.catalogId === 'caino') && anyGlass) {
+          j.counters.x100 = null;
+        } else if (j.catalogId === 'hologram' && dnaFired) {
+          j.counters.x100 = null;
+        }
+      }
+      activeJokerBelief = canonicalizeJokerMultiset(next);
+      return;
+    }
+
+    // Any unexpected method inside a hidden-joker blind fails closed.
+    activeJokerBelief = null;
+  }
+
   function captureBetweenRound(visible, tracker) {
     if (!visible || (visible.state !== 'SHOP' && visible.state !== 'BLIND_SELECT')) return false;
+    captureBetweenRoundJokers(visible);
     if ((visible.hand?.cards?.length ?? 0) > 0 || (visible.hand?.count ?? 0) > 0) return false;
     const multiset = projectBetweenRoundDeckMultiset(visible);
     if (multiset) {
@@ -260,9 +599,10 @@ export function createRoundBeliefTracker() {
     inBlind = true;
     const boss = activeBossName(afterVisible) || currentSelectedBossName(beforeVisible);
     blindKey = `${afterVisible.ante_num ?? 0}:${afterVisible.round_num ?? 0}:${boss}`;
+    activateJokerBeliefFromSelect(beforeVisible, afterVisible, boss);
 
     const jokers = [...(beforeVisible?.jokers?.cards ?? []), ...(afterVisible.jokers?.cards ?? [])];
-    if (jokers.some(j => j && ENTER_DECK_EFFECTS.has(j.key))) {
+    if (jokers.some(j => j && !isHiddenCard(j) && ENTER_DECK_EFFECTS.has(j.key))) {
       dropToUnknown('enter_deck_joker_mutation', null);
       return;
     }
@@ -393,9 +733,11 @@ export function createRoundBeliefTracker() {
       // Resumed mid-blind without valid prefix -> must stay unknown.
       inBlind = true;
       blindKey = curKey;
+      activeJokerBelief = null;
       dropToUnknown('resumed_without_blind_prefix', null);
       return;
     }
+    reconcileJokerBeliefInBlind(beforeVisible, decision, afterVisible, boss);
     if (boss === 'The Mark') {
       dropToUnknown('the_mark_conditional_hiding', mode !== 'unknown' ? drawCount : unknownDrawCount);
       return;
@@ -419,7 +761,14 @@ export function createRoundBeliefTracker() {
     const method = decision?.method;
     const params = decision?.params ?? {};
     const jokers = beforeVisible?.jokers?.cards ?? [];
-    const owns = key => jokers.some(j => j?.key === key && !j.state?.debuff);
+    const owns = key => {
+      if (jokers.some(j => j && !isHiddenCard(j) && j.key === key && !j.state?.debuff)) return true;
+      if (activeJokerBelief) {
+        const cat = normalizeJokerCatalogId(key);
+        return activeJokerBelief.some(j => !j.debuffed && j.catalogId === cat);
+      }
+      return false;
+    };
 
     // 1. Rearrange or in-round joker sell (e.g. Verdant Leaf) consumes zero cards; verify hand unchanged.
     if (method === 'rearrange' || method === 'sell') {
@@ -720,10 +1069,20 @@ export function createRoundBeliefTracker() {
       };
     },
 
+    /** Pure H1 unordered joker multiset belief for hidden-joker blinds (e.g. Amber Acorn), or null. */
+    getJokerBelief() {
+      if (!activeJokerBelief) return null;
+      return {
+        kind: 'unordered_multiset',
+        jokers: canonicalizeJokerMultiset(activeJokerBelief),
+      };
+    },
+
     /** Hard reset on new session / run. */
     reset() {
       capturedD0 = null;
       capturedD0Count = 0;
+      capturedJokers = null;
       appliedActionIds.clear();
       resetBlind();
     },

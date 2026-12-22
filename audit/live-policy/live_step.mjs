@@ -421,7 +421,7 @@ async function autoAdvance(rpc, log, tracker, visible, { strictHands = false, au
       try { adapted = adaptLiveState(before, seen); }
       catch (err) { adaptError = String(err?.message ?? err); }
       mouthLock = observedMouthLock(before, mouthLock);
-      const decision = chooseHand(before, adapted, mouthLock, belief.getDrawBelief());
+      const decision = chooseHand(before, adapted, mouthLock, belief.getDrawBelief(), belief.getJokerBelief());
       if (adaptError) decision.limitations = [...(decision.limitations ?? []), `adaptLiveState: ${adaptError}`];
       const shouldStop = strictHands ? decision.mode !== 'visible-score' : Boolean(decision.needsReview);
       if (shouldStop) {

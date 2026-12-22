@@ -10,7 +10,7 @@ import {
   matchesSuit,
   maxSelectionSize,
 } from './legal-actions.ts';
-import { createRoundScorer, estimateTargetHandScore } from './scorer.ts';
+import { createRoundScorer, estimateMouthOpeningHandScore, estimateTargetHandScore } from './scorer.ts';
 import type { ScoredPlayRow } from './scorer.ts';
 import { projectDiscardTransition } from './transitions.ts';
 import type { DiscardResourceDelta } from './transitions.ts';
@@ -34,6 +34,12 @@ interface RawDiscardCandidate {
   readonly knownOuts: number | null;
   readonly keptCoreIndices: readonly number[];
   readonly hint: string;
+  readonly targetEstimate?: number | undefined;
+}
+
+export interface StageCDiscardOptions {
+  readonly effectiveBaselineScore?: number | undefined;
+  readonly mouthFragileHighCardOpening?: boolean | undefined;
 }
 
 export interface EvaluatedDiscardCandidate {
@@ -53,6 +59,7 @@ export interface EvaluatedDiscardCandidate {
   readonly limitedCoverage: boolean;
   readonly keptCoreIndices: readonly number[];
   readonly hint: string;
+  readonly targetEstimate?: number | undefined;
 }
 
 export interface StageCDiscardEvaluation {
@@ -199,6 +206,7 @@ export function generateDiscardCandidates(
   bestPlay: ScoredPlayRow | null,
   stageB: StageBAnalysis,
   scoreRemaining: number,
+  options: StageCDiscardOptions = {},
 ): RawDiscardCandidate[] {
   const limit = maxSelectionSize(input);
   const forced = input.blind.forcedIndices;
@@ -229,6 +237,7 @@ export function generateDiscardCandidates(
     knownOuts: number | null,
     keptCoreIndices: readonly number[],
     hint: string,
+    targetEstimate?: number,
   ): void => {
     const merged = new Set<number>(forced);
     for (const idx of rawDiscards) {
@@ -250,6 +259,7 @@ export function generateDiscardCandidates(
       knownOuts,
       keptCoreIndices: [...new Set(keptCoreIndices)].sort((a, b) => a - b),
       hint,
+      ...(targetEstimate !== undefined ? { targetEstimate } : {}),
     });
     byFamily.set(family, list);
   };
@@ -265,15 +275,26 @@ export function generateDiscardCandidates(
     return [...forced, ...expendables.slice(0, room)].sort((a, b) => a - b);
   };
 
+  const mouthFragile = Boolean(options.mouthFragileHighCardOpening);
+  const mouthLockBlocked = boss === 'the_mouth' && mouthLock !== null && bestPlay === null;
   // Active held trigger cards (Baron K, Steel, Shoot Q, etc.) and non-desperate Blue Seal.
   const activeHeldProtect = visibleIndices.filter(i => {
     const v = stageB.byIndex.get(i);
     if (!v) return false;
     return v.heldTriggerActive || v.holdMarginal > 0 || (!desperate && v.endOfRoundResource);
   });
+  // For Mouth fragile High Card openings and blocked Mouth locks, protect genuine per-card held triggers
+  // (Steel/Baron/Shoot/Blue/Gold) without letting incidental Blackboard black cards block chasing the lock.
+  const mouthProjectHeldProtect = visibleIndices.filter(i => {
+    const v = stageB.byIndex.get(i);
+    if (!v) return false;
+    return v.heldTriggerActive || (!desperate && v.endOfRoundResource);
+  });
+  const mouthHeldProtect = (mouthFragile || mouthLockBlocked) ? mouthProjectHeldProtect : activeHeldProtect;
 
   // 1. Prefixes of 1..5 expendable cards outside bestPlay's core (scoring + active held triggers).
-  if (bestPlay) {
+  //    Skipped on fragile Mouth High Card openings so we only consider genuine non-High-Card Mouth projects.
+  if (bestPlay && !mouthFragile) {
     const coreSet = new Set<number>([...bestPlay.scoringIndices, ...activeHeldProtect]);
     for (const f of forced) coreSet.delete(f);
     const expendablesOutsideCore = visibleIndices
@@ -332,6 +353,7 @@ export function generateDiscardCandidates(
   }
 
   // 2. Competitive alternative cores from other hand categories in Stage A.
+  if (!mouthFragile) {
   const bestByCat = new Map<HandId, ScoredPlayRow>();
   for (const r of rows) {
     if (!r.allowed) continue;
@@ -356,6 +378,7 @@ export function generateDiscardCandidates(
         `Conserva la alternativa de ${HAND_LABEL_ES[alt.handId]} y renueva las sobrantes.`,
       );
     }
+  }
   }
 
   // Build rank groups for rank projects & Mouth lock.
@@ -397,20 +420,34 @@ export function generateDiscardCandidates(
     ) {
       const g0 = rankGroups[0];
       const g1 = rankGroups[1];
-      const keep = (mouthLock === 'two_pair' || mouthLock === 'full_house')
-        ? [...(g0?.[1] ?? []), ...(g1 && g1[1].length >= 2 ? g1[1] : [])]
-        : (g0?.[1] ?? []);
+      let keep: number[];
+      let targetRanks: Rank[];
+      if (mouthLock === 'pair' && g0 && g0[1].length === 1) {
+        // Keep up to 3 top singleton ranks (without shrinking a full 5-card cycle on an 8-card hand) to maximize pair outs.
+        const maxKeepSingletons = Math.max(1, Math.min(3, visibleIndices.length - limit));
+        const keptGroups = rankGroups.slice(0, Math.min(maxKeepSingletons, rankGroups.length));
+        keep = keptGroups.flatMap(g => g[1]);
+        targetRanks = keptGroups.map(g => g[0]);
+      } else if (mouthLock === 'two_pair' || mouthLock === 'full_house') {
+        keep = [...(g0?.[1] ?? []), ...(g1 && g1[1].length >= 2 ? g1[1] : [])];
+        targetRanks = [
+          ...(g0 ? [g0[0]] : []),
+          ...(g1 ? [g1[0]] : []),
+        ];
+      } else {
+        keep = [...(g0?.[1] ?? [])];
+        targetRanks = g0 ? [g0[0]] : [];
+      }
       if (keep.length > 0) {
-        const disc = makeDiscardsKeeping([...keep, ...activeHeldProtect]);
+        const needed = mouthLock === 'three_kind' ? Math.max(1, 3 - (g0?.[1].length ?? 0))
+          : mouthLock === 'four_kind' ? Math.max(1, 4 - (g0?.[1].length ?? 0))
+            : mouthLock === 'five_kind' ? Math.max(1, 5 - (g0?.[1].length ?? 0))
+              : 1;
+        let disc = makeDiscardsKeeping([...keep, ...mouthHeldProtect]);
+        if (mouthLockBlocked && disc.length < needed) {
+          disc = makeDiscardsKeeping(keep);
+        }
         if (disc.length > 0) {
-          const targetRanks: Rank[] = [
-            ...(g0 ? [g0[0]] : []),
-            ...(g1 && (mouthLock === 'two_pair' || mouthLock === 'full_house') ? [g1[0]] : []),
-          ];
-          const needed = mouthLock === 'three_kind' ? Math.max(1, 3 - (g0?.[1].length ?? 0))
-            : mouthLock === 'four_kind' ? Math.max(1, 4 - (g0?.[1].length ?? 0))
-              : mouthLock === 'five_kind' ? Math.max(1, 5 - (g0?.[1].length ?? 0))
-                : 1;
           const drawN = effectiveDrawCount(input, disc.length);
           const feas = checkRankProjectFeasibility(input, targetRanks, needed, drawN);
           if (feas.feasible) {
@@ -429,12 +466,80 @@ export function generateDiscardCandidates(
     }
   }
 
-  // 4. Rank projects (Two Pair / Full House / Three of a Kind / Four of a Kind).
-  const bestScore = bestPlay?.score ?? 0;
+  // 4. Rank projects (Two Pair / Full House / Three of a Kind / Four of a Kind) + fragile Mouth opening rank locks.
+  const bestScore = options.effectiveBaselineScore ?? (bestPlay?.score ?? 0);
   const twoPairEst = estimateTargetHandScore(input, 'two_pair');
   const fullHouseEst = estimateTargetHandScore(input, 'full_house');
   const flushEst = estimateTargetHandScore(input, 'flush');
   const straightEst = estimateTargetHandScore(input, 'straight');
+
+  if (mouthFragile && rankGroups.length > 0) {
+    const g0 = rankGroups[0]!;
+    const mouthPairEst = estimateMouthOpeningHandScore(input, 'pair');
+    const mouthTwoPairEst = estimateMouthOpeningHandScore(input, 'two_pair');
+    const mouthThreeEst = estimateMouthOpeningHandScore(input, 'three_kind');
+
+    if (g0[1].length >= 2 && mouthThreeEst >= pace && mouthThreeEst > bestScore) {
+      const keep = [...g0[1], ...mouthProjectHeldProtect];
+      const disc = makeDiscardsKeeping(keep);
+      if (disc.length > 0) {
+        const feas = checkRankProjectFeasibility(input, [g0[0]], 1, effectiveDrawCount(input, disc.length));
+        if (feas.feasible) {
+          register(
+            disc,
+            'mouth_project',
+            'three_kind',
+            1,
+            feas.knownOuts,
+            g0[1],
+            'Evita fijar Carta alta frágil en La Boca: conserva el par y busca Trío sostenible.',
+            mouthThreeEst,
+          );
+        }
+      }
+    }
+    if (g0[1].length >= 2 && mouthTwoPairEst >= pace && mouthTwoPairEst > bestScore) {
+      const keep = [...g0[1], ...mouthProjectHeldProtect];
+      const disc = makeDiscardsKeeping(keep);
+      if (disc.length > 0) {
+        const feas = checkRankProjectFeasibility(input, [g0[0]], 1, effectiveDrawCount(input, disc.length));
+        if (feas.feasible) {
+          register(
+            disc,
+            'mouth_project',
+            'two_pair',
+            1,
+            feas.knownOuts,
+            g0[1],
+            'Evita fijar Carta alta frágil en La Boca: conserva el par y busca Doble pareja sostenible.',
+            mouthTwoPairEst,
+          );
+        }
+      }
+    }
+    if (g0[1].length === 1 && mouthPairEst >= pace && mouthPairEst > bestScore) {
+      const keepGroups = rankGroups.slice(0, Math.min(3, rankGroups.length));
+      const keepIndices = keepGroups.flatMap(g => g[1]);
+      const targetRanks = keepGroups.map(g => g[0]);
+      const disc = makeDiscardsKeeping([...keepIndices, ...mouthProjectHeldProtect]);
+      const drawn = effectiveDrawCount(input, disc.length);
+      if (disc.length > 0 && drawn >= 2) {
+        const feas = checkRankProjectFeasibility(input, targetRanks, 1, drawn);
+        if (feas.feasible && (feas.knownOuts === null || feas.knownOuts >= 3)) {
+          register(
+            disc,
+            'mouth_project',
+            'pair',
+            1,
+            feas.knownOuts,
+            keepIndices,
+            'Evita fijar Carta alta frágil en La Boca: busca Pareja sostenible antes de cerrar el tipo.',
+            mouthPairEst,
+          );
+        }
+      }
+    }
+  }
 
   if (boss !== 'the_mouth' && rankGroups.length > 0) {
     const g0 = rankGroups[0]!;
@@ -481,7 +586,8 @@ export function generateDiscardCandidates(
   const flushLen = hasFourFingers ? 4 : 5;
   const mouthOpening = boss === 'the_mouth' && input.handsUsed === 0;
   const chaseFlush = mouthLock === 'flush' || mouthLock === 'straight_flush' || mouthLock === 'flush_house' || mouthLock === 'flush_five'
-    || (mouthOpening && flushEst >= pace && flushEst > bestScore);
+    || (mouthOpening && !mouthFragile && flushEst >= pace && flushEst > bestScore)
+    || mouthFragile;
   const hasSuitJoker = active.has('ancient') || active.has('gluttenous_joker') || active.has('lusty_joker')
     || active.has('greedy_joker') || active.has('wrathful_joker') || active.has('arrowhead')
     || active.has('onyx_agate') || active.has('bloodstone') || active.has('droll') || active.has('crafty') || active.has('tribe');
@@ -489,6 +595,8 @@ export function generateDiscardCandidates(
   if (chaseFlush || (boss !== 'the_mouth' && (flushEst > bestScore || hasSuitJoker))) {
     const suitsToCheck: readonly Suit[] = hasSmeared ? ['H', 'S'] : ALL_SUITS;
     for (const suit of suitsToCheck) {
+      const suitMouthEst = mouthFragile ? estimateMouthOpeningHandScore(input, 'flush', suit) : flushEst;
+      if (mouthFragile && (suitMouthEst < pace || suitMouthEst <= bestScore)) continue;
       const matching = visibleIndices.filter(i => {
         const vc = visibleCard(input, i);
         return vc !== null && matchesSuit(vc.card, suit, hasSmeared);
@@ -496,8 +604,11 @@ export function generateDiscardCandidates(
       const minKeep = mouthLock !== null ? 2 : Math.max(2, flushLen - 2);
       if (matching.length < minKeep || matching.length >= flushLen) continue;
       const needed = flushLen - matching.length;
-      const keep = [...matching, ...activeHeldProtect];
-      const disc = makeDiscardsKeeping(keep);
+      const keep = [...matching, ...mouthHeldProtect];
+      let disc = makeDiscardsKeeping(keep);
+      if (mouthLockBlocked && disc.length < needed) {
+        disc = makeDiscardsKeeping(matching);
+      }
       if (disc.length === 0) continue;
       const drawn = effectiveDrawCount(input, disc.length);
       const feas = checkFlushProjectFeasibility(input, suit, needed, drawn, hasSmeared);
@@ -510,15 +621,19 @@ export function generateDiscardCandidates(
         needed,
         feas.knownOuts,
         matching,
-        `Conserva ${matching.length} cartas del mismo palo y busca Color (${needed} faltante${needed === 1 ? '' : 's'}).`,
+        mouthFragile
+          ? `Evita fijar Carta alta frágil en La Boca: conserva ${matching.length} cartas del mismo palo para Color (${needed} faltante${needed === 1 ? '' : 's'}).`
+          : `Conserva ${matching.length} cartas del mismo palo y busca Color (${needed} faltante${needed === 1 ? '' : 's'}).`,
+        mouthFragile ? suitMouthEst : undefined,
       );
     }
   }
 
   // 6. Straight projects (Ace-low, standard, Four Fingers, Shortcut, Mouth opening/lock).
   const straightLen = hasFourFingers ? 4 : 5;
+  const effectiveStraightEst = mouthFragile ? estimateMouthOpeningHandScore(input, 'straight') : straightEst;
   const chaseStraight = mouthLock === 'straight' || mouthLock === 'straight_flush'
-    || (mouthOpening && straightEst >= pace && straightEst > bestScore);
+    || (mouthOpening && effectiveStraightEst >= pace && effectiveStraightEst > bestScore);
   if (chaseStraight || (boss !== 'the_mouth' && straightEst > bestScore)) {
     const rankedVisible = visibleIndices.filter(i => {
       const vc = visibleCard(input, i);
@@ -568,7 +683,10 @@ export function generateDiscardCandidates(
           })[0];
         if (bestIdx !== undefined) keep.push(bestIdx);
       }
-      const disc = makeDiscardsKeeping([...keep, ...activeHeldProtect]);
+      let disc = makeDiscardsKeeping([...keep, ...mouthHeldProtect]);
+      if (mouthLockBlocked && disc.length < needed) {
+        disc = makeDiscardsKeeping(keep);
+      }
       if (disc.length === 0) continue;
       const drawn = effectiveDrawCount(input, disc.length);
       const feas = checkStraightProjectFeasibility(input, missing, needed, drawn);
@@ -581,7 +699,10 @@ export function generateDiscardCandidates(
         needed,
         feas.knownOuts,
         keep,
-        `Conserva ${matched.length} rangos de Escalera y renueva las cartas sobrantes.`,
+        mouthFragile
+          ? `Evita fijar Carta alta frágil en La Boca: conserva ${matched.length} rangos de Escalera sostenible.`
+          : `Conserva ${matched.length} rangos de Escalera y renueva las cartas sobrantes.`,
+        mouthFragile ? effectiveStraightEst : undefined,
       );
     }
   }
@@ -628,8 +749,9 @@ export function evaluateDiscardCandidates(
   bestPlay: ScoredPlayRow | null,
   stageB: StageBAnalysis,
   scoreRemaining: number,
+  options: StageCDiscardOptions = {},
 ): StageCDiscardEvaluation {
-  const rawCandidates = generateDiscardCandidates(input, rows, bestPlay, stageB, scoreRemaining);
+  const rawCandidates = generateDiscardCandidates(input, rows, bestPlay, stageB, scoreRemaining, options);
   if (rawCandidates.length === 0) {
     return {
       candidates: [],
@@ -640,7 +762,9 @@ export function evaluateDiscardCandidates(
     };
   }
 
-  const S = bestPlay?.score ?? 0;
+  const mouthFragile = Boolean(options.mouthFragileHighCardOpening);
+  const rawBestScore = bestPlay?.score ?? 0;
+  const S = options.effectiveBaselineScore ?? rawBestScore;
   const pace = scoreRemaining / input.handsLeft;
   const G = Math.max(0, pace - S);
   const allowedRows = rows.filter(r => r.allowed);
@@ -747,11 +871,18 @@ export function evaluateDiscardCandidates(
       && input.handsUsed === 0
       && raw.family === 'mouth_project'
       && S < pace;
-    // On The Mouth opening when current best hand is below pace, locking into that dead hand loses the round;
-    // do not penalize a viable Mouth-opening project for dropping the dead sub-pace hand.
+    // On The Mouth opening when current best hand is below pace (or fragile High Card below repeatable pace),
+    // locking into that dead hand loses the round; do not penalize a viable Mouth-opening project for dropping it,
+    // EXCEPT reject projects that exhaust Ramen or rely on a low-odds 2-card hail-Mary on the final discard.
+    const fragileRejected = mouthFragile && (
+      raw.family !== 'mouth_project'
+      || raw.targetHand === 'high_card'
+      || transition.delta.ramenExhausted
+      || (rawBestScore >= pace && raw.missingToComplete >= 2 && input.discardsLeft <= 1 && k < 4)
+    );
     const effectiveLoss = isMouthOpeningProject ? 0 : Math.max(0, S - preservedScore);
     const effectiveUnaccounted = isMouthOpeningProject ? 0 : unaccountedMaxV;
-    const priority = (G * k) / L - effectiveLoss - effectiveUnaccounted;
+    const priority = fragileRejected ? -1 : (G * k) / L - effectiveLoss - effectiveUnaccounted;
 
     evaluated.push({
       indices: raw.indices,
@@ -770,6 +901,7 @@ export function evaluateDiscardCandidates(
       limitedCoverage,
       keptCoreIndices: raw.keptCoreIndices,
       hint: raw.hint,
+      ...(raw.targetEstimate !== undefined ? { targetEstimate: raw.targetEstimate } : {}),
     });
   }
 
@@ -783,14 +915,52 @@ export function evaluateDiscardCandidates(
   // 7. Fewer cards discarded (ascending — NEVER auto-tiebreak to more cards)
   // 8. Lexicographical indices
   const mouthOpeningActive = input.blind.bossId === 'the_mouth' && input.handsUsed === 0 && S < pace;
+  const mouthLockBlocked = input.blind.bossId === 'the_mouth' && input.blind.mouthLock !== null && bestPlay === null;
   const EPS = 1e-9;
   evaluated.sort((a, b) => {
-    if (mouthOpeningActive) {
+    if (mouthLockBlocked) {
+      // When no legal play matches The Mouth's active lock (both D > 0 discard and D === 0 0-point play cycle),
+      // prioritize completing the locked hand (`missingToComplete` ascending -> known outs -> draws) instead of
+      // letting generic `G * k / L` throw away a 4-card Flush/Straight/Pair core just to discard 5 cards.
       const ma = a.family === 'mouth_project' ? 0 : 1;
       const mb = b.family === 'mouth_project' ? 0 : 1;
       if (ma !== mb) return ma - mb;
       if (ma === 0 && mb === 0) {
         if (a.missingToComplete !== b.missingToComplete) return a.missingToComplete - b.missingToComplete;
+        const outsA = a.knownOuts ?? -1;
+        const outsB = b.knownOuts ?? -1;
+        if (outsB !== outsA) return outsB - outsA;
+        if (b.drawnCount !== a.drawnCount) return b.drawnCount - a.drawnCount;
+        // Resource discard penalties only apply when actually discarding (D > 0), not during a D === 0 play cycle.
+        if (input.discardsLeft > 0) {
+          if (a.delta.permanentLossRank !== b.delta.permanentLossRank) {
+            return a.delta.permanentLossRank - b.delta.permanentLossRank;
+          }
+          if (a.delta.roundLossRank !== b.delta.roundLossRank) {
+            return a.delta.roundLossRank - b.delta.roundLossRank;
+          }
+        }
+        if (a.discardedSynergyCount !== b.discardedSynergyCount) {
+          return a.discardedSynergyCount - b.discardedSynergyCount;
+        }
+        if (a.discardedBestScoreSum !== b.discardedBestScoreSum) {
+          return a.discardedBestScoreSum - b.discardedBestScoreSum;
+        }
+        return compareIndexArrays(a.indices, b.indices);
+      }
+    }
+    if (mouthOpeningActive) {
+      const va = a.priority > EPS ? 0 : 1;
+      const vb = b.priority > EPS ? 0 : 1;
+      if (va !== vb) return va - vb;
+      const ma = a.family === 'mouth_project' ? 0 : 1;
+      const mb = b.family === 'mouth_project' ? 0 : 1;
+      if (ma !== mb) return ma - mb;
+      if (ma === 0 && mb === 0) {
+        if (a.missingToComplete !== b.missingToComplete) return a.missingToComplete - b.missingToComplete;
+        if (mouthFragile && (a.targetEstimate ?? 0) !== (b.targetEstimate ?? 0)) {
+          return (b.targetEstimate ?? 0) - (a.targetEstimate ?? 0);
+        }
         if (a.delta.permanentLossRank !== b.delta.permanentLossRank) {
           return a.delta.permanentLossRank - b.delta.permanentLossRank;
         }

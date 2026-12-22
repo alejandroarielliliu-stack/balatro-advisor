@@ -1,7 +1,7 @@
 /** Legal action bounds, boss constraints, draw counts, and single root enumeration (Stage A.2).
  * Never uses 32-bit bitmasks so hands with >31 cards remain completely safe. */
 import { ALL_RANKS, ALL_SUITS } from './contract.ts';
-import type { CardSpec, HandId, Rank, RoundInput, Suit } from './contract.ts';
+import type { CardSpec, HandId, Rank, RoundInput, Suit, VisibleJoker } from './contract.ts';
 
 export const MAX_ROOT_SUBSETS = 1585;
 
@@ -63,10 +63,25 @@ export function isHandCategoryAllowed(input: RoundInput, handId: HandId): boolea
   return true;
 }
 
+/** True when hidden joker slots are backed by a valid H1 unordered multiset belief (e.g. Amber Acorn). */
+export function usesUnorderedJokerBelief(input: RoundInput): boolean {
+  return input.jokers.some(j => j === null)
+    && input.jokerBelief?.kind === 'unordered_multiset'
+    && input.jokerBelief.jokers.length === input.jokers.length;
+}
+
+/** Order-free list of known jokers: live visible jokers, or the H1 unordered multiset when jokers are flipped. */
+export function effectiveKnownJokers(input: RoundInput): readonly VisibleJoker[] {
+  if (usesUnorderedJokerBelief(input) && input.jokerBelief?.kind === 'unordered_multiset') {
+    return input.jokerBelief.jokers;
+  }
+  return input.jokers.filter((j): j is VisibleJoker => j !== null);
+}
+
 export function activeJokerSet(input: RoundInput): Set<string> {
   const set = new Set<string>();
-  for (const j of input.jokers) {
-    if (j && !j.debuffed) set.add(j.catalogId);
+  for (const j of effectiveKnownJokers(input)) {
+    if (!j.debuffed) set.add(j.catalogId);
   }
   return set;
 }

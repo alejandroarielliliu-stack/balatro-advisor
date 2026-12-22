@@ -73,6 +73,16 @@ export type DrawBelief =
       readonly reason: string;
     };
 
+export type JokerBelief =
+  | {
+      readonly kind: 'unordered_multiset';
+      readonly jokers: readonly VisibleJoker[];
+    }
+  | {
+      readonly kind: 'unknown';
+      readonly reason: string;
+    };
+
 export interface RoundInput {
   readonly schemaVersion: 1;
   readonly deckId: string;
@@ -95,6 +105,7 @@ export interface RoundInput {
   readonly selectionLimit: number;
   readonly hand: readonly HandCard[];
   readonly jokers: readonly (VisibleJoker | null)[];
+  readonly jokerBelief?: JokerBelief | null | undefined;
   readonly jokerSlots: number;
   readonly hands: Readonly<Record<HandId, HandStats>>;
   readonly vouchers: readonly string[];
@@ -376,41 +387,69 @@ export function validateRoundInput(input: unknown): RoundInput {
   if (!Array.isArray(raw.jokers)) {
     throw new Error('RoundInput inválido: jokers debe ser un array.');
   }
-  for (let i = 0; i < raw.jokers.length; i++) {
-    const j = raw.jokers[i];
-    if (j === null) continue;
+  const validateVisibleJoker = (j: unknown, label: string): void => {
     if (!j || typeof j !== 'object') {
-      throw new Error(`RoundInput inválido: jokers[${i}] inválido.`);
+      throw new Error(`RoundInput inválido: ${label} inválido.`);
     }
     const rec = j as Record<string, unknown>;
     if (typeof rec.catalogId !== 'string' || !rec.catalogId.trim()) {
-      throw new Error(`RoundInput inválido: jokers[${i}].catalogId requerido.`);
+      throw new Error(`RoundInput inválido: ${label}.catalogId requerido.`);
     }
     if (rec.edition !== null && (typeof rec.edition !== 'string' || !EDITION_SET.has(rec.edition))) {
-      throw new Error(`RoundInput inválido: jokers[${i}].edition inválido.`);
+      throw new Error(`RoundInput inválido: ${label}.edition inválido.`);
     }
     if (typeof rec.debuffed !== 'boolean') {
-      throw new Error(`RoundInput inválido: jokers[${i}].debuffed debe ser boolean.`);
+      throw new Error(`RoundInput inválido: ${label}.debuffed debe ser boolean.`);
     }
     if (rec.sellValue !== null && (typeof rec.sellValue !== 'number' || !Number.isSafeInteger(rec.sellValue) || rec.sellValue < 0)) {
-      throw new Error(`RoundInput inválido: jokers[${i}].sellValue inválido.`);
+      throw new Error(`RoundInput inválido: ${label}.sellValue inválido.`);
     }
     if (!rec.counters || typeof rec.counters !== 'object' || Array.isArray(rec.counters)) {
-      throw new Error(`RoundInput inválido: jokers[${i}].counters debe ser un objeto.`);
+      throw new Error(`RoundInput inválido: ${label}.counters debe ser un objeto.`);
     }
     for (const [k, v] of Object.entries(rec.counters as Record<string, unknown>)) {
       if (v !== null && (typeof v !== 'number' || !Number.isSafeInteger(v))) {
-        throw new Error(`RoundInput inválido: jokers[${i}].counters.${k} debe ser entero o null.`);
+        throw new Error(`RoundInput inválido: ${label}.counters.${k} debe ser entero o null.`);
       }
     }
     if (rec.targetSuit !== null && !isSuit(rec.targetSuit)) {
-      throw new Error(`RoundInput inválido: jokers[${i}].targetSuit inválido.`);
+      throw new Error(`RoundInput inválido: ${label}.targetSuit inválido.`);
     }
     if (rec.targetRank !== null && !isRank(rec.targetRank)) {
-      throw new Error(`RoundInput inválido: jokers[${i}].targetRank inválido.`);
+      throw new Error(`RoundInput inválido: ${label}.targetRank inválido.`);
     }
     if (rec.targetHand !== null && !isHandId(rec.targetHand)) {
-      throw new Error(`RoundInput inválido: jokers[${i}].targetHand inválido.`);
+      throw new Error(`RoundInput inválido: ${label}.targetHand inválido.`);
+    }
+  };
+  for (let i = 0; i < raw.jokers.length; i++) {
+    const j = raw.jokers[i];
+    if (j === null) continue;
+    validateVisibleJoker(j, `jokers[${i}]`);
+  }
+  if (raw.jokerBelief !== undefined && raw.jokerBelief !== null) {
+    if (typeof raw.jokerBelief !== 'object') {
+      throw new Error('RoundInput inválido: jokerBelief debe ser un objeto o null.');
+    }
+    const jb = raw.jokerBelief as Record<string, unknown>;
+    if (jb.kind === 'unordered_multiset') {
+      if (!Array.isArray(jb.jokers)) {
+        throw new Error('RoundInput inválido: jokerBelief.jokers debe ser un array.');
+      }
+      if (raw.jokers.some(j => j === null) && jb.jokers.length !== raw.jokers.length) {
+        throw new Error(
+          `RoundInput inválido: jokerBelief.jokers.length=${jb.jokers.length} !== jokers.length=${raw.jokers.length}.`,
+        );
+      }
+      for (let i = 0; i < jb.jokers.length; i++) {
+        validateVisibleJoker(jb.jokers[i], `jokerBelief.jokers[${i}]`);
+      }
+    } else if (jb.kind === 'unknown') {
+      if (typeof jb.reason !== 'string' || !jb.reason.trim()) {
+        throw new Error('RoundInput inválido: jokerBelief unknown requiere reason.');
+      }
+    } else {
+      throw new Error('RoundInput inválido: jokerBelief.kind inválido.');
     }
   }
 

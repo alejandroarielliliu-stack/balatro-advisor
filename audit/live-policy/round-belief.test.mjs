@@ -314,3 +314,144 @@ test('round-belief: caída conservadora obligatoria a unknown sin recuperación 
     assert.equal(b.getDrawBelief().kind, 'unknown');
   }
 });
+
+test('round-belief (2A Amber Acorn): captura multiconjunto sin orden en SHOP/BLIND_SELECT, actualiza contadores públicos y falla cerrado ante incoherencias', () => {
+  const deck = makeStdMultiset();
+  const mkJoker = (id, key, effect, { ed = 'BASE', sell = 3 } = {}) => ({
+    id, key, label: key, value: { effect }, modifier: { edition: ed }, state: {}, cost: { sell },
+  });
+  const mkHiddenTrapJoker = id => {
+    const stub = { id, state: { hidden: true } };
+    for (const field of ['key', 'value', 'modifier', 'cost', 'label']) {
+      Object.defineProperty(stub, field, {
+        get: () => assert.fail(`Fuga H1: round-belief leyó ${field} en comodín oculto de Amber Acorn`),
+      });
+    }
+    return stub;
+  };
+  const baseHands = (overrides = {}) => {
+    const names = [
+      'High Card', 'Pair', 'Two Pair', 'Three of a Kind', 'Straight', 'Flush',
+      'Full House', 'Four of a Kind', 'Straight Flush', 'Five of a Kind', 'Flush House', 'Flush Five',
+    ];
+    return Object.fromEntries(names.map(n => [n, { level: 1, chips: 20, mult: 2, played: 0, played_this_round: overrides[n] ?? 0 }]));
+  };
+
+  // 1. Capture unordered multiset in BLIND_SELECT, stay null in normal blind, activate in Amber Acorn without touching hidden joker fields.
+  const preJokers = [
+    mkJoker(1, 'j_ramen', 'X2 Mult, loses X0.01 Mult per card discarded'),
+    mkJoker(2, 'j_trousers', 'Gains +2 Mult if played hand contains a Two Pair (Currently +28 Mult)'),
+    mkJoker(3, 'j_green_joker', '+1 Mult per hand played, -1 Mult per discard (Currently +10 Mult)'),
+    mkJoker(4, 'j_square', 'Gains +4 Chips if played hand has exactly 4 cards (Currently +20 Chips)'),
+    mkJoker(5, 'j_castle', 'Gains +3 Chips per discarded Heart card (Currently +9 Chips)'),
+  ];
+  const selA = visBetween('BLIND_SELECT', deck, {
+    blinds: { boss: { status: 'SELECT', type: 'BOSS', name: 'Amber Acorn', score: 100000 } },
+    jokers: { limit: 5, cards: preJokers },
+  });
+  const selB = visBetween('BLIND_SELECT', deck, {
+    blinds: { boss: { status: 'SELECT', type: 'BOSS', name: 'Amber Acorn', score: 100000 } },
+    jokers: { limit: 5, cards: [...preJokers].reverse() },
+  });
+
+  const hidden5 = [101, 102, 103, 104, 105].map(mkHiddenTrapJoker);
+  const h1 = {
+    ...visInRound([
+      cardObj('A', 'H', { id: 1 }), cardObj('K', 'H', { id: 2 }), cardObj('J', 'S', { id: 3 }),
+      cardObj('J', 'D', { id: 4 }), cardObj('2', 'C', { id: 5 }), cardObj('2', 'S', { id: 6 }),
+    ], { boss: 'Amber Acorn', jokers: hidden5 }),
+    hands: baseHands(),
+  };
+
+  const bA = createRoundBeliefTracker();
+  bA.observeBetweenRound(selA, {});
+  assert.equal(bA.getJokerBelief(), null, 'Fuera de ciega oculta debe ser null.');
+  bA.confirmAction({ actionId: 1, beforeVisible: selA, decision: { method: 'select', params: {} }, afterVisible: h1, tracker: {} });
+
+  const bB = createRoundBeliefTracker();
+  bB.observeBetweenRound(selB, {});
+  bB.confirmAction({ actionId: 1, beforeVisible: selB, decision: { method: 'select', params: {} }, afterVisible: h1, tracker: {} });
+
+  assert.equal(JSON.stringify(bA.getJokerBelief()), JSON.stringify(bB.getJokerBelief()), 'Permutar comodines en BLIND_SELECT produce el mismo multiconjunto canónico.');
+  assert.equal(bA.getJokerBelief().kind, 'unordered_multiset');
+  assert.equal(bA.getJokerBelief().jokers.length, 5);
+
+  // 2. Public discard of 2 Hearts ([0, 1]) -> Ramen 200->198, Green 10->9, Castle 9->15.
+  const h2 = {
+    ...visInRound([
+      cardObj('9', 'C', { id: 7 }), cardObj('8', 'D', { id: 8 }), cardObj('J', 'S', { id: 3 }),
+      cardObj('J', 'D', { id: 4 }), cardObj('2', 'C', { id: 5 }), cardObj('2', 'S', { id: 6 }),
+    ], { boss: 'Amber Acorn', jokers: [201, 202, 203, 204, 205].map(mkHiddenTrapJoker), discardsUsed: 1 }),
+    hands: baseHands(),
+  };
+  bA.confirmAction({ actionId: 2, beforeVisible: h1, decision: { method: 'discard', params: { cards: [0, 1] } }, afterVisible: h2, tracker: {} });
+  const afterDisc = Object.fromEntries(bA.getJokerBelief().jokers.map(j => [j.catalogId, j.counters]));
+  assert.equal(afterDisc.ramen.x100, 198);
+  assert.equal(afterDisc.green_joker.mult, 9);
+  assert.equal(afterDisc.castle.chips, 15);
+
+  // 3. Public play of 4-card Two Pair ([2, 3, 4, 5]) -> Green 9->10, Trousers 28->30, Square 20->24.
+  const h3 = {
+    ...visInRound([
+      cardObj('9', 'C', { id: 7 }), cardObj('8', 'D', { id: 8 }),
+      cardObj('7', 'S', { id: 9 }), cardObj('6', 'H', { id: 10 }),
+      cardObj('5', 'D', { id: 11 }), cardObj('4', 'C', { id: 12 }),
+    ], { boss: 'Amber Acorn', jokers: [301, 302, 303, 304, 305].map(mkHiddenTrapJoker), handsPlayed: 1, discardsUsed: 1 }),
+    hands: baseHands({ 'Two Pair': 1 }),
+  };
+  bA.confirmAction({ actionId: 3, beforeVisible: h2, decision: { method: 'play', params: { cards: [2, 3, 4, 5] } }, afterVisible: h3, tracker: {} });
+  const afterPlay = Object.fromEntries(bA.getJokerBelief().jokers.map(j => [j.catalogId, j.counters]));
+  assert.equal(afterPlay.green_joker.mult, 10);
+  assert.equal(afterPlay.trousers.mult, 30);
+  assert.equal(afterPlay.square.chips, 24);
+
+  // 4. Hidden card discarded -> Castle counter conservatively nulled (never guessed), belief still active!
+  const h3WithHidden = {
+    ...h3,
+    hand: { count: 2, cards: [{ id: 99, state: { hidden: true } }, cardObj('8', 'D', { id: 8 })] },
+  };
+  bA.confirmAction({ actionId: 4, beforeVisible: h3WithHidden, decision: { method: 'discard', params: { cards: [0] } }, afterVisible: h3, tracker: {} });
+  const afterHidDisc = Object.fromEntries(bA.getJokerBelief().jokers.map(j => [j.catalogId, j.counters]));
+  assert.equal(afterHidDisc.castle.chips, null);
+  assert.equal(afterHidDisc.ramen.x100, 197);
+
+  // 5. Joker count mismatch inside blind -> MUST fail closed immediately to null!
+  const hLostJoker = { ...h3, jokers: { limit: 5, cards: [401, 402, 403, 404].map(mkHiddenTrapJoker) } };
+  bA.confirmAction({ actionId: 5, beforeVisible: h3, decision: { method: 'rearrange', params: { jokers: [0, 1, 2, 3] } }, afterVisible: hLostJoker, tracker: {} });
+  assert.equal(bA.getJokerBelief(), null);
+
+  // 6. Fail-closed on Ceremonial Dagger at blind enter (even if count accidentally matched) AND on enter count mismatch.
+  {
+    const bDagger = createRoundBeliefTracker();
+    const selDagger = visBetween('BLIND_SELECT', deck, {
+      blinds: { boss: { status: 'SELECT', type: 'BOSS', name: 'Amber Acorn', score: 100000 } },
+      jokers: { limit: 5, cards: [mkJoker(1, 'j_ceremonial', 'Currently +20 Mult'), mkJoker(2, 'j_ramen', 'X2 Mult')] },
+    });
+    bDagger.observeBetweenRound(selDagger, {});
+    const hEnter2 = visInRound([cardObj('A', 'S')], { boss: 'Amber Acorn', jokers: [501, 502].map(mkHiddenTrapJoker) });
+    bDagger.confirmAction({ actionId: 10, beforeVisible: selDagger, decision: { method: 'select', params: {} }, afterVisible: hEnter2, tracker: {} });
+    assert.equal(bDagger.getJokerBelief(), null, 'Ceremonial Dagger debe fallar cerrado a null.');
+  }
+
+  // 7. Fail-closed when Ramen hits <= X1.00 during blind.
+  {
+    const bRamen = createRoundBeliefTracker();
+    const selRamen = visBetween('BLIND_SELECT', deck, {
+      blinds: { boss: { status: 'SELECT', type: 'BOSS', name: 'Amber Acorn', score: 100000 } },
+      jokers: { limit: 5, cards: [mkJoker(1, 'j_ramen', 'X1.02 Mult, loses X0.01 Mult per card discarded')] },
+    });
+    bRamen.observeBetweenRound(selRamen, {});
+    const hR1 = visInRound([cardObj('A', 'S'), cardObj('K', 'H'), cardObj('Q', 'D')], { boss: 'Amber Acorn', jokers: [mkHiddenTrapJoker(601)] });
+    bRamen.confirmAction({ actionId: 20, beforeVisible: selRamen, decision: { method: 'select', params: {} }, afterVisible: hR1, tracker: {} });
+    assert.ok(bRamen.getJokerBelief());
+    bRamen.confirmAction({ actionId: 21, beforeVisible: hR1, decision: { method: 'discard', params: { cards: [0, 1] } }, afterVisible: hR1, tracker: {} });
+    assert.equal(bRamen.getJokerBelief(), null, 'Si Ramen llega a <=1.00 debe fallar cerrado a null.');
+  }
+
+  // 8. Fail-closed on mid-blind resume without SHOP/BLIND_SELECT prefix.
+  {
+    const bMid = createRoundBeliefTracker();
+    bMid.confirmAction({ actionId: 30, beforeVisible: h1, decision: { method: 'discard', params: { cards: [0] } }, afterVisible: h2, tracker: {} });
+    assert.equal(bMid.getJokerBelief(), null);
+  }
+});

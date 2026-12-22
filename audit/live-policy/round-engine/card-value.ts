@@ -1,7 +1,7 @@
 /** Stage B: Derive per-card marginal play, hold, and cycle values EXCLUSIVELY from Stage A rows.
  * Hard cost invariant: ZERO classifier calls, ZERO scorer calls, ZERO re-enumerations, ZERO table copies. */
 import type { CardSpec, HandId, RoundInput } from './contract.ts';
-import { activeJokerSet, matchesSuit } from './legal-actions.ts';
+import { activeJokerSet, effectiveKnownJokers, matchesSuit, usesUnorderedJokerBelief } from './legal-actions.ts';
 import { cardBaseChips, isFaceCard } from './scorer.ts';
 import type { ScoredPlayRow } from './scorer.ts';
 
@@ -43,12 +43,23 @@ export interface StageBAnalysis {
   readonly byIndex: ReadonlyMap<number, CardMarginalValue>;
 }
 
-function cardActiveScoringJokers(input: RoundInput, card: CardSpec, debuffed: boolean, hasPareidolia: boolean, hasSmeared: boolean): number[] {
-  if (debuffed) return [];
+function cardActiveScoringJokers(
+  input: RoundInput,
+  card: CardSpec,
+  debuffed: boolean,
+  hasPareidolia: boolean,
+  hasSmeared: boolean,
+): { readonly active: boolean; readonly indices: number[] } {
+  if (debuffed) return { active: false, indices: [] };
   const face = isFaceCard(card, hasPareidolia);
+  const unordered = usesUnorderedJokerBelief(input);
+  const source: readonly (import('./contract.ts').VisibleJoker | null)[] = unordered
+    ? effectiveKnownJokers(input)
+    : input.jokers;
+  let active = false;
   const credited: number[] = [];
-  for (let ji = 0; ji < input.jokers.length; ji++) {
-    const j = input.jokers[ji];
+  for (let ji = 0; ji < source.length; ji++) {
+    const j = source[ji];
     if (!j || j.debuffed) continue;
     const k = j.catalogId;
     if (
@@ -75,26 +86,39 @@ function cardActiveScoringJokers(input: RoundInput, card: CardSpec, debuffed: bo
       || (k === 'idol' && j.targetRank !== null && j.targetSuit !== null && card.rank === j.targetRank && matchesSuit(card, j.targetSuit, hasSmeared))
       || (k === 'seeing_double' && matchesSuit(card, 'C', hasSmeared))
     ) {
-      credited.push(ji);
+      active = true;
+      if (!unordered) credited.push(ji);
     }
   }
-  return credited;
+  return { active, indices: credited };
 }
 
-function cardActiveHeldJokers(input: RoundInput, card: CardSpec, debuffed: boolean): number[] {
-  if (debuffed) return [];
+function cardActiveHeldJokers(
+  input: RoundInput,
+  card: CardSpec,
+  debuffed: boolean,
+): { readonly active: boolean; readonly indices: number[] } {
+  if (debuffed) return { active: false, indices: [] };
+  const unordered = usesUnorderedJokerBelief(input);
+  const source: readonly (import('./contract.ts').VisibleJoker | null)[] = unordered
+    ? effectiveKnownJokers(input)
+    : input.jokers;
+  let active = false;
   const credited: number[] = [];
-  for (let ji = 0; ji < input.jokers.length; ji++) {
-    const j = input.jokers[ji];
+  for (let ji = 0; ji < source.length; ji++) {
+    const j = source[ji];
     if (!j || j.debuffed) continue;
     const k = j.catalogId;
-    if (k === 'baron' && card.rank === 'K') credited.push(ji);
-    else if (k === 'shoot_the_moon' && card.rank === 'Q') credited.push(ji);
-    else if (k === 'mime' && (card.enhancement === 'steel' || card.enhancement === 'gold' || card.seal === 'blue')) {
-      credited.push(ji);
+    if (
+      (k === 'baron' && card.rank === 'K')
+      || (k === 'shoot_the_moon' && card.rank === 'Q')
+      || (k === 'mime' && (card.enhancement === 'steel' || card.enhancement === 'gold' || card.seal === 'blue'))
+    ) {
+      active = true;
+      if (!unordered) credited.push(ji);
     }
   }
-  return credited;
+  return { active, indices: credited };
 }
 
 /** Reduce Stage A's scored rows in a single pass over grouped keys (zero extra scoring calls). */
@@ -296,11 +320,13 @@ export function computeStageBCardValues(
     const pm = playMarginal.get(i) ?? 0;
     const pab = playAboveBaseline.get(i) ?? 0;
     const hm = holdMarginal.get(i) ?? 0;
-    const creditedScoringJokers = cardActiveScoringJokers(input, card, hc.debuffed, hasPareidolia, hasSmeared);
-    const creditedHeldJokers = cardActiveHeldJokers(input, card, hc.debuffed);
+    const scoringMatch = cardActiveScoringJokers(input, card, hc.debuffed, hasPareidolia, hasSmeared);
+    const heldMatch = cardActiveHeldJokers(input, card, hc.debuffed);
+    const creditedScoringJokers = scoringMatch.indices;
+    const creditedHeldJokers = heldMatch.indices;
 
     const activeSteel = !hc.debuffed && card.enhancement === 'steel';
-    const heldTriggerActive = activeSteel || creditedHeldJokers.length > 0;
+    const heldTriggerActive = activeSteel || heldMatch.active;
     const hasCardScoringBoost = !hc.debuffed && (
       card.enhancement === 'glass' || card.enhancement === 'mult' || card.enhancement === 'bonus'
       || card.enhancement === 'lucky' || card.enhancement === 'wild'
@@ -308,7 +334,7 @@ export function computeStageBCardValues(
       || card.seal === 'red' || card.seal === 'gold'
       || (card.extraChips ?? 0) > 0
     );
-    const scoringSynergyActive = creditedScoringJokers.length > 0 || hasCardScoringBoost;
+    const scoringSynergyActive = scoringMatch.active || hasCardScoringBoost;
 
     // P0 filler protection (even when debuffed: Steel, Gold, Blue Seal, Baron K, Shoot Q).
     const protectFromPlainFiller = card.enhancement === 'steel'

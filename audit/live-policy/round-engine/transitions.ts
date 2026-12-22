@@ -1,7 +1,7 @@
 /** Deterministic round & persistent resource transitions for hypothetical discard / play deltas.
  * Never mutates input; never imputes unknown counters; never persists hypothetical state. */
-import type { RoundInput, VisibleJoker } from './contract.ts';
-import { activeJokerSet, effectiveDrawCount, matchesSuit } from './legal-actions.ts';
+import type { JokerBelief, RoundInput, VisibleJoker } from './contract.ts';
+import { activeJokerSet, effectiveDrawCount, matchesSuit, usesUnorderedJokerBelief } from './legal-actions.ts';
 import { isFaceCard } from './scorer.ts';
 
 export interface DiscardResourceDelta {
@@ -86,13 +86,17 @@ export function projectDiscardTransition(
     }
   }
 
-  const nextJokers: (VisibleJoker | null)[] = input.jokers.map((joker, ji) => {
+  const unordered = usesUnorderedJokerBelief(input);
+  const applyJokerDiscard = (joker: VisibleJoker | null, ji: number): VisibleJoker | null => {
     if (!joker || joker.debuffed) return joker;
+    const recordAffected = () => {
+      if (!unordered) affectedJokerIndices.push(ji);
+    };
     const k = joker.catalogId;
 
     if (k === 'ramen') {
       const cur = getIntCounter(joker, 'x100');
-      affectedJokerIndices.push(ji);
+      recordAffected();
       ramenLossX100 += discardIndices.length;
       if (cur === null) return joker;
       const nextX100 = cur - discardIndices.length;
@@ -105,7 +109,7 @@ export function projectDiscardTransition(
 
     if (k === 'green_joker') {
       const cur = getIntCounter(joker, 'mult', 'greenMult');
-      affectedJokerIndices.push(ji);
+      recordAffected();
       if (cur === null) {
         greenMultLoss += 1;
         return joker;
@@ -120,14 +124,14 @@ export function projectDiscardTransition(
     }
 
     if (k === 'banner') {
-      affectedJokerIndices.push(ji);
+      recordAffected();
       bannerChipsLoss += 30;
       return joker;
     }
 
     if (k === 'mystic_summit') {
       if (input.discardsLeft === 1 && nextDiscardsLeft === 0) {
-        affectedJokerIndices.push(ji);
+        recordAffected();
         mysticSummitActivated = true;
       }
       return joker;
@@ -135,7 +139,7 @@ export function projectDiscardTransition(
 
     if (k === 'delayed_grat') {
       if (input.discardsUsed === 0) {
-        affectedJokerIndices.push(ji);
+        recordAffected();
         breaksDelayedGrat = true;
       }
       return joker;
@@ -145,7 +149,7 @@ export function projectDiscardTransition(
       const cur = getIntCounter(joker, 'chips');
       const chipDelta = 2 * drawnCount;
       if (chipDelta > 0) {
-        affectedJokerIndices.push(ji);
+        recordAffected();
         blueJokerChipsLoss += chipDelta;
       }
       if (cur === null) return joker;
@@ -163,7 +167,7 @@ export function projectDiscardTransition(
           }
         }
         if (suitMatches > 0) {
-          affectedJokerIndices.push(ji);
+          recordAffected();
           castleChipsGain += 3 * suitMatches;
           if (cur !== null) {
             return { ...joker, counters: { ...joker.counters, chips: cur + 3 * suitMatches } };
@@ -176,7 +180,7 @@ export function projectDiscardTransition(
     if (k === 'hit_the_road') {
       const cur = getIntCounter(joker, 'x100');
       if (discardedJacks > 0) {
-        affectedJokerIndices.push(ji);
+        recordAffected();
         hitTheRoadX100Gain += 50 * discardedJacks;
         if (cur !== null) {
           return { ...joker, counters: { ...joker.counters, x100: cur + 50 * discardedJacks } };
@@ -196,7 +200,7 @@ export function projectDiscardTransition(
           r += 23;
         }
         if (procs > 0) {
-          affectedJokerIndices.push(ji);
+          recordAffected();
           yorickX100Gain += procs * 100;
           if (cur !== null) {
             return { ...joker, counters: { ...joker.counters, x100: cur + procs * 100, remaining: r } };
@@ -216,26 +220,37 @@ export function projectDiscardTransition(
         }
       }
       if (matches > 0) {
-        affectedJokerIndices.push(ji);
+        recordAffected();
         moneyGain += 5 * matches;
       }
       return joker;
     }
 
     if (k === 'faceless' && discardedFaces >= 3) {
-      affectedJokerIndices.push(ji);
+      recordAffected();
       moneyGain += 5;
       return joker;
     }
 
     if (k === 'trading' && input.discardsUsed === 0 && discardIndices.length === 1) {
-      affectedJokerIndices.push(ji);
+      recordAffected();
       moneyGain += 3;
       return joker;
     }
 
     return joker;
-  });
+  };
+
+  const nextJokers: (VisibleJoker | null)[] = unordered
+    ? [...input.jokers]
+    : input.jokers.map((joker, ji) => applyJokerDiscard(joker, ji));
+  const nextJokerBelief: JokerBelief | null | undefined =
+    unordered && input.jokerBelief?.kind === 'unordered_multiset'
+      ? {
+          kind: 'unordered_multiset',
+          jokers: input.jokerBelief.jokers.map((joker, ji) => applyJokerDiscard(joker, ji) ?? joker),
+        }
+      : input.jokerBelief;
 
   // Surviving cards only (no fabricated unknown replacements).
   const survivingHand = input.hand.filter((_, i) => !discardSet.has(i));
@@ -248,6 +263,7 @@ export function projectDiscardTransition(
     discardsUsed: nextDiscardsUsed,
     hand: survivingHand,
     jokers: nextJokers,
+    ...(nextJokerBelief !== undefined ? { jokerBelief: nextJokerBelief } : {}),
   };
 
   // Tie-break penalty ranks: permanent losses strictly prioritized before round losses.

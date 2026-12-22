@@ -141,7 +141,7 @@ export function observedMouthLock(visible, previous) {
   return played.includes(previous) ? previous : undefined;
 }
 
-function translateVisibleJoker(joker) {
+export function translateVisibleJoker(joker) {
   if (isCardHidden(joker)) return null;
   const catalogId = normalizeJokerCatalogId(joker.key);
   const debuffed = isCardDebuffed(joker);
@@ -288,6 +288,36 @@ function translateVisibleJoker(joker) {
   };
 }
 
+function canonicalJokerKey(j) {
+  const counterEntries = Object.keys(j.counters ?? {}).sort().map(k => `${k}:${j.counters[k]}`).join(',');
+  return [
+    j.catalogId ?? '',
+    j.edition ?? '',
+    j.debuffed ? '1' : '0',
+    j.sellValue ?? '',
+    j.targetSuit ?? '',
+    j.targetRank ?? '',
+    j.targetHand ?? '',
+    counterEntries,
+  ].join('|');
+}
+
+/** Deterministic, order-erasing canonical clone of an unordered VisibleJoker multiset. */
+export function canonicalizeJokerMultiset(jokers) {
+  return [...jokers]
+    .map(j => ({
+      catalogId: j.catalogId,
+      edition: j.edition ?? null,
+      debuffed: Boolean(j.debuffed),
+      sellValue: j.sellValue ?? null,
+      counters: Object.fromEntries(Object.keys(j.counters ?? {}).sort().map(k => [k, j.counters[k]])),
+      targetSuit: j.targetSuit ?? null,
+      targetRank: j.targetRank ?? null,
+      targetHand: j.targetHand ?? null,
+    }))
+    .sort((a, b) => canonicalJokerKey(a).localeCompare(canonicalJokerKey(b)));
+}
+
 function translateHandCard(card) {
   // H1 strict: check hidden BEFORE touching any identity/value/modifier field.
   if (isCardHidden(card)) return { visibility: 'hidden' };
@@ -337,7 +367,7 @@ function hasCompleteV1Hands(visible) {
 }
 
 /** Build a strict canonical RoundInput from a complete BalatroBot visible snapshot. */
-export function buildRoundInput(visible, adapted, previousMouthLock, drawBelief) {
+export function buildRoundInput(visible, adapted, previousMouthLock, drawBelief, jokerBelief = null) {
   assertVisibleH1Boundary(visible);
   const rawCards = visible.hand?.cards ?? [];
   const active = Object.values(visible.blinds ?? {}).find(item => item?.status === 'CURRENT');
@@ -406,6 +436,19 @@ export function buildRoundInput(visible, adapted, previousMouthLock, drawBelief)
     reason: 'Sin registro de conteo de ronda suministrado.',
   };
 
+  const hasHiddenJoker = jokers.some(j => j === null);
+  const resolvedJokerBelief = (
+    hasHiddenJoker
+    && jokerBelief?.kind === 'unordered_multiset'
+    && Array.isArray(jokerBelief.jokers)
+    && jokerBelief.jokers.length === jokers.length
+  )
+    ? {
+        kind: 'unordered_multiset',
+        jokers: canonicalizeJokerMultiset(jokerBelief.jokers),
+      }
+    : undefined;
+
   return {
     schemaVersion: 1,
     deckId: String(visible.deck ?? 'BLUE').toLowerCase(),
@@ -430,6 +473,7 @@ export function buildRoundInput(visible, adapted, previousMouthLock, drawBelief)
       : 5,
     hand,
     jokers,
+    ...(resolvedJokerBelief ? { jokerBelief: resolvedJokerBelief } : {}),
     jokerSlots: Number.isSafeInteger(visible.jokers?.limit) ? visible.jokers.limit : jokers.length,
     hands,
     vouchers,
@@ -625,12 +669,12 @@ function chooseHandPartialLegacy(visible, previousMouthLock) {
 }
 
 /** Run P1 engine through the adapter and return P0-compatible decision + pure v1 `decision` & `telemetry`. */
-export function chooseHandViaP1(visible, adapted, previousMouthLock, drawBelief) {
+export function chooseHandViaP1(visible, adapted, previousMouthLock, drawBelief, jokerBelief = null) {
   assertVisibleH1Boundary(visible);
   if (!hasCompleteV1Hands(visible)) {
     return chooseHandPartialLegacy(visible, previousMouthLock);
   }
-  const roundInput = buildRoundInput(visible, adapted, previousMouthLock, drawBelief);
+  const roundInput = buildRoundInput(visible, adapted, previousMouthLock, drawBelief, jokerBelief);
   const { decision, telemetry } = recommendRoundActionWithTelemetry(roundInput);
   const hasHidden = roundInput.hand.some(c => c.visibility === 'hidden');
   const mode = hasHidden
@@ -675,7 +719,7 @@ export function chooseHandViaP1(visible, adapted, previousMouthLock, drawBelief)
 }
 
 /** External wall-clock wrapper strictly outside `round-engine` for sweep/replay telemetry. */
-export function chooseHandWithExternalTiming(visible, adapted, previousMouthLock, drawBelief) {
+export function chooseHandWithExternalTiming(visible, adapted, previousMouthLock, drawBelief, jokerBelief = null) {
   const totalStart = performance.now();
   assertVisibleH1Boundary(visible);
   if (!hasCompleteV1Hands(visible)) {
@@ -694,7 +738,7 @@ export function chooseHandWithExternalTiming(visible, adapted, previousMouthLock
       },
     };
   }
-  const roundInput = buildRoundInput(visible, adapted, previousMouthLock, drawBelief);
+  const roundInput = buildRoundInput(visible, adapted, previousMouthLock, drawBelief, jokerBelief);
   const coreStart = performance.now();
   const { decision, telemetry } = recommendRoundActionWithTelemetry(roundInput);
   const coreMs = Number((performance.now() - coreStart).toFixed(3));

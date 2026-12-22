@@ -30,10 +30,12 @@ import {
   canDiscard,
   compareIndexArrays,
   effectiveDrawCount,
+  effectiveKnownJokers,
   enumerateLegalVisibleSelections,
   maxSelectionSize,
+  usesUnorderedJokerBelief,
 } from './legal-actions.ts';
-import { createRoundScorer } from './scorer.ts';
+import { createRoundScorer, scoreMouthHighCardRepeatable } from './scorer.ts';
 import type { ScoredPlayRow } from './scorer.ts';
 
 interface PlayFillerStats {
@@ -92,9 +94,17 @@ function computePlayFillerStats(
   };
 }
 
-function mouthOpeningPool(allowed: readonly ScoredPlayRow[], pace: number): ScoredPlayRow[] {
+function mouthOpeningPool(
+  allowed: readonly ScoredPlayRow[],
+  pace: number,
+  isFragileHighCard: (row: ScoredPlayRow) => boolean,
+): ScoredPlayRow[] {
+  // Tier 0: sustainable Pair OR genuinely non-fragile High Card (never lets volatile High Card beat Pair/Two Pair/Flush).
+  const tier0 = allowed.filter(r =>
+    r.score >= pace && (r.handId === 'pair' || (r.handId === 'high_card' && !isFragileHighCard(r))),
+  );
+  if (tier0.length > 0) return tier0;
   const tiers: readonly (readonly HandId[])[] = [
-    ['pair', 'high_card'],
     ['two_pair'],
     ['flush', 'straight', 'three_kind'],
   ];
@@ -102,6 +112,8 @@ function mouthOpeningPool(allowed: readonly ScoredPlayRow[], pace: number): Scor
     const sustainable = allowed.filter(r => tier.includes(r.handId) && r.score >= pace);
     if (sustainable.length > 0) return sustainable;
   }
+  const fragileHighCardOnPace = allowed.filter(r => r.handId === 'high_card' && r.score >= pace);
+  if (fragileHighCardOnPace.length > 0) return fragileHighCardOnPace;
   const repeatable = allowed.filter(r =>
     r.handId === 'pair' || r.handId === 'high_card' || r.handId === 'two_pair' || r.handId === 'flush',
   );
@@ -120,6 +132,7 @@ function toBestVisiblePlay(row: ScoredPlayRow | null): RoundDecision['bestVisibl
 }
 
 function activeResourceJokerIndices(input: RoundInput): number[] {
+  if (usesUnorderedJokerBelief(input)) return [];
   const out: number[] = [];
   for (let i = 0; i < input.jokers.length; i++) {
     const j = input.jokers[i];
@@ -151,12 +164,11 @@ function buildResourcePreservedSecondary(
   input: RoundInput,
   chosenDiscardSampleCount: number,
 ): RoundReason | null {
+  const knownJokers = effectiveKnownJokers(input);
   const jIdxs = activeResourceJokerIndices(input);
-  if (jIdxs.length === 0) return null;
   const parts: string[] = [];
-  for (const ji of jIdxs) {
-    const j = input.jokers[ji];
-    if (!j) continue;
+  for (const j of knownJokers) {
+    if (!j || j.debuffed) continue;
     if (j.catalogId === 'blue_joker') {
       const drawn = effectiveDrawCount(input, chosenDiscardSampleCount);
       if (drawn > 0) parts.push(`cambiar ${chosenDiscardSampleCount} cartas reduciría Blue Joker en ${2 * drawn} fichas`);
@@ -698,23 +710,30 @@ export function recommendRoundActionWithTelemetry(input: RoundInput): {
     return compareIndexArrays(a.indices, b.indices);
   });
 
-  // Also check if an estimate row already reaches scoreRemaining (e.g. The Flint / hidden hand):
-  // never emit GUARANTEED_FINISH for estimate, but prefer the best finishing utility tie-break.
+  // Also check if an estimate row already reaches scoreRemaining (e.g. Amber Acorn / The Flint / hidden hand):
+  // never emit GUARANTEED_FINISH for estimate, and NEVER sacrifice raw score for fewer cards or minor utility
+  // when the finish is uncertain (`scoreKind === 'estimate'`). Fewer-card / utility-first tie-breaks stay
+  // strictly reserved for confirmed `exact`/`floor` finishes in `guaranteedFinishes`.
   const estimatedFinishes = rankedPlays
     .filter(r => r.score >= scoreRemaining)
     .sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
       if (b.heldBlueSeals !== a.heldBlueSeals) return b.heldBlueSeals - a.heldBlueSeals;
       if (b.heldGoldCards !== a.heldGoldCards) return b.heldGoldCards - a.heldGoldCards;
       if (a.playedGlass !== b.playedGlass) return a.playedGlass - b.playedGlass;
       if (b.moneyDelta !== a.moneyDelta) return b.moneyDelta - a.moneyDelta;
       if (a.indices.length !== b.indices.length) return a.indices.length - b.indices.length;
-      if (b.score !== a.score) return b.score - a.score;
       return compareIndexArrays(a.indices, b.indices);
     });
 
   const estimatedFinish = estimatedFinishes[0] ?? null;
+  const isFragileMouthHighCardRow = (row: ScoredPlayRow): boolean => {
+    if (row.handId !== 'high_card' || row.score >= scoreRemaining) return false;
+    const rep = scoreMouthHighCardRepeatable(valid, row.indices);
+    return row.score + (valid.handsLeft - 1) * rep < scoreRemaining;
+  };
   const mouthPool = (boss === 'the_mouth' && valid.handsUsed === 0 && !estimatedFinish)
-    ? mouthOpeningPool(rankedPlays, pace)
+    ? mouthOpeningPool(rankedPlays, pace, isFragileMouthHighCardRow)
     : rankedPlays;
   const mouthBest = mouthPool[0] ?? rankedPlays[0]!;
   const hasRideTheBus = active.has('ride_the_bus') && !active.has('pareidolia');
@@ -724,7 +743,20 @@ export function recommendRoundActionWithTelemetry(input: RoundInput): {
   const chosen = estimatedFinish ?? bestNonFace ?? mouthBest;
 
   // Stage C Step 3: Exact pace check (NO weak < need * 0.65 branch!).
-  const onPace = chosen.score * valid.handsLeft >= scoreRemaining;
+  // On The Mouth opening (handsUsed === 0), prevent volatile-boosted High Card from short-circuiting onPace
+  // when its repeatable non-volatile floor cannot cover the remaining hands.
+  const mouthHighCardRepeatable = (
+    boss === 'the_mouth'
+    && valid.handsUsed === 0
+    && !estimatedFinish
+    && chosen.handId === 'high_card'
+    && chosen.score < scoreRemaining
+  )
+    ? scoreMouthHighCardRepeatable(valid, chosen.indices)
+    : null;
+  const isFragileMouthHighCard = mouthHighCardRepeatable !== null
+    && (chosen.score + (valid.handsLeft - 1) * mouthHighCardRepeatable < scoreRemaining);
+  const onPace = chosen.score * valid.handsLeft >= scoreRemaining && !isFragileMouthHighCard;
   const unknownMouthLock = boss === 'the_mouth' && valid.handsUsed > 0 && valid.blind.mouthLock === null;
 
   // Hidden cards in hand when under pace -> discard hidden cards (never mix useful visible cards) or risk on last hand / high_card.
@@ -834,15 +866,24 @@ export function recommendRoundActionWithTelemetry(input: RoundInput): {
     return buildPlayDecision(primary, secondary, 0, 0);
   }
 
-  // Stage C Step 4: Under pace & legal discards exist -> evaluate up to 15 candidates deterministically.
-  const stageC = evaluateDiscardCandidates(valid, rows, chosen, stageB, scoreRemaining);
+  // Stage C Step 4: Under pace (or fragile Mouth High Card opening) & legal discards exist -> evaluate up to 15 candidates deterministically.
+  const stageC = evaluateDiscardCandidates(
+    valid,
+    rows,
+    chosen,
+    stageB,
+    scoreRemaining,
+    isFragileMouthHighCard
+      ? { effectiveBaselineScore: mouthHighCardRepeatable!, mouthFragileHighCardOpening: true }
+      : undefined,
+  );
   for (const note of stageC.limitedCoverageNotes) limitations.push(note);
   const bestCand = stageC.bestCandidate;
 
   const isLastHand = valid.handsLeft === 1;
   const shouldDiscard = bestCand !== null
     && bestCand.drawnCount > 0
-    && (bestCand.priority > 1e-9 || (isLastHand && chosen.score < scoreRemaining));
+    && (bestCand.priority > 1e-9 || (isLastHand && chosen.score < scoreRemaining && !isFragileMouthHighCard));
 
   if (shouldDiscard && bestCand) {
     const { primary, secondary } = buildDiscardReasons(valid, chosen, bestCand, stageB, pace, isLastHand);
@@ -891,13 +932,21 @@ export function recommendRoundActionWithTelemetry(input: RoundInput): {
 
   // No discard candidate beat playing (priority <= 0) -> play now preserving resources.
   const jokerCredits = scoringCreditJokerIndices(chosen, stageB);
-  const primary = explainDiscardResourceSaved(
-    `Juega ${HAND_LABEL_ES[chosen.handId]} (${formatPointsEs(chosen.score)} frente a cuota ${formatPointsEs(pace)}): descartar pierde más valor o recursos de lo que compensa.`,
-    chosen.indices,
-    jokerCredits.length > 0 ? jokerCredits : activeResourceJokerIndices(valid),
-  );
+  const primary = (isFragileMouthHighCard && chosen.score * valid.handsLeft >= scoreRemaining)
+    ? explainOnPace(chosen.handId, chosen.score, pace, chosen.indices, jokerCredits)
+    : explainDiscardResourceSaved(
+        `Juega ${HAND_LABEL_ES[chosen.handId]} (${formatPointsEs(chosen.score)} frente a cuota ${formatPointsEs(pace)}): descartar pierde más valor o recursos de lo que compensa.`,
+        chosen.indices,
+        jokerCredits.length > 0 ? jokerCredits : activeResourceJokerIndices(valid),
+      );
   const secondary: RoundReason[] = [];
-  if (bestCand) {
+  if (isFragileMouthHighCard && chosen.score * valid.handsLeft >= scoreRemaining) {
+    secondary.push(explainLimitedInfo(
+      `Carta alta depende de disparadores volátiles (base repetible ${formatPointsEs(mouthHighCardRepeatable!)}), pero ningún proyecto viable de descarte superó jugarla en La Boca.`,
+      chosen.indices,
+    ));
+  }
+  if (bestCand && secondary.length < 2) {
     const resSec = buildResourcePreservedSecondary(valid, bestCand.indices.length);
     if (resSec) secondary.push(resSec);
   }

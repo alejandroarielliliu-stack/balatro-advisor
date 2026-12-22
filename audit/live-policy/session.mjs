@@ -143,7 +143,7 @@ async function advanceRound(rpc,log,tracker,visible) {
     let decision;
     if (before.state==='SELECTING_HAND') {
       mouthLock = observedMouthLock(before, mouthLock);
-      decision = chooseHand(before,adaptLiveState(before,seen),mouthLock,roundBelief.getDrawBelief());
+      decision = chooseHand(before,adaptLiveState(before,seen),mouthLock,roundBelief.getDrawBelief(),roundBelief.getJokerBelief());
       if (decision.mode!=='visible-score' && decision.mode!=='pilot-efhiii') return {...current,handForReview:decision};
     }
     else if (before.state==='ROUND_EVAL') decision = {method:'cash_out',reason:'Cobro la ciega ya superada.'};

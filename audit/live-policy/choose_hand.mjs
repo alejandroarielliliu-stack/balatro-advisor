@@ -17,6 +17,6 @@ export function pilotEstimateScore(selected, held, visible, boss, roster, mouthL
 }
 
 /** Select one legal in-round RPC command (`play` or `discard`) via P1 round-engine. */
-export function chooseHand(visible, adapted, previousMouthLock, drawBelief) {
-  return chooseHandViaP1(visible, adapted, previousMouthLock, drawBelief);
+export function chooseHand(visible, adapted, previousMouthLock, drawBelief, jokerBelief) {
+  return chooseHandViaP1(visible, adapted, previousMouthLock, drawBelief, jokerBelief);
 }

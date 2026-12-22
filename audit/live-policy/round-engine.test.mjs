@@ -7,6 +7,7 @@ import { adaptLiveState, visibleState } from './advice.mjs';
 import { chooseHand, observedMouthLock } from './choose_hand.mjs';
 import { planInRoundScoringConsumable } from './consumables.mjs';
 import { buildRoundInput } from './round-adapter.mjs';
+import { createRoundBeliefTracker } from './round-belief.mjs';
 import { recommendRoundAction, recommendRoundActionWithTelemetry } from './round-engine/recommend.ts';
 import { validateRoundInput } from './round-engine/contract.ts';
 import { HAND_BASES } from '../../dist/src/catalog/initial.js';
@@ -613,4 +614,429 @@ test('Legalidad 3D y compatibilidad: Psychic, Eye, Water, Cerulean Bell forcedIn
   assert.throws(() => validateRoundInput({ ...baseValid, handsLeft: 0 }), /handsLeft/);
   assert.throws(() => validateRoundInput({ ...baseValid, hand: [] }), /al menos una carta/);
   assert.throws(() => validateRoundInput({ ...baseValid, drawBelief: { kind: 'exact', pool: [], drawCount: 1 } }), /sum\(pool\)/);
+  assert.throws(() => validateRoundInput({
+    ...baseValid,
+    jokers: [null, null],
+    jokerBelief: { kind: 'unordered_multiset', jokers: [{ catalogId: 'ramen', edition: 'base', debuffed: false, sellValue: 3, counters: { x100: 200 }, targetSuit: null, targetRank: null, targetHand: null }] },
+  }), /jokerBelief\.jokers\.length/);
+});
+
+test('Paso 2A Amber Acorn: estimación H1 con multiconjunto sin orden, invarianza metamórfica ante permutaciones de visible.jokers.cards y scoreKind estimate', () => {
+  const preJokers = [
+    { id: 1, key: 'j_baseball', value: { effect: 'Uncommon Jokers each give X1.5 Mult' }, modifier: {}, state: {}, cost: { sell: 4 } },
+    { id: 2, key: 'j_trousers', value: { effect: 'Gains +2 Mult if played hand contains a Two Pair (Currently +28 Mult)' }, modifier: {}, state: {}, cost: { sell: 3 } },
+    { id: 3, key: 'j_blackboard', value: { effect: 'X3 Mult if all cards held in hand are Spades or Clubs' }, modifier: {}, state: {}, cost: { sell: 3 } },
+    { id: 4, key: 'j_constellation', value: { effect: 'Currently X1.5 Mult' }, modifier: {}, state: {}, cost: { sell: 3 } },
+    { id: 5, key: 'j_ramen', value: { effect: 'X2 Mult, loses X0.01 Mult per card discarded' }, modifier: {}, state: {}, cost: { sell: 3 } },
+  ];
+  const mkHiddenTrapJoker = id => {
+    const stub = { id, state: { hidden: true } };
+    for (const field of ['key', 'value', 'modifier', 'cost', 'label']) {
+      Object.defineProperty(stub, field, {
+        get: () => assert.fail(`Fuga H1: se leyó ${field} en comodín oculto de Amber Acorn`),
+      });
+    }
+    return stub;
+  };
+  const acornHand = [
+    mkVisCard('A', 'C', { id: 1, enh: 'MULT' }),
+    mkVisCard('K', 'S', { id: 2, enh: 'LUCKY' }),
+    mkVisCard('J', 'S', { id: 3 }),
+    mkVisCard('J', 'D', { id: 4 }),
+    mkVisCard('9', 'D', { id: 5 }),
+    mkVisCard('7', 'D', { id: 6 }),
+    mkVisCard('5', 'D', { id: 7 }),
+    mkVisCard('2', 'H', { id: 8, enh: 'GOLD' }),
+    mkVisCard('2', 'D', { id: 9 }),
+  ];
+  const acornHands = makeAllHands({ pair: { level: 9 }, two_pair: { level: 3 } });
+
+  const perms = [
+    [0, 1, 2, 3, 4],
+    [4, 3, 2, 1, 0],
+    [2, 0, 4, 1, 3],
+    [3, 4, 0, 2, 1],
+    [1, 3, 4, 0, 2],
+  ];
+
+  let baselineJson = null;
+  for (const perm of perms) {
+    const belief = createRoundBeliefTracker();
+    const selVis = {
+      state: 'BLIND_SELECT',
+      ante_num: 8,
+      round_num: 24,
+      hand: { count: 0, cards: [] },
+      jokers: { limit: 5, cards: perm.map((idx, pos) => ({ ...preJokers[idx], id: 100 + pos })) },
+      blinds: { boss: { status: 'SELECT', type: 'BOSS', name: 'Amber Acorn', score: 100000 } },
+    };
+    belief.observeBetweenRound(selVis, { knownDeckUnmodified: true });
+
+    const roundVis = mkVisState({
+      boss: 'Amber Acorn',
+      ante: 8,
+      target: 100000,
+      handsLeft: 6,
+      discardsLeft: 3,
+      hand: acornHand,
+      hands: acornHands,
+      jokers: perm.map((_, pos) => mkHiddenTrapJoker(500 + pos)),
+    });
+    belief.confirmAction({ actionId: 1, beforeVisible: selVis, decision: { method: 'select', params: {} }, afterVisible: roundVis, tracker: { knownDeckUnmodified: true } });
+
+    const jb = belief.getJokerBelief();
+    assert.equal(jb?.kind, 'unordered_multiset');
+    const ch = chooseHand(roundVis, null, undefined, belief.getDrawBelief(), jb);
+
+    // Must play on pace preserving Ramen, NEVER emit GUARANTEED_FINISH, and NEVER fabricate joker slot indices!
+    assert.equal(ch.method, 'play');
+    assert.equal(ch.decision.bestVisiblePlay.scoreKind, 'estimate');
+    assert.equal(ch.decision.evaluation, 'visible-fallback');
+    assert.notEqual(ch.decision.primaryReason.reasonCode, 'GUARANTEED_FINISH');
+    assert.deepEqual(ch.decision.primaryReason.jokerIndices, []);
+    assert.ok(ch.decision.secondaryReasons.every(r => r.jokerIndices.length === 0));
+    assert.ok(ch.limitations.some(l => /Amber Acorn/i.test(l)));
+
+    const serialized = JSON.stringify(ch.decision);
+    if (baselineJson === null) baselineJson = serialized;
+    else assert.equal(serialized, baselineJson, `Permutación ${perm.join(',')} alteró RoundDecision en Amber Acorn.`);
+  }
+
+  // Even when estimated score >= remaining target, Amber Acorn MUST NOT emit GUARANTEED_FINISH (stays estimate).
+  const lowTargetVis = mkVisState({
+    boss: 'Amber Acorn',
+    ante: 8,
+    target: 15000,
+    handsLeft: 6,
+    discardsLeft: 3,
+    hand: acornHand,
+    hands: acornHands,
+    jokers: [1, 2, 3, 4, 5].map(mkHiddenTrapJoker),
+  });
+  const bLow = createRoundBeliefTracker();
+  const selLow = {
+    state: 'BLIND_SELECT',
+    ante_num: 8,
+    round_num: 24,
+    hand: { count: 0, cards: [] },
+    jokers: { limit: 5, cards: preJokers },
+    blinds: { boss: { status: 'SELECT', type: 'BOSS', name: 'Amber Acorn', score: 15000 } },
+  };
+  bLow.observeBetweenRound(selLow, { knownDeckUnmodified: true });
+  bLow.confirmAction({ actionId: 1, beforeVisible: selLow, decision: { method: 'select', params: {} }, afterVisible: lowTargetVis, tracker: { knownDeckUnmodified: true } });
+  const chLow = chooseHand(lowTargetVis, null, undefined, bLow.getDrawBelief(), bLow.getJokerBelief());
+  assert.equal(chLow.method, 'play');
+  assert.equal(chLow.decision.bestVisiblePlay.scoreKind, 'estimate');
+  assert.notEqual(chLow.decision.primaryReason.reasonCode, 'GUARANTEED_FINISH');
+});
+
+test('Paso 2A The Mouth: evita bloqueo frágil en Carta alta inflada por triggers volátiles, pero compara honestamente y nunca fuerza descarte sin proyecto', () => {
+  const dv2at5vbJokers = [
+    { id: 1, key: 'j_ancient', value: { effect: 'Each played card with Heart suit gives X1.5 Mult when scored' }, modifier: {}, state: {}, cost: { sell: 4 } },
+    { id: 2, key: 'j_scholar', value: { effect: 'Played Aces give +20 Chips and +4 Mult when scored' }, modifier: {}, state: {}, cost: { sell: 2 } },
+    { id: 3, key: 'j_abstract', value: { effect: '+3 Mult for each Joker card (Currently +15 Mult)' }, modifier: {}, state: {}, cost: { sell: 2 } },
+    { id: 4, key: 'j_flash', value: { effect: '+2 Mult per reroll in the shop (Currently +30 Mult)' }, modifier: {}, state: {}, cost: { sell: 2 } },
+    { id: 5, key: 'j_blackboard', value: { effect: 'X3 Mult if all cards held in hand are Spades or Clubs' }, modifier: {}, state: {}, cost: { sell: 3 } },
+  ];
+
+  // 1. Regression DV2AT5VB: L1 High Card inflated to 5,508 >= 5,500 by Scholar+Glass+Blackboard with 4 Hearts & L4 Flush -> discards for Heart Flush!
+  const mouthFlushVis = mkVisState({
+    boss: 'The Mouth',
+    ante: 5,
+    target: 22000,
+    handsLeft: 4, // pace = 5,500
+    handsPlayed: 0,
+    discardsLeft: 3,
+    hands: makeAllHands({ high_card: { level: 1 }, pair: { level: 4 }, two_pair: { level: 2 }, flush: { level: 4 } }),
+    jokers: dv2at5vbJokers,
+    hand: [
+      mkVisCard('A', 'D', { id: 1, enh: 'GLASS' }),
+      mkVisCard('K', 'H', { id: 2, enh: 'MULT' }),
+      mkVisCard('J', 'H', { id: 3 }),
+      mkVisCard('10', 'H', { id: 4 }),
+      mkVisCard('8', 'H', { id: 5 }),
+      mkVisCard('6', 'S', { id: 6 }),
+      mkVisCard('5', 'S', { id: 7 }),
+      mkVisCard('3', 'S', { id: 8 }),
+    ],
+  });
+  const chFlush = chooseHand(mouthFlushVis, null);
+  assert.equal(chFlush.method, 'discard', 'No debe bloquear Carta alta L1 inflada por Glass+Blackboard teniendo proyecto de Color L4 + Ancient.');
+  assert.deepEqual(chFlush.params.cards, [0, 5, 6, 7]);
+  assert.equal(chFlush.decision.primaryReason.reasonCode, 'BOSS_RESTRICTION');
+
+  // 2. Even if volatile triggers inflate High Card past 1.5x pace (e.g. target=14,000, pace=3,500, HC=5,508 = 1.57x pace!),
+  //    reliable total = 5,508 + 3*736 = 7,716 < 14,000 -> MUST STILL NOT short-circuit onPace!
+  const mouthNo135Bypass = chooseHand({
+    ...mouthFlushVis,
+    blinds: { boss: { status: 'CURRENT', type: 'BOSS', name: 'The Mouth', score: 14000 } },
+  }, null);
+  assert.equal(mouthNo135Bypass.method, 'discard', 'No debe existir atajo >=1.35*pace que deje pasar Carta alta volátil sin respaldo repetible.');
+
+  // 3. Negative test: NO forced discard when NO viable non-High-Card project exists (rainbow garbage hand, L1 Pair/Flush < pace)!
+  const mouthNoProjectVis = mkVisState({
+    boss: 'The Mouth',
+    ante: 5,
+    target: 22000,
+    handsLeft: 4, // pace = 5,500
+    handsPlayed: 0,
+    discardsLeft: 3,
+    hands: makeAllHands({ high_card: { level: 1 }, pair: { level: 1 }, two_pair: { level: 1 }, flush: { level: 1 }, straight: { level: 1 } }),
+    jokers: [
+      { id: 2, key: 'j_scholar', value: { effect: 'Played Aces give +20 Chips and +4 Mult when scored' }, modifier: {}, state: {}, cost: { sell: 2 } },
+      { id: 3, key: 'j_abstract', value: { effect: '+3 Mult for each Joker card (Currently +12 Mult)' }, modifier: {}, state: {}, cost: { sell: 2 } },
+      { id: 4, key: 'j_flash', value: { effect: '+2 Mult per reroll in the shop (Currently +30 Mult)' }, modifier: {}, state: {}, cost: { sell: 2 } },
+      { id: 5, key: 'j_blackboard', value: { effect: 'X3 Mult if all cards held in hand are Spades or Clubs' }, modifier: {}, state: {}, cost: { sell: 3 } },
+    ],
+    hand: [
+      mkVisCard('A', 'D', { id: 1, enh: 'GLASS' }),
+      mkVisCard('K', 'H', { id: 2 }),
+      mkVisCard('10', 'D', { id: 3 }),
+      mkVisCard('8', 'H', { id: 4 }),
+      mkVisCard('6', 'C', { id: 5 }),
+      mkVisCard('4', 'S', { id: 6 }),
+      mkVisCard('3', 'C', { id: 7 }),
+      mkVisCard('2', 'S', { id: 8 }),
+    ],
+  });
+  const chNoProj = chooseHand(mouthNoProjectVis, null);
+  assert.equal(chNoProj.method, 'play', 'Sin ningún proyecto viable no-High-Card debe jugar Carta alta en vez de forzar un descarte ciego.');
+  assert.equal(chNoProj.best.hand, 'high_card');
+
+  // 4. Non-fragile High Card build (unconditional Stuntman + Green + Cavendish + L6 High Card): keeps ON_PACE and plays immediately!
+  const mouthRealHC = mkVisState({
+    boss: 'The Mouth',
+    ante: 5,
+    target: 40000, // pace = 10,000; score = 25,596 (< 40,000, >= 10,000, repeatable = 25,596)
+    handsLeft: 4,
+    handsPlayed: 0,
+    discardsLeft: 3,
+    hands: makeAllHands({ high_card: { level: 6 }, flush: { level: 4 } }),
+    jokers: [
+      { id: 1, key: 'j_stuntman', value: { effect: '+250 Chips, -2 hand size' }, modifier: {}, state: {}, cost: { sell: 4 } },
+      { id: 2, key: 'j_green_joker', value: { effect: '+1 Mult per hand played, -1 Mult per discard (Currently +20 Mult)' }, modifier: {}, state: {}, cost: { sell: 3 } },
+      { id: 3, key: 'j_cavendish', value: { effect: 'X3 Mult' }, modifier: {}, state: {}, cost: { sell: 3 } },
+    ],
+    hand: [
+      mkVisCard('A', 'H', { id: 1 }),
+      mkVisCard('K', 'H', { id: 2 }),
+      mkVisCard('J', 'H', { id: 3 }),
+      mkVisCard('9', 'H', { id: 4 }),
+      mkVisCard('5', 'S', { id: 5 }),
+      mkVisCard('3', 'C', { id: 6 }),
+    ],
+  });
+  const chRealHC = chooseHand(mouthRealHC, null);
+  assert.equal(chRealHC.method, 'play', 'Una build real de Carta alta repetible debe mantenerse en ON_PACE.');
+  assert.equal(chRealHC.best.hand, 'high_card');
+  assert.equal(chRealHC.decision.primaryReason.reasonCode, 'ON_PACE');
+
+  // 5. Sustainable Pair beats higher-scoring fragile High Card in mouthOpeningPool!
+  const mouthPairBeatsFragileHC = mkVisState({
+    boss: 'The Mouth',
+    ante: 5,
+    target: 14000, // pace = 3,500
+    handsLeft: 4,
+    handsPlayed: 0,
+    discardsLeft: 3,
+    hands: makeAllHands({ high_card: { level: 1 }, pair: { level: 5 } }),
+    jokers: [
+      { id: 1, key: 'j_abstract', value: { effect: '+3 Mult for each Joker card (Currently +9 Mult)' }, modifier: {}, state: {}, cost: { sell: 2 } },
+      { id: 2, key: 'j_flash', value: { effect: '+2 Mult per reroll in the shop (Currently +30 Mult)' }, modifier: {}, state: {}, cost: { sell: 2 } },
+      { id: 3, key: 'j_blackboard', value: { effect: 'X3 Mult if all cards held in hand are Spades or Clubs' }, modifier: {}, state: {}, cost: { sell: 3 } },
+    ],
+    hand: [
+      mkVisCard('A', 'D', { id: 1, enh: 'GLASS' }), // Glass+Blackboard HC ~4,500 (fragile: repeatable ~640)
+      mkVisCard('K', 'H', { id: 2 }),
+      mkVisCard('K', 'D', { id: 3 }), // Pair L5: (70+20)*(6+9+30) = 4,050 >= 3,500 (sustainable!)
+      mkVisCard('7', 'H', { id: 4 }),
+      mkVisCard('5', 'D', { id: 5 }),
+      mkVisCard('6', 'S', { id: 6 }),
+      mkVisCard('4', 'S', { id: 7 }),
+      mkVisCard('2', 'C', { id: 8 }),
+    ],
+  });
+  const chPairOverFragile = chooseHand(mouthPairBeatsFragileHC, null);
+  assert.equal(chPairOverFragile.method, 'play');
+  assert.equal(chPairOverFragile.best.hand, 'pair', 'Una Pareja sostenible sobre cuota debe ganar a Carta alta frágil en La Boca.');
+
+  // 6. Lethal 1-shot High Card (score >= target) still plays immediately as GUARANTEED_FINISH!
+  const chLethalHC = chooseHand({
+    ...mouthFlushVis,
+    blinds: { boss: { status: 'CURRENT', type: 'BOSS', name: 'The Mouth', score: 5000 } },
+  }, null);
+  assert.equal(chLethalHC.method, 'play');
+  assert.equal(chLethalHC.decision.primaryReason.reasonCode, 'GUARANTEED_FINISH');
+});
+
+test('Paso 2A.1: estimatedFinishes prioriza mayor puntuación en scoreKind estimate (Amber Acorn) y mouthLock bloqueado conserva proyecto más cercano en D>0 y D=0', () => {
+  const mkHidden = id => ({ id, state: { hidden: true } });
+
+  // 1. Amber Acorn final hand (DV2AQRM7 #232 shape): 2-card Pair without Blackboard (~25k est >= 16k need)
+  //    MUST NOT beat 4-card Pair activating Blackboard (~66k est) on scoreKind='estimate'!
+  const acornFinalPre = [
+    { id: 1, key: 'j_baseball', value: { effect: 'Uncommon Jokers each give X1.5 Mult' }, modifier: {}, state: {}, cost: { sell: 4 } },
+    { id: 2, key: 'j_trousers', value: { effect: 'Gains +2 Mult if played hand contains a Two Pair (Currently +28 Mult)' }, modifier: {}, state: {}, cost: { sell: 3 } },
+    { id: 3, key: 'j_blackboard', value: { effect: 'X3 Mult if all cards held in hand are Spades or Clubs' }, modifier: {}, state: {}, cost: { sell: 3 } },
+    { id: 4, key: 'j_constellation', value: { effect: 'Currently X1.5 Mult' }, modifier: {}, state: {}, cost: { sell: 3 } },
+    { id: 5, key: 'j_ramen', value: { effect: 'X2 Mult, loses X0.01 Mult per card discarded' }, modifier: {}, state: {}, cost: { sell: 3 } },
+  ];
+  const bAcorn = createRoundBeliefTracker();
+  const selAcorn = {
+    state: 'BLIND_SELECT', ante_num: 8, round_num: 23,
+    hand: { count: 0, cards: [] },
+    jokers: { limit: 5, cards: acornFinalPre },
+    blinds: { boss: { status: 'SELECT', type: 'BOSS', name: 'Amber Acorn', score: 100000 } },
+  };
+  const acornFinalVis = mkVisState({
+    boss: 'Amber Acorn', ante: 8, target: 100000, chips: 83986, // need = 16,014
+    handsLeft: 1, handsPlayed: 5, discardsLeft: 3,
+    hands: makeAllHands({ pair: { level: 5 }, two_pair: { level: 3 } }),
+    jokers: [1, 2, 3, 4, 5].map(mkHidden),
+    hand: [
+      mkVisCard('K', 'C', { id: 1, enh: 'BONUS' }),
+      mkVisCard('Q', 'H', { id: 2, enh: 'BONUS' }),
+      mkVisCard('J', 'C', { id: 3 }),
+      mkVisCard('10', 'S', { id: 4 }),
+      mkVisCard('10', 'D', { id: 5 }),
+      mkVisCard('5', 'H', { id: 6 }),
+      mkVisCard('4', 'C', { id: 7, enh: 'GOLD' }),
+      mkVisCard('2', 'S', { id: 8 }),
+      mkVisCard('2', 'C', { id: 9 }),
+    ],
+  });
+  bAcorn.observeBetweenRound(selAcorn, { knownDeckUnmodified: true });
+  bAcorn.confirmAction({ actionId: 1, beforeVisible: selAcorn, decision: { method: 'select', params: {} }, afterVisible: acornFinalVis, tracker: { knownDeckUnmodified: true } });
+  const chAcornFinal = chooseHand(acornFinalVis, null, undefined, bAcorn.getDrawBelief(), bAcorn.getJokerBelief());
+  assert.equal(chAcornFinal.method, 'play');
+  assert.equal(chAcornFinal.decision.bestVisiblePlay.scoreKind, 'estimate');
+  assert.deepEqual(chAcornFinal.params.cards, [1, 3, 4, 5], 'En estimate debe activar Blackboard ([1,3,4,5]) y preservar 4C[GOLD], nunca acortar a [3,4].');
+  assert.ok(chAcornFinal.best.score > 50000);
+
+  // 2. Amber Acorn final hand with Raised Fist (DV2A6ZRZ #251 shape): 5-card Pair lifting lowest held card
+  //    (~21k est) MUST beat 3-card Pair (~15.8k est >= 13.2k need).
+  const zrzPre = [
+    { id: 1, key: 'j_blue_joker', value: { effect: '+2 Chips for each remaining card in deck (Currently +104 Chips)' }, modifier: {}, state: {}, cost: { sell: 3 } },
+    { id: 2, key: 'j_raised_fist', value: { effect: 'Adds double the rank of lowest ranked card held in hand to Mult' }, modifier: {}, state: {}, cost: { sell: 3 } },
+    { id: 3, key: 'j_abstract', value: { effect: '+3 Mult for each Joker card (Currently +15 Mult)' }, modifier: {}, state: {}, cost: { sell: 2 } },
+    { id: 4, key: 'j_mystic_summit', value: { effect: '+15 Mult when 0 discards remaining' }, modifier: {}, state: {}, cost: { sell: 2 } },
+    { id: 5, key: 'j_blackboard', value: { effect: 'X3 Mult if all cards held in hand are Spades or Clubs' }, modifier: {}, state: {}, cost: { sell: 3 } },
+  ];
+  const bZrz = createRoundBeliefTracker();
+  const selZrz = {
+    state: 'BLIND_SELECT', ante_num: 8, round_num: 25,
+    hand: { count: 0, cards: [] },
+    jokers: { limit: 5, cards: zrzPre },
+    blinds: { boss: { status: 'SELECT', type: 'BOSS', name: 'Amber Acorn', score: 100000 } },
+  };
+  const zrzFinalVis = mkVisState({
+    boss: 'Amber Acorn', ante: 8, target: 100000, chips: 86817, // need = 13,183
+    handsLeft: 1, handsPlayed: 4, discardsLeft: 0, discardsUsed: 3,
+    hands: makeAllHands({ pair: { level: 6 }, straight: { level: 3 } }),
+    jokers: [1, 2, 3, 4, 5].map(mkHidden),
+    hand: [
+      mkVisCard('K', 'S', { id: 1, enh: 'LUCKY' }),
+      mkVisCard('K', 'C', { id: 2 }),
+      mkVisCard('Q', 'S', { id: 3, enh: 'LUCKY' }),
+      mkVisCard('J', 'S', { id: 4 }),
+      mkVisCard('J', 'D', { id: 5 }),
+      mkVisCard('5', 'C', { id: 6 }),
+      mkVisCard('4', 'C', { id: 7 }),
+      mkVisCard('2', 'D', { id: 8 }),
+    ],
+  });
+  bZrz.observeBetweenRound(selZrz, { knownDeckUnmodified: true });
+  bZrz.confirmAction({ actionId: 1, beforeVisible: selZrz, decision: { method: 'select', params: {} }, afterVisible: zrzFinalVis, tracker: { knownDeckUnmodified: true } });
+  const chZrzFinal = chooseHand(zrzFinalVis, null, undefined, bZrz.getDrawBelief(), bZrz.getJokerBelief());
+  assert.equal(chZrzFinal.method, 'play');
+  assert.deepEqual(chZrzFinal.params.cards, [3, 4, 5, 6, 7], 'Debe maximizar Raised Fist jugando 5 cartas ([3,4,5,6,7]) en estimate.');
+
+  // 3. The Mouth active lock = Flush with allowedRows.length === 0 and D > 0 (DV2AT5VB #156):
+  //    4 Diamonds vs 3 Spades -> MUST keep the 4 Diamonds ([0,2,4,7]) and discard [1,3,5,6], NEVER discard 5 cards breaking the 4-flush!
+  const mouthFlushLockedD2 = mkVisState({
+    boss: 'The Mouth', ante: 5, target: 22000, chips: 18308,
+    handsLeft: 3, handsPlayed: 1, discardsLeft: 2, discardsUsed: 1,
+    hands: makeAllHands({ flush: { level: 4, played_this_round: 1 } }),
+    hand: [
+      mkVisCard('Q', 'D', { id: 1 }),
+      mkVisCard('J', 'S', { id: 2 }),
+      mkVisCard('10', 'D', { id: 3 }),
+      mkVisCard('9', 'S', { id: 4 }),
+      mkVisCard('8', 'D', { id: 5 }),
+      mkVisCard('6', 'H', { id: 6 }),
+      mkVisCard('4', 'S', { id: 7 }),
+      mkVisCard('3', 'D', { id: 8 }),
+    ],
+  });
+  const chMouthD2 = chooseHand(mouthFlushLockedD2, null, 'Flush');
+  assert.equal(chMouthD2.method, 'discard');
+  assert.deepEqual(chMouthD2.params.cards, [1, 3, 5, 6], 'Con mouthLock=Flush y D>0 debe conservar los 4 Diamantes y descartar [1,3,5,6].');
+
+  // 4. The Mouth active lock = Flush with allowedRows.length === 0 and D === 0 (DV2AT5VB #158 cycle play):
+  //    4 Clubs ([2,3,5,7]) -> MUST play the 4 non-Clubs ([0,1,4,6]) to cycle without throwing away the 4 Clubs!
+  const mouthFlushLockedD0 = mkVisState({
+    boss: 'The Mouth', ante: 5, target: 22000, chips: 18308,
+    handsLeft: 3, handsPlayed: 1, discardsLeft: 0, discardsUsed: 3,
+    hands: makeAllHands({ flush: { level: 4, played_this_round: 1 } }),
+    hand: [
+      mkVisCard('J', 'D', { id: 1 }),
+      mkVisCard('10', 'S', { id: 2 }),
+      mkVisCard('9', 'C', { id: 3 }),
+      mkVisCard('8', 'C', { id: 4 }),
+      mkVisCard('7', 'H', { id: 5 }),
+      mkVisCard('5', 'C', { id: 6 }),
+      mkVisCard('4', 'D', { id: 7 }),
+      mkVisCard('2', 'C', { id: 8 }),
+    ],
+  });
+  const chMouthD0 = chooseHand(mouthFlushLockedD0, null, 'Flush');
+  assert.equal(chMouthD0.method, 'play');
+  assert.deepEqual(chMouthD0.params.cards, [0, 1, 4, 6], 'Con mouthLock=Flush y D=0 debe conservar los 4 Tréboles y ciclar [0,1,4,6].');
+
+  // 5. The Mouth active lock = Flush tie-break by exact drawBelief knownOuts: 4 Diamonds (6 outs) beats 4 Clubs (1 out).
+  const tieFlushVis = mkVisState({
+    boss: 'The Mouth', ante: 5, target: 22000, chips: 18308,
+    handsLeft: 3, handsPlayed: 1, discardsLeft: 2, discardsUsed: 1,
+    hands: makeAllHands({ flush: { level: 4, played_this_round: 1 } }),
+    hand: [
+      mkVisCard('Q', 'D', { id: 1 }), mkVisCard('9', 'D', { id: 2 }),
+      mkVisCard('6', 'D', { id: 3 }), mkVisCard('3', 'D', { id: 4 }),
+      mkVisCard('K', 'C', { id: 5 }), mkVisCard('8', 'C', { id: 6 }),
+      mkVisCard('5', 'C', { id: 7 }), mkVisCard('2', 'C', { id: 8 }),
+    ],
+  });
+  const exactPoolMoreDiamonds = {
+    kind: 'exact',
+    drawCount: 7,
+    pool: [
+      { card: { rank: 'A', suit: 'D', enhancement: 'none', edition: 'base', seal: 'none', extraChips: 0 }, count: 6 },
+      { card: { rank: 'A', suit: 'C', enhancement: 'none', edition: 'base', seal: 'none', extraChips: 0 }, count: 1 },
+    ],
+  };
+  const chMouthOuts = chooseHand(tieFlushVis, null, 'Flush', exactPoolMoreDiamonds);
+  assert.equal(chMouthOuts.method, 'discard');
+  assert.deepEqual(chMouthOuts.params.cards, [4, 5, 6, 7], 'En empate 4-vs-4 de Color debe conservar el palo con más salidas conocidas (Diamantes).');
+
+  // 6. Generalization: The Mouth active lock = Straight with 4-card straight (6,7,8,9) keeps [6,7,8,9] in both D>0 and D=0!
+  const mouthStraightVis = mkVisState({
+    boss: 'The Mouth', ante: 4, target: 12000, chips: 6000,
+    handsLeft: 3, handsPlayed: 1, discardsLeft: 1, discardsUsed: 2,
+    hands: makeAllHands({ straight: { level: 3, played_this_round: 1 } }),
+    hand: [
+      mkVisCard('K', 'S', { id: 1 }),
+      mkVisCard('9', 'H', { id: 2 }),
+      mkVisCard('8', 'D', { id: 3 }),
+      mkVisCard('7', 'C', { id: 4 }),
+      mkVisCard('6', 'S', { id: 5 }),
+      mkVisCard('3', 'H', { id: 6 }),
+      mkVisCard('2', 'D', { id: 7 }),
+      mkVisCard('2', 'C', { id: 8 }),
+    ],
+  });
+  const chStraightD1 = chooseHand(mouthStraightVis, null, 'Straight');
+  assert.equal(chStraightD1.method, 'discard');
+  assert.deepEqual(chStraightD1.params.cards, [0, 5, 6, 7], 'Con mouthLock=Straight debe conservar la escalera de 4 cartas (9,8,7,6).');
+  const chStraightD0 = chooseHand({ ...mouthStraightVis, round: { ...mouthStraightVis.round, discards_left: 0, discards_used: 3 } }, null, 'Straight');
+  assert.equal(chStraightD0.method, 'play');
+  assert.deepEqual(chStraightD0.params.cards, [0, 5, 6, 7], 'Con mouthLock=Straight y D=0 debe conservar (9,8,7,6) al ciclar.');
 });

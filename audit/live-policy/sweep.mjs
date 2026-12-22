@@ -783,7 +783,7 @@ async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stake, outD
         }
       }
       const { result: ch, timing: pilotTiming } = chooseHandWithExternalTiming(
-        vis, adapted, mouthLock, roundBelief.getDrawBelief(),
+        vis, adapted, mouthLock, roundBelief.getDrawBelief(), roundBelief.getJokerBelief(),
       );
       if (roundConsUses < 6) {
         const scoringUse = planInRoundScoringConsumable(vis, ch);

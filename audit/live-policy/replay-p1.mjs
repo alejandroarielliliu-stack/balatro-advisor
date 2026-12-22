@@ -100,13 +100,14 @@ export function runBlockBReplay() {
         try { adapted = adaptLiveState(vis, row.tracker); } catch { /* clean fallback */ }
         mouthLock = observedMouthLock(vis, mouthLock);
         const drawBelief = belief.getDrawBelief();
+        const jokerBelief = belief.getJokerBelief();
 
         // Check reproducibility: two pure calls produce identical JSON.
-        const pure1 = chooseHand(vis, adapted, mouthLock, drawBelief);
-        const pure2 = chooseHand(vis, adapted, mouthLock, drawBelief);
+        const pure1 = chooseHand(vis, adapted, mouthLock, drawBelief, jokerBelief);
+        const pure2 = chooseHand(vis, adapted, mouthLock, drawBelief, jokerBelief);
         assert.equal(JSON.stringify(pure1.decision), JSON.stringify(pure2.decision), `No determinista en ${spec.seed}#${row.id}`);
 
-        const { result: p1, timing } = chooseHandWithExternalTiming(vis, adapted, mouthLock, drawBelief);
+        const { result: p1, timing } = chooseHandWithExternalTiming(vis, adapted, mouthLock, drawBelief, jokerBelief);
         assertLegalDecision(vis, p1);
         assert.equal(p1.telemetry.scoreHandCalls, 0, 'scoreHandCalls debe ser 0 en vivo');
         assert.equal(p1.telemetry.stageBEvaluations, 0, 'stageBEvaluations debe ser 0');
