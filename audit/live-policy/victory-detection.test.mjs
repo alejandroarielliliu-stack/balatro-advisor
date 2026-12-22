@@ -14,7 +14,16 @@ import {
   loadPolicyRuns,
   comparePairedRuns,
   renderComparisonMarkdown,
+  classifyDefeat,
+  summarizeLossAutopsy,
+  autopsyPolicyDirectory,
+  renderAutopsyMarkdown,
 } from '../competition/compare-policies.mjs';
+import {
+  assertNoH1OrSeedLeak,
+  sanitizeShopExitCase,
+  extractShopExitCases,
+} from './replay-shop.mjs';
 
 test('BUG-BALATROBOT-A8-WON-FLAG: GAME_OVER en Jefe de Ante 8 con visible.won=true y chips<target se registra como derrota', () => {
   // Exact shape emitted by BalatroBot on Violet Vessel (DV2AJ1E7) and Verdant Leaf (VL5AEM7D) A8 Boss losses.
@@ -195,6 +204,154 @@ test('compare-policies.mjs filtra falsas victorias A8 tanto en diarios historico
     assert.match(md, /1\/2 \(50\.0 %\)/);
     assert.match(md, /2\/2 \(100\.0 %\)/);
     assert.match(md, /1 falsas A8 filtradas/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Autopsia automática en compare-policies.mjs clasifica deterministamente las 7 etiquetas y recupera jokers previos a Amber Acorn', () => {
+  const verdantLoss = classifyDefeat({
+    seed: 'TEST0001', outcome: 'lost', finalAnte: 8, finalMoney: 4,
+    fatalBlindName: 'Verdant Leaf', soldInFatalBlind: false,
+    finalJokers: ['j_photograph', 'j_joker', 'j_misprint', 'j_sly', 'j_banner'],
+    lastFastMcWin: 0.25,
+  });
+  assert.deepEqual(verdantLoss.tags, ['VERDANT_LEAF_UNSOLD', 'SLOT_LOCK_5_5', 'LOW_XMULT']);
+
+  const soldVerdant = classifyDefeat({
+    seed: 'TEST0002', outcome: 'lost', finalAnte: 8, finalMoney: 35,
+    fatalBlindName: 'Verdant Leaf', soldInFatalBlind: true,
+    finalJokers: ['j_photograph', 'j_constellation', 'j_ramen', 'j_card_sharp'],
+    lastFastMcWin: 0.85,
+  });
+  assert.deepEqual(soldVerdant.tags, ['CASH_HOARDING', 'ORACLE_GAP']);
+
+  const earlyLoss = classifyDefeat({
+    seed: 'TEST0003', outcome: 'lost', finalAnte: 2, finalMoney: 5,
+    fatalBlindName: 'Small Blind', finalJokers: ['j_mail'], lastFastMcWin: 0.75,
+  });
+  assert.deepEqual(earlyLoss.tags, ['EARLY_A1_A3', 'ORACLE_GAP']);
+
+  const wallLoss = classifyDefeat({
+    seed: 'TEST0004', outcome: 'lost', finalAnte: 5, finalMoney: 32,
+    fatalBlindName: 'The Wall',
+    finalJokers: ['j_square', 'j_crazy', 'j_jolly', 'j_abstract', 'j_banner'],
+    lastFastMcWin: 0,
+  });
+  assert.deepEqual(wallLoss.tags, ['SLOT_LOCK_5_5', 'LOW_XMULT', 'CASH_HOARDING', 'BOSS_WALL_OX_ACORN']);
+
+  assert.equal(classifyDefeat({ seed: 'WIN0001', outcome: 'won', finalAnte: 9 }), null);
+
+  // Disk-level Amber Acorn pre-hidden joker recovery + autopsyPolicyDirectory
+  const root = mkdtempSync(join(tmpdir(), 'balatro-autopsy-'));
+  try {
+    const runDir = join(root, 'p1', 'sweep-01-TESTACRN');
+    mkdirSync(runDir, { recursive: true });
+    writeFileSync(join(runDir, 'sweep-summary.json'), JSON.stringify({
+      runId: 'sweep-01-TESTACRN', seed: 'TESTACRN', outcome: 'won', finalAnte: 8, finalRound: 24,
+      finalMoney: 10, anomalyCounts: {}, anomalies: [],
+    }));
+    writeFileSync(join(runDir, 'journal.jsonl'), [
+      JSON.stringify({ type: 'shop_advice', elapsedMs: 14, shadow: { selectiveSim: { baseWinRate: 0.8438 } } }),
+      JSON.stringify({
+        type: 'applied', id: 200,
+        visible: {
+          state: 'SHOP', ante_num: 8, round_num: 23, won: false, money: 10,
+          jokers: { limit: 5, cards: [{ key: 'j_banner' }, { key: 'j_supernova' }, { key: 'j_abstract' }, { key: 'j_splash' }, { key: 'j_blackboard' }] },
+        },
+      }),
+      JSON.stringify({
+        type: 'applied', id: 210,
+        visible: {
+          state: 'GAME_OVER', ante_num: 8, round_num: 24, won: true, money: 10,
+          round: { chips: 91205 },
+          jokers: { limit: 5, cards: [{ state: { hidden: true } }, { state: { hidden: true } }, { state: { hidden: true } }, { state: { hidden: true } }, { state: { hidden: true } }] },
+          blinds: { boss: { name: 'Amber Acorn', status: 'CURRENT', score: 100000 } },
+        },
+      }),
+    ].join('\n') + '\n');
+
+    const report = autopsyPolicyDirectory(root);
+    assert.equal(report.wins, 0);
+    assert.equal(report.falseWinsFiltered, 1);
+    assert.equal(report.lossAutopsy.totalLosses, 1);
+    assert.equal(report.lossAutopsy.tagCounts.SLOT_LOCK_5_5, 1);
+    assert.equal(report.lossAutopsy.tagCounts.LOW_XMULT, 1);
+    assert.equal(report.lossAutopsy.tagCounts.ORACLE_GAP, 1);
+    assert.equal(report.lossAutopsy.tagCounts.BOSS_WALL_OX_ACORN, 1);
+    assert.equal(report.lossAutopsy.defeats[0].xMultCount, 1);
+    const md = renderAutopsyMarkdown(report);
+    assert.match(md, /SLOT_LOCK_5_5/);
+    assert.match(md, /BOSS_WALL_OX_ACORN/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('replay-shop.mjs sanitiza estados de salida de tienda sin fugas H1 ni de semilla y extrae solo derrotas Ante 4-8', () => {
+  const root = mkdtempSync(join(tmpdir(), 'balatro-replay-shop-'));
+  try {
+    const d1 = join(root, 'p1', 'sweep-01-VL5A9999');
+    const dEarly = join(root, 'p1', 'sweep-02-VL5A8888');
+    mkdirSync(d1, { recursive: true });
+    mkdirSync(dEarly, { recursive: true });
+
+    writeFileSync(join(dEarly, 'sweep-summary.json'), JSON.stringify({
+      runId: 'sweep-02-VL5A8888', seed: 'VL5A8888', outcome: 'lost', finalAnte: 2, finalRound: 5,
+    }));
+    writeFileSync(join(dEarly, 'journal.jsonl'), JSON.stringify({
+      type: 'applied', id: 1, visible: { state: 'GAME_OVER', ante_num: 2, won: false },
+    }) + '\n');
+
+    writeFileSync(join(d1, 'sweep-summary.json'), JSON.stringify({
+      runId: 'sweep-01-VL5A9999', seed: 'VL5A9999', outcome: 'lost', finalAnte: 6, finalRound: 17,
+    }));
+    const shopVisible = {
+      state: 'SHOP', ante_num: 5, round_num: 16, won: false, money: 34, deck: 'BLUE', stake: 'WHITE',
+      round: { hands_left: 5, discards_left: 3, reroll_cost: 5, chips: 0 },
+      hand: { count: 0, limit: 8, cards: [] },
+      jokers: { limit: 5, count: 5, cards: [
+        { id: 1, key: 'j_jolly', cost: { sell: 2 } },
+        { id: 2, key: 'j_sly', cost: { sell: 2 } },
+        { id: 3, key: 'j_banner', cost: { sell: 2 } },
+        { id: 4, key: 'j_mail', cost: { sell: 2 } },
+        { id: 5, key: 'j_misprint', cost: { sell: 2 } },
+      ] },
+      consumables: { limit: 2, count: 0, cards: [] },
+      shop: { cards: [{ id: 10, key: 'j_ramen', set: 'JOKER', cost: { buy: 6 } }] },
+      vouchers: { cards: [] },
+      packs: { cards: [] },
+      used_vouchers: {},
+      blinds: { boss: { name: 'The Wall', status: 'UPCOMING', score: 80000 } },
+      hands: { Pair: { chips: 10, mult: 2, level: 1, played: 5, played_this_round: 0 } },
+      seed: 'VL5A9999', // must be stripped by visibleState
+    };
+    writeFileSync(join(d1, 'journal.jsonl'), [
+      JSON.stringify({
+        type: 'intent', id: 50, origin: 'sweep_policy',
+        visible: shopVisible,
+        tracker: { runId: 'sweep-01-VL5A9999', revision: 49, lastCleared: { ante: 5, kind: 'big' }, knownDeckUnmodified: true },
+        decision: { method: 'next_round', params: {} },
+      }),
+      JSON.stringify({
+        type: 'applied', id: 60,
+        visible: { state: 'GAME_OVER', ante_num: 6, round_num: 17, won: false, round: { chips: 20000 }, blinds: { boss: { name: 'The Wall', status: 'CURRENT', score: 80000 } } },
+      }),
+    ].join('\n') + '\n');
+
+    const extracted = extractShopExitCases(root, { minAnte: 4 });
+    assert.equal(extracted.defeatsIncluded, 1);
+    assert.equal(extracted.totalCases, 1);
+    assert.equal(extracted.fatalExitCases, 1);
+    const c = extracted.cases[0];
+    assert.equal(c.tracker.runId, 'shop-a48-001');
+    assert.equal(c.context.isSlotLock55, true);
+    assert.equal(c.context.hasAffordableXMultInShop, true);
+    assert.equal(c.context.hasDeadCash30, true);
+    assert.equal(c.context.isPreBoss, true);
+    assert.equal(c.context.upcomingBoss, 'The Wall');
+    assert.equal(assertNoH1OrSeedLeak({ visible: c.visible, tracker: c.tracker }, 'VL5A9999'), true);
+    assert.throws(() => assertNoH1OrSeedLeak({ visible: c.visible, tracker: { runId: 'sweep-01-VL5A9999' } }, 'VL5A9999'));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

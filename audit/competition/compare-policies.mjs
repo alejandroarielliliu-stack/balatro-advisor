@@ -13,6 +13,27 @@ import { parseArgs } from 'node:util';
 import { DEFAULT_SPLITS_PATH, loadSeedSplits, resolveSeedSplit } from '../decision-bank/seed-splits.mjs';
 import { isTrueVictoryState } from '../live-policy/sweep.mjs';
 
+export const XMULT_JOKERS = new Set([
+  'j_joker_stencil', 'j_stencil', 'j_loyalty_card', 'j_steel_joker', 'j_blackboard',
+  'j_constellation', 'j_cavendish', 'j_card_sharp', 'j_madness', 'j_vampire', 'j_hologram',
+  'j_baron', 'j_obelisk', 'j_photograph', 'j_lucky_cat', 'j_baseball', 'j_ancient', 'j_ramen',
+  'j_campfire', 'j_acrobat', 'j_throwback', 'j_bloodstone', 'j_glass', 'j_flower_pot', 'j_idol',
+  'j_seeing_double', 'j_hit_the_road', 'j_duo', 'j_trio', 'j_family', 'j_order', 'j_tribe',
+  'j_drivers_license', 'j_canio', 'j_triboulet', 'j_yorick',
+]);
+
+export const BOSS_WALL_OX_ACORN_NAMES = new Set(['The Wall', 'The Ox', 'Amber Acorn']);
+
+export const DEFEAT_AUTOPSY_TAGS = [
+  'VERDANT_LEAF_UNSOLD',
+  'SLOT_LOCK_5_5',
+  'LOW_XMULT',
+  'CASH_HOARDING',
+  'ORACLE_GAP',
+  'BOSS_WALL_OX_ACORN',
+  'EARLY_A1_A3',
+];
+
 function mulberry32(seed) {
   let a = seed >>> 0;
   return () => {
@@ -77,27 +98,65 @@ export function exactMcNemarTest(b, c) {
   };
 }
 
-/** Inspect a run's journal once to extract shop latencies and ground-truth Ante 8 victory state. */
+/** Inspect a run's journal once to extract shop latencies, ground-truth Ante 8 victory state,
+ * and deterministic defeat-autopsy signals (last fast-mc win rate, pre-Acorn jokers, sell actions). */
 export function inspectRunJournal(runDir) {
   const journalPath = resolve(runDir, 'journal.jsonl');
   if (!existsSync(journalPath)) {
-    return { latencies: [], hasApplied: false, sawTrueWin: false, lastVisible: null };
+    return {
+      latencies: [],
+      hasApplied: false,
+      sawTrueWin: false,
+      lastVisible: null,
+      lastShopFastMcWin: null,
+      lastKnownJokers: null,
+      lastKnownJokerLimit: null,
+      soldInFatalBlind: false,
+    };
   }
   const latencies = [];
   let hasApplied = false;
   let sawTrueWin = false;
   let lastVisible = null;
+  let lastShopFastMcWin = null;
+  let lastKnownJokers = null;
+  let lastKnownJokerLimit = null;
+  const soldRounds = new Set();
+
   for (const line of readFileSync(journalPath, 'utf8').split(/\r?\n/u)) {
     if (!line) continue;
     const row = JSON.parse(line);
-    if (row.type === 'shop_advice' && Number.isFinite(row.elapsedMs)) latencies.push(row.elapsedMs);
-    if (row.type === 'applied' && row.visible) {
+    if (row.type === 'shop_advice') {
+      if (Number.isFinite(row.elapsedMs)) latencies.push(row.elapsedMs);
+      const wr = row.shadow?.selectiveSim?.baseWinRate;
+      if (Number.isFinite(wr)) lastShopFastMcWin = wr;
+    } else if (row.type === 'intent' && row.decision?.method === 'sell' && row.visible) {
+      soldRounds.add(`${row.visible.ante_num}:${row.visible.round_num}`);
+    } else if (row.type === 'applied' && row.visible) {
       hasApplied = true;
       lastVisible = row.visible;
       if (isTrueVictoryState(row.visible)) sawTrueWin = true;
+      const cards = row.visible.jokers?.cards;
+      if (Array.isArray(cards)) {
+        const keys = cards.map(j => j?.key ?? null);
+        if (keys.length === 0 || keys.some(Boolean)) {
+          lastKnownJokers = keys;
+          if (Number.isFinite(row.visible.jokers?.limit)) lastKnownJokerLimit = row.visible.jokers.limit;
+        }
+      }
     }
   }
-  return { latencies, hasApplied, sawTrueWin, lastVisible };
+  const soldInFatalBlind = Boolean(lastVisible && soldRounds.has(`${lastVisible.ante_num}:${lastVisible.round_num}`));
+  return {
+    latencies,
+    hasApplied,
+    sawTrueWin,
+    lastVisible,
+    lastShopFastMcWin,
+    lastKnownJokers,
+    lastKnownJokerLimit,
+    soldInFatalBlind,
+  };
 }
 
 /** Normalize a sweep run's victory status so GAME_OVER at Ante <= 8 (even with BalatroBot visible.won=true)
@@ -118,6 +177,25 @@ export function reconcileRunOutcome(run, journalInfo = null) {
   const finalTarget = Number.isFinite(run.finalTarget)
     ? run.finalTarget
     : (Number.isFinite(curBlind?.score) ? curBlind.score : null);
+  const fatalBlindName = curBlind?.name ?? run.fatalBlindName ?? run.blindName ?? null;
+
+  const visibleJokerKeys = Array.isArray(lastVis?.jokers?.cards)
+    ? lastVis.jokers.cards.map(j => j?.key ?? null)
+    : null;
+  const resolvedJokers = visibleJokerKeys && (visibleJokerKeys.length === 0 || visibleJokerKeys.some(Boolean))
+    ? visibleJokerKeys
+    : (Array.isArray(journalInfo?.lastKnownJokers)
+      ? journalInfo.lastKnownJokers
+      : (Array.isArray(run.finalJokers) ? run.finalJokers : []));
+  const jokerLimit = Number.isFinite(lastVis?.jokers?.limit)
+    ? lastVis.jokers.limit
+    : (Number.isFinite(journalInfo?.lastKnownJokerLimit)
+      ? journalInfo.lastKnownJokerLimit
+      : (Number.isFinite(run.jokerLimit) ? run.jokerLimit : 5));
+  const lastFastMcWin = Number.isFinite(journalInfo?.lastShopFastMcWin)
+    ? journalInfo.lastShopFastMcWin
+    : (Number.isFinite(run.lastFastMcWin) ? run.lastFastMcWin : null);
+  const soldInFatalBlind = Boolean(journalInfo?.soldInFatalBlind ?? run.soldInFatalBlind ?? false);
 
   let outcome = run.outcome;
   if (journalInfo?.hasApplied) {
@@ -139,6 +217,11 @@ export function reconcileRunOutcome(run, journalInfo = null) {
     rawOutcome,
     rawVisibleWon,
     falseWinCorrected: rawOutcome === 'won' && outcome !== 'won',
+    finalJokers: resolvedJokers,
+    jokerLimit,
+    ...(fatalBlindName !== null ? { fatalBlindName } : {}),
+    ...(lastFastMcWin !== null ? { lastFastMcWin } : {}),
+    ...(soldInFatalBlind ? { soldInFatalBlind: true } : {}),
     ...(finalState !== null ? { finalState } : {}),
     ...(finalChips !== null ? { finalChips } : {}),
     ...(finalTarget !== null ? { finalTarget } : {}),
@@ -215,6 +298,7 @@ function summarizeGroup(runs, latencies) {
       ? { p50: round(percentile(latencies, 50), 1), p95: round(percentile(latencies, 95), 1), samples: latencies.length }
       : null,
     anteDist,
+    lossAutopsy: summarizeLossAutopsy(runs),
   };
 }
 
@@ -374,6 +458,121 @@ export function renderComparisonMarkdown(report) {
     `| Timeouts \`incomplete_calc\` | ${b.timeouts} | ${c.timeouts} | Δ ${p.timeoutDelta >= 0 ? '+' : ''}${p.timeoutDelta} |`,
     `| Errores / abortos | ${b.errors} | ${c.errors} | Δ ${p.errorDelta >= 0 ? '+' : ''}${p.errorDelta} |`,
   ];
+  if ((b.lossAutopsy?.totalLosses ?? 0) > 0 || (c.lossAutopsy?.totalLosses ?? 0) > 0) {
+    lines.push('', '## Autopsia automática de derrotas reales', '', '| Etiqueta | Referencia | Candidata | Delta |', '|---|---:|---:|---:|');
+    const bT = b.lossAutopsy?.totalLosses ?? 0;
+    const cT = c.lossAutopsy?.totalLosses ?? 0;
+    lines.push(`| Derrotas reales totales | ${bT} | ${cT} | ${cT - bT >= 0 ? '+' : ''}${cT - bT} |`);
+    for (const tag of DEFEAT_AUTOPSY_TAGS) {
+      const bv = b.lossAutopsy?.tagCounts?.[tag] ?? 0;
+      const cv = c.lossAutopsy?.tagCounts?.[tag] ?? 0;
+      const d = cv - bv;
+      lines.push(`| \`${tag}\` | ${bv} | ${cv} | ${d >= 0 ? '+' : ''}${d} |`);
+    }
+  }
+  return lines.join('\n') + '\n';
+}
+
+/** Deterministic multi-label defeat classifier for real (non-error) losses. */
+export function classifyDefeat(run) {
+  if (!run || run.outcome !== 'lost') return null;
+  const finalAnte = Number(run.finalAnte ?? 0);
+  const finalMoney = Number(run.finalMoney ?? 0);
+  const jokers = Array.isArray(run.finalJokers) ? run.finalJokers : [];
+  const jokerCount = jokers.length;
+  const jokerLimit = Number.isFinite(run.jokerLimit) && run.jokerLimit > 0 ? run.jokerLimit : 5;
+  const xMultCount = jokers.filter(k => XMULT_JOKERS.has(k)).length;
+  const blindName = run.fatalBlindName ?? run.blindName ?? null;
+  const lastFastMcWin = Number.isFinite(run.lastFastMcWin) ? run.lastFastMcWin : null;
+  const scorePct = Number.isFinite(run.finalChips) && Number.isFinite(run.finalTarget) && run.finalTarget > 0
+    ? round((run.finalChips / run.finalTarget) * 100, 1)
+    : null;
+
+  const tags = [];
+  if (blindName === 'Verdant Leaf' && !run.soldInFatalBlind) tags.push('VERDANT_LEAF_UNSOLD');
+  if (finalAnte >= 1 && finalAnte <= 3) tags.push('EARLY_A1_A3');
+  if (finalAnte >= 4 && jokerCount >= jokerLimit && xMultCount <= 1) tags.push('SLOT_LOCK_5_5');
+  if (finalAnte >= 4 && xMultCount <= 1) tags.push('LOW_XMULT');
+  if (finalMoney >= 30) tags.push('CASH_HOARDING');
+  if (lastFastMcWin !== null && lastFastMcWin >= 0.70) tags.push('ORACLE_GAP');
+  if (blindName && BOSS_WALL_OX_ACORN_NAMES.has(blindName)) tags.push('BOSS_WALL_OX_ACORN');
+
+  return {
+    seed: run.seed ?? '?',
+    finalAnte,
+    blindName,
+    scorePct,
+    finalMoney,
+    jokerCount,
+    jokerLimit,
+    xMultCount,
+    lastFastMcWin,
+    tags,
+  };
+}
+
+/** Aggregate deterministic defeat tags across a set of reconciled sweep runs. */
+export function summarizeLossAutopsy(runs) {
+  const tagCounts = Object.fromEntries(DEFEAT_AUTOPSY_TAGS.map(t => [t, 0]));
+  const tagSeeds = Object.fromEntries(DEFEAT_AUTOPSY_TAGS.map(t => [t, []]));
+  const byAnte = {};
+  const defeats = [];
+  let untagged = 0;
+
+  for (const run of runs) {
+    const classified = classifyDefeat(run);
+    if (!classified) continue;
+    defeats.push(classified);
+    const aKey = `A${classified.finalAnte}`;
+    byAnte[aKey] = (byAnte[aKey] ?? 0) + 1;
+    if (classified.tags.length === 0) untagged++;
+    for (const tag of classified.tags) {
+      tagCounts[tag] = (tagCounts[tag] ?? 0) + 1;
+      tagSeeds[tag].push(classified.seed);
+    }
+  }
+  defeats.sort((a, b) => (a.finalAnte - b.finalAnte) || String(a.seed).localeCompare(String(b.seed)));
+  const sortedByAnte = Object.fromEntries(
+    Object.entries(byAnte).sort((a, b) => Number(a[0].slice(1)) - Number(b[0].slice(1))),
+  );
+  return {
+    totalLosses: defeats.length,
+    midLateLosses: defeats.filter(d => d.finalAnte >= 4).length,
+    untagged,
+    byAnte: sortedByAnte,
+    tagCounts,
+    tagSeeds,
+    defeats,
+  };
+}
+
+/** Run standalone automatic loss autopsy on a single sweep directory. */
+export function autopsyPolicyDirectory(dirPath) {
+  const loaded = loadPolicyRuns(dirPath);
+  const runs = [...loaded.runsBySeed.values()].sort((a, b) => String(a.seed).localeCompare(String(b.seed)));
+  const summary = summarizeGroup(runs, loaded.latencies);
+  return {
+    dir: loaded.dir,
+    ...summary,
+  };
+}
+
+export function renderAutopsyMarkdown(report) {
+  const a = report.lossAutopsy;
+  const lines = [
+    `# Autopsia Automática de Derrotas — \`${report.dir}\``,
+    '',
+    `- Partidas: **${report.runs}** · Victorias reales: **${report.wins}/${report.runs - report.errors}** (crudas: ${report.rawVisibleWins}, falsas A8 filtradas: ${report.falseWinsFiltered}) · Derrotas reales: **${a.totalLosses}** (Ante 4–8: **${a.midLateLosses}**) · Errores: **${report.errors}**`,
+    `- Distribución por Ante: \`${JSON.stringify(a.byAnte)}\``,
+    '',
+    '| Etiqueta | Conteo | % derrotas | Semillas |',
+    '|---|---:|---:|---|',
+  ];
+  for (const tag of DEFEAT_AUTOPSY_TAGS) {
+    const n = a.tagCounts[tag] ?? 0;
+    const pct = a.totalLosses ? ((n / a.totalLosses) * 100).toFixed(1) : '0.0';
+    lines.push(`| \`${tag}\` | ${n} | ${pct} % | ${(a.tagSeeds[tag] ?? []).join(', ') || '—'} |`);
+  }
   return lines.join('\n') + '\n';
 }
 
@@ -382,25 +581,37 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     options: {
       baseline: { type: 'string' },
       candidate: { type: 'string' },
+      autopsy: { type: 'string' },
       output: { type: 'string' },
       'min-runs': { type: 'string' },
       resamples: { type: 'string' },
       'ack-exam-seal': { type: 'boolean' },
     },
   });
-  if (!values.baseline || !values.candidate) {
-    throw new Error('Uso: node audit/competition/compare-policies.mjs --baseline <dirA> --candidate <dirB> [--output <dir>] [--min-runs 20] [--resamples 10000]');
+  if (values.autopsy) {
+    const report = autopsyPolicyDirectory(values.autopsy);
+    if (values.output) {
+      const outDir = resolve(values.output);
+      mkdirSync(outDir, { recursive: true });
+      writeFileSync(resolve(outDir, 'autopsy.json'), JSON.stringify(report, null, 2) + '\n');
+      writeFileSync(resolve(outDir, 'autopsy.md'), renderAutopsyMarkdown(report));
+    }
+    console.log(renderAutopsyMarkdown(report));
+  } else {
+    if (!values.baseline || !values.candidate) {
+      throw new Error('Uso: node audit/competition/compare-policies.mjs (--baseline <dirA> --candidate <dirB> | --autopsy <dir>) [--output <dir>] [--min-runs 20] [--resamples 10000]');
+    }
+    const report = comparePolicyDirectories(values.baseline, values.candidate, {
+      minRunsForPromote: values['min-runs'] ? Number(values['min-runs']) : 20,
+      resamples: values.resamples ? Number(values.resamples) : 10_000,
+      ackExamSeal: Boolean(values['ack-exam-seal']),
+    });
+    if (values.output) {
+      const outDir = resolve(values.output);
+      mkdirSync(outDir, { recursive: true });
+      writeFileSync(resolve(outDir, 'comparison.json'), JSON.stringify(report, null, 2) + '\n');
+      writeFileSync(resolve(outDir, 'comparison.md'), renderComparisonMarkdown(report));
+    }
+    console.log(renderComparisonMarkdown(report));
   }
-  const report = comparePolicyDirectories(values.baseline, values.candidate, {
-    minRunsForPromote: values['min-runs'] ? Number(values['min-runs']) : 20,
-    resamples: values.resamples ? Number(values.resamples) : 10_000,
-    ackExamSeal: Boolean(values['ack-exam-seal']),
-  });
-  if (values.output) {
-    const outDir = resolve(values.output);
-    mkdirSync(outDir, { recursive: true });
-    writeFileSync(resolve(outDir, 'comparison.json'), JSON.stringify(report, null, 2) + '\n');
-    writeFileSync(resolve(outDir, 'comparison.md'), renderComparisonMarkdown(report));
-  }
-  console.log(renderComparisonMarkdown(report));
 }

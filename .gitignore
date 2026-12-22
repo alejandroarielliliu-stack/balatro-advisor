@@ -12,3 +12,10 @@ docs/evidencia/**/*.png
 docs/evidencia/**/*.jpg
 docs/evidencia/**/*.log
 docs/evidencia/**/*.json
+
+# Heavy generated audit runs, logs, reports, and extracted datasets (keep audit code & tests tracked)
+audit/competition/runs/
+audit/training/runs/
+audit/live-policy/resultados/
+audit/competition/reports/
+audit/decision-bank/data/
