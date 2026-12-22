@@ -5,6 +5,7 @@ import { parseState } from '../src/state/validation.js';
 import type { GameStateV02, JokerInstance } from '../src/state/model.js';
 import { scoreHand } from '../src/rules/scoring.js';
 import { verifyOrScoreEfhiii } from '../src/reference/efhiii-scoring.js';
+import { Hand as EfhiiiHand } from '../src/reference/vendor/efhiii-sim.js';
 import { estimateFastBlindMc } from '../src/advisor/fast-blind-mc.js';
 import type { FastBlindMcDecisionEvent } from '../src/advisor/fast-blind-mc.js';
 import { jokerDefinition, standardDeck } from '../src/catalog/initial.js';
@@ -414,4 +415,221 @@ test('BUG-EFHIII-HACK-STONE: j_hack no retriggerea cartas Stone (rango subyacent
   );
   assert.equal(mcRes.status, 'estimated');
   assert.equal(mcRes.meanScore, 55);
+});
+
+// 7. OBS-VL5AZDEB: Four of a Kind / Five of a Kind / Flush Five do NOT contain Two Pair in Balatro 1.0.1o,
+// while Full House and Two Pair DO. Checks Mad Joker, Spare Trousers, and Clever Joker across efhiii-sim, scoring.ts, and fast-blind-mc.
+test('OBS-VL5AZDEB: hasTwoPair en efhiii-sim exige rangos distintos (paridad Mad/Trousers/Clever en 4oak, 5oak, Flush Five, Full House y Two Pair)', () => {
+  const jokers = [
+    makeJoker('mad'),
+    makeJoker('trousers', { mult: known(6) }),
+    makeJoker('clever'),
+  ];
+
+  const checkParity = (
+    label: string,
+    cards: Card[],
+    expectedHand: HandId,
+    expectedChips: number,
+    expectedMult: number,
+  ) => {
+    const deck = [
+      ...cards,
+      ...makeDeck([
+        { instanceId: 'pad-1', rank: '2', suit: 'S' },
+        { instanceId: 'pad-2', rank: '3', suit: 'D' },
+        { instanceId: 'pad-3', rank: '4', suit: 'C' },
+      ]),
+    ];
+    const state = makeBaseState({
+      hands: 5,
+      discards: 3,
+      handSize: 8,
+      target: 5000,
+      jokers,
+      deckCards: deck,
+    });
+    state.assumptions.probes = [];
+    state.assumptions.roundPlans = [];
+    const ids = cards.map(c => c.instanceId);
+    const localRes = success(scoreHand(state, { cardIds: ids, heldCardIds: [], discardsRemaining: 3 }));
+    assert.equal(localRes.hand, expectedHand, `${label}: mano local`);
+    assert.equal(localRes.chips, expectedChips, `${label}: fichas locales`);
+    assert.equal(localRes.mult, expectedMult, `${label}: mult local`);
+
+    const efhiiiRes = verifyOrScoreEfhiii(state, { cardIds: ids, heldCardIds: [], discardsRemaining: 3 });
+    assert.equal(efhiiiRes.supported, true, `${label}: efhiii soportado`);
+    assert.equal(efhiiiRes.chips, expectedChips, `${label}: fichas efhiii`);
+    assert.equal(efhiiiRes.mult, expectedMult, `${label}: mult efhiii`);
+    assert.equal(efhiiiRes.score, expectedChips * expectedMult, `${label}: score efhiii`);
+
+    // fast-blind-mc parity with exact deck = played hand (1 hand, 0 discards, exact handSize).
+    const mcState = makeBaseState({
+      hands: 1,
+      discards: 0,
+      handSize: cards.length,
+      target: 999999,
+      jokers,
+      deckCards: cards,
+    });
+    mcState.assumptions.probes = [];
+    mcState.assumptions.roundPlans = [];
+    const mcRes = estimateFastBlindMc(mcState, { samples: 4, strictObservedCounters: true });
+    assert.equal(mcRes.status, 'estimated', `${label}: fast-mc estimado`);
+    assert.equal(mcRes.meanScore, expectedChips * expectedMult, `${label}: score fast-mc`);
+  };
+
+  // Four of a Kind (7,7,7,7): base 60x7 + 28 chips + 6 mult (Trousers stored only, NO +2, NO Mad +10, NO Clever +80) = 88x13 = 1144.
+  checkParity(
+    'Four of a Kind (4 cartas)',
+    makeDeck([
+      { instanceId: '7H', rank: '7', suit: 'H' },
+      { instanceId: '7C', rank: '7', suit: 'C' },
+      { instanceId: '7D', rank: '7', suit: 'D' },
+      { instanceId: '7S', rank: '7', suit: 'S' },
+    ]),
+    'four_kind',
+    88,
+    13,
+  );
+  // Four of a Kind con kicker alto (K,7,7,7,7) y bajo (7,7,7,7,2): tampoco dispara Two Pair.
+  checkParity(
+    'Four of a Kind (5 cartas, kicker alto)',
+    makeDeck([
+      { instanceId: 'KH', rank: 'K', suit: 'H' },
+      { instanceId: '7H', rank: '7', suit: 'H' },
+      { instanceId: '7C', rank: '7', suit: 'C' },
+      { instanceId: '7D', rank: '7', suit: 'D' },
+      { instanceId: '7S', rank: '7', suit: 'S' },
+    ]),
+    'four_kind',
+    88,
+    13,
+  );
+  checkParity(
+    'Four of a Kind (5 cartas, kicker bajo)',
+    makeDeck([
+      { instanceId: '7H', rank: '7', suit: 'H' },
+      { instanceId: '7C', rank: '7', suit: 'C' },
+      { instanceId: '7D', rank: '7', suit: 'D' },
+      { instanceId: '7S', rank: '7', suit: 'S' },
+      { instanceId: '2H', rank: '2', suit: 'H' },
+    ]),
+    'four_kind',
+    88,
+    13,
+  );
+
+  // Five of a Kind (7,7,7,7,7 mixed suits): base 120x12 + 35 chips + 6 mult = 155x18 = 2790 (NO Two Pair trigger).
+  checkParity(
+    'Five of a Kind',
+    makeDeck([
+      { instanceId: '7H-a', rank: '7', suit: 'H' },
+      { instanceId: '7C-a', rank: '7', suit: 'C' },
+      { instanceId: '7D-a', rank: '7', suit: 'D' },
+      { instanceId: '7S-a', rank: '7', suit: 'S' },
+      { instanceId: '7H-b', rank: '7', suit: 'H' },
+    ]),
+    'five_kind',
+    155,
+    18,
+  );
+
+  // Flush Five (5x 7H): base 160x16 + 35 chips + 6 mult = 195x22 = 4290 (NO Two Pair trigger).
+  checkParity(
+    'Flush Five',
+    makeDeck([
+      { instanceId: '7H-1', rank: '7', suit: 'H' },
+      { instanceId: '7H-2', rank: '7', suit: 'H' },
+      { instanceId: '7H-3', rank: '7', suit: 'H' },
+      { instanceId: '7H-4', rank: '7', suit: 'H' },
+      { instanceId: '7H-5', rank: '7', suit: 'H' },
+    ]),
+    'flush_five',
+    195,
+    22,
+  );
+
+  // Full House (7,7,7,5,5 AND 7,7,5,5,5): SÍ contiene Two Pair -> base 40x4 + card chips + Clever +80, Mad +10, Trousers 6+2 = +8.
+  checkParity(
+    'Full House (3 altas + 2 bajas)',
+    makeDeck([
+      { instanceId: '7H', rank: '7', suit: 'H' },
+      { instanceId: '7C', rank: '7', suit: 'C' },
+      { instanceId: '7D', rank: '7', suit: 'D' },
+      { instanceId: '5H', rank: '5', suit: 'H' },
+      { instanceId: '5S', rank: '5', suit: 'S' },
+    ]),
+    'full_house',
+    40 + 31 + 80,
+    4 + 10 + 8,
+  );
+  checkParity(
+    'Full House (2 altas + 3 bajas)',
+    makeDeck([
+      { instanceId: '7H', rank: '7', suit: 'H' },
+      { instanceId: '7C', rank: '7', suit: 'C' },
+      { instanceId: '5H', rank: '5', suit: 'H' },
+      { instanceId: '5C', rank: '5', suit: 'C' },
+      { instanceId: '5D', rank: '5', suit: 'D' },
+    ]),
+    'full_house',
+    40 + 29 + 80,
+    4 + 10 + 8,
+  );
+
+  // Two Pair normal (7,7,5,5): SÍ contiene Two Pair -> base 20x2 + 24 + Clever +80 = 124, mult 2 + Mad 10 + Trousers 8 = 20.
+  checkParity(
+    'Two Pair',
+    makeDeck([
+      { instanceId: '7H', rank: '7', suit: 'H' },
+      { instanceId: '7C', rank: '7', suit: 'C' },
+      { instanceId: '5H', rank: '5', suit: 'H' },
+      { instanceId: '5S', rank: '5', suit: 'S' },
+    ]),
+    'two_pair',
+    124,
+    20,
+  );
+
+  // Estado exacto de VL5AZDEB #117 (A5R13 Small Blind): 7H, 7C, 7C Glass, 7D + [Sly, Photograph, Red Card +3, Supernova (played=0), Mad].
+  // Four of a Kind L1: chips = 60 + 28 + 50 (Sly) = 138; mult = 7*2 (Glass) + 3 (Red Card) + 1 (Supernova) = 18 -> 138*18 = 2484 (sin +10 de Mad).
+  const vlHands = Array.from({ length: 12 }, () => [1, 0, 0, 0]);
+  vlHands[9] = [3, 12, 0, 0]; // Two Pair Lv3 played=12
+  vlHands[10] = [1, 14, 0, 0]; // Pair Lv1 played=14
+  const vlHand = new EfhiiiHand({
+    cards: [
+      [5, 0, 0, 0, 0, 0, 0], // 7H
+      [5, 1, 0, 0, 0, 0, 0], // 7C
+      [5, 1, 0, 4, 0, 0, 0], // 7C Glass (ENH=4)
+      [5, 2, 0, 0, 0, 0, 0], // 7D
+    ],
+    cardsInHand: [
+      [12, 3, 0, 2, 0, 0, 0], // AS Mult
+      [11, 0, 0, 2, 0, 0, 0], // KH Mult
+      [9, 2, 0, 0, 0, 0, 0],  // JD
+      [6, 2, 0, 0, 0, 0, 0],  // 8D
+    ],
+    jokers: [
+      [140, 0, 0, 0, 1], // Sly Joker
+      [132, 0, 0, 0, 2], // Photograph
+      [117, 1, 0, 0, 2], // Red Card (+3 Mult => value=1)
+      [42, 0, 0, 0, 2],  // Supernova
+      [4, 0, 0, 0, 2],   // Mad Joker
+    ],
+    hands: vlHands,
+    TheFlint: false,
+    TheEye: false,
+    PlasmaDeck: false,
+    Observatory: false,
+  });
+  vlHand.randomMode = 1;
+  vlHand.compileAll();
+  const vlRes = vlHand.simulate();
+  const vlScore = Math.floor(vlRes[0] * 10 ** vlRes[1]);
+  const vlChips = Array.isArray(vlRes[2]) ? Math.round(vlRes[2][0] * 10 ** vlRes[2][1]) : vlRes[2];
+  const vlMult = Array.isArray(vlRes[3]) ? Math.round(vlRes[3][0] * 10 ** vlRes[3][1]) : vlRes[3];
+  assert.equal(vlChips, 138);
+  assert.equal(vlMult, 18);
+  assert.equal(vlScore, 2484);
 });

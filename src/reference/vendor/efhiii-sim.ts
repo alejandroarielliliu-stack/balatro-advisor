@@ -1170,14 +1170,14 @@ class Hand {
 
     if(sortedCards.length >= 4) {
       if(sortedCards[0][RANK] === sortedCards[1][RANK]) {
-        if(sortedCards[2][RANK] === sortedCards[3][RANK]) {
+        if(sortedCards[2][RANK] === sortedCards[3][RANK] && sortedCards[1][RANK] !== sortedCards[2][RANK]) {
           this.hasTwoPair = true;
         }
-        if(sortedCards.length >= 5 && sortedCards[3][RANK] === sortedCards[4][RANK]) {
+        if(sortedCards.length >= 5 && sortedCards[3][RANK] === sortedCards[4][RANK] && sortedCards[1][RANK] !== sortedCards[3][RANK]) {
           this.hasTwoPair = true;
         }
       }
-      if(sortedCards.length >= 5 && sortedCards[1][RANK] === sortedCards[2][RANK] && sortedCards[3][RANK] === sortedCards[4][RANK]) {
+      if(sortedCards.length >= 5 && sortedCards[1][RANK] === sortedCards[2][RANK] && sortedCards[3][RANK] === sortedCards[4][RANK] && sortedCards[2][RANK] !== sortedCards[3][RANK]) {
         this.hasTwoPair = true;
       }
     }
