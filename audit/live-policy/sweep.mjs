@@ -1,0 +1,821 @@
+/** Tier-0 zero-token White Stake sweep: lets Advisor itself drive BLIND_SELECT and SHOP
+ * across a frozen seed batch, paired with the deterministic chooseHand pilot.
+ * Surfaces crashes, timeouts (incomplete_calc), compare/tradeoff stalls, hold-with-excess-cash,
+ * late-game pack traps, and survival deaths before spending any LLM tokens. */
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { parseArgs } from 'node:util';
+import { adaptLiveState, createLiveAdvisor, visibleState } from './advice.mjs';
+import { interestCap } from '../../dist/src/catalog/economy-vouchers.js';
+import { chooseHand, observedMouthLock } from './choose_hand.mjs';
+import { planInRoundScoringConsumable, planSafeConsumableUse } from './consumables.mjs';
+import { planJokerOrder, planPreBlindJokerOrder } from './joker_order.mjs';
+import { openPrivateGame, parsePort, resetToMenu } from './private_game.mjs';
+import { syncDeckFromBetweenRoundMultiset } from './deck-tracker.mjs';
+import { chooseHandWithExternalTiming } from './round-adapter.mjs';
+import { createRoundBeliefTracker } from './round-belief.mjs';
+import { advanceTracker, initialTracker } from './session.mjs';
+
+const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const sha = v => createHash('sha256').update(v).digest('hex');
+const currentBlind = v => Object.entries(v.blinds ?? {}).find(([, b]) => ['SELECT', 'CURRENT'].includes(b.status));
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+const PLANET_TO_HAND = {
+  c_pluto: 'High Card', c_mercury: 'Pair', c_uranus: 'Two Pair', c_venus: 'Three of a Kind',
+  c_saturn: 'Straight', c_jupiter: 'Flush', c_earth: 'Full House', c_mars: 'Four of a Kind',
+  c_neptune: 'Straight Flush', c_planet_x: 'Five of a Kind', c_ceres: 'Flush House', c_eris: 'Flush Five',
+};
+
+const INSTANT_TAROTS = new Set([
+  'c_high_priestess', 'c_emperor', 'c_hermit',
+  'c_wheel_of_fortune', 'c_temperance', 'c_judgement',
+]);
+
+const LOW_PRIORITY_BUFFOON_JOKERS = new Set([
+  'j_vagabond', 'j_seance', 'j_obelisk', 'j_credit_card', 'j_erosion', 'j_sixth_sense',
+]);
+
+const HIGH_PRIORITY_JOKERS = [
+  'j_blueprint', 'j_brainstorm', 'j_hologram', 'j_constellation', 'j_cavendish',
+  'j_card_sharp', 'j_blackboard', 'j_photograph', 'j_baseball', 'j_hanging_chad', 'j_ramen',
+  'j_drivers_license', 'j_steel_joker', 'j_supernova', 'j_fortune_teller',
+  'j_green_joker', 'j_ride_the_bus', 'j_red_card', 'j_spare_trousers', 'j_trousers',
+  'j_popcorn', 'j_gros_michel', 'j_abstract', 'j_half', 'j_blue_joker',
+  'j_golden', 'j_rocket', 'j_cloud_9', 'j_mail', 'j_business', 'j_riff_raff',
+  'j_jolly', 'j_mad', 'j_zany', 'j_droll', 'j_crazy', 'j_sly', 'j_clever', 'j_wily',
+  'j_walkie_talkie', 'j_smiley', 'j_scary_face', 'j_even_steven', 'j_odd_todd', 'j_flash',
+];
+
+const RANK_ORDER = { '2': 2, '3': 3, '4': 4, '5': 5, '6': 6, '7': 7, '8': 8, '9': 9, T: 10, '10': 10, J: 11, Q: 12, K: 13, A: 14 };
+
+function versionManifest() {
+  const git = (...args) => execFileSync('git', args, { cwd: REPO, encoding: 'utf8', windowsHide: true });
+  const patch = git('diff', 'HEAD', '--', 'src/advisor', 'src/rules', 'src/run', 'src/state', 'src/catalog');
+  const paths = [
+    'dist/src/advisor/run-diagnosis.js',
+    'dist/src/advisor/blind-guidance.js',
+    'dist/src/reference/efhiii-scoring.js',
+    'tools/reference/efhiii/provenance.json',
+  ];
+  return {
+    git: git('rev-parse', 'HEAD').trim(),
+    workerHashes: Object.fromEntries(paths.map(p => [p, sha(readFileSync(resolve(REPO, p)))])),
+    localPatch: patch,
+  };
+}
+
+function cardRankNum(c) {
+  return RANK_ORDER[c?.value?.rank] ?? 0;
+}
+
+function isPlainCard(c) {
+  const enh = String(c?.modifier?.enhancement ?? 'NONE').toUpperCase();
+  const seal = String(c?.modifier?.seal ?? 'NONE').toUpperCase();
+  return !c?.state?.hidden && (enh === 'NONE' || !enh) && (seal === 'NONE' || !seal);
+}
+
+const isConsumable = card => ['PLANET', 'TAROT', 'SPECTRAL'].includes(card?.set)
+  || (!card?.set && card?.key?.startsWith('c_'));
+const trayFull = ({ consumables }) =>
+  Math.max(consumables?.count ?? 0, consumables?.cards?.length ?? 0) >= (consumables?.limit ?? 2);
+const jokersFull = ({ jokers }) =>
+  Math.max(jokers?.count ?? 0, jokers?.cards?.length ?? 0) >= (jokers?.limit ?? 5);
+const isNegativeJoker = card =>
+  card?.set === 'JOKER' && String(card?.modifier?.edition ?? '').toUpperCase() === 'NEGATIVE';
+
+/** BalatroBot only supports buy then use (rejecting buy_use on full tray) and its
+ * v1.5.2 buy.lua:134 also rejects legal NEGATIVE jokers when joker slots are full.
+ * Re-consult once without the API-blocked offer so sweeps continue cleanly while
+ * logging the original Advisor recommendation separately. */
+export async function consultSweepShop(advisor, visible, tracker) {
+  const advice = await advisor.consult(visible, tracker);
+  const action = advice.action;
+  if (advice.status !== 'ready' || action?.method !== 'buy' || action.area !== 'card') {
+    return { advice, blocked: null, blockedBy: null };
+  }
+  const target = visible.shop?.cards?.find(c => c.id === action.id);
+  if (target && isConsumable(target) && trayFull(visible)) {
+    const cards = visible.shop.cards.filter(c => !isConsumable(c));
+    const filtered = { ...visible, shop: { ...visible.shop, cards, count: cards.length } };
+    return { advice: await advisor.consult(filtered, tracker), blocked: advice, blockedBy: 'consumables_full' };
+  }
+  if (target && isNegativeJoker(target) && jokersFull(visible)) {
+    const cards = visible.shop.cards.filter(c => !isNegativeJoker(c));
+    const filtered = { ...visible, shop: { ...visible.shop, cards, count: cards.length } };
+    return { advice: await advisor.consult(filtered, tracker), blocked: advice, blockedBy: 'api_negative_full_slot' };
+  }
+  return { advice, blocked: null, blockedBy: null };
+}
+
+/** Map an Advisor shop response to a concrete BalatroBot RPC action (or null if compare/unavailable/unmapped). */
+export function mapAdvisorShopAction(advice, visible) {
+  if (!advice || advice.status !== 'ready' || !advice.action?.method) return null;
+  const { method, area, id, kind } = advice.action;
+  if (method === 'next_round') return { method: 'next_round', params: {}, followUpUse: false };
+  if (method === 'reroll') {
+    const cost = visible.round?.reroll_cost ?? 5;
+    if ((visible.money ?? 0) < cost) return null;
+    return { method: 'reroll', params: {}, followUpUse: false };
+  }
+  if (method === 'buy') {
+    const map = { card: 'shop', voucher: 'vouchers', pack: 'packs' };
+    const areaKey = map[area];
+    if (!areaKey) return null;
+    const cards = visible[areaKey]?.cards ?? [];
+    const idx = cards.findIndex(c => c.id === id);
+    if (idx < 0) return null;
+    const price = cards[idx]?.cost?.buy ?? 0;
+    if ((visible.money ?? 0) < price) return null;
+    if (area === 'card' && isConsumable(cards[idx]) && trayFull(visible)) return null;
+    if (area === 'card' && isNegativeJoker(cards[idx]) && jokersFull(visible)) return null;
+    return { method: 'buy', params: { [area]: idx }, followUpUse: kind === 'buy_use' };
+  }
+  if (method === 'sell') {
+    const map = { joker: 'jokers', consumable: 'consumables' };
+    const areaKey = map[area];
+    if (!areaKey) return null;
+    const cards = visible[areaKey]?.cards ?? [];
+    const idx = cards.findIndex(c => c.id === id);
+    if (idx < 0) return null;
+    return { method: 'sell', params: { [area]: idx }, followUpUse: false };
+  }
+  return null;
+}
+
+// The RPC can encode a redeemed voucher with an empty string.
+export const shopInterestCeiling = visible => 5 * interestCap(Object.keys(visible.used_vouchers ?? {}));
+export const isSurplusHold = visible => {
+  const cashScalers = (visible.jokers?.cards ?? []).some(j => j.key === 'j_bull' || j.key === 'j_bootstraps');
+  return !cashScalers && visible.money >= 35 && visible.money > shopInterestCeiling(visible);
+};
+
+/** Legacy compatibility for run-diagnosis-1.5 only.
+ * Deterministic tie-breaker when Advisor explicitly asks the user to spend surplus cash ("Aprovecha el excedente...").
+ * Always logged as compare_stall so the sweep never hides indecisive compare responses, while letting runs reach Antes 4–8. */
+export function resolveSurplusCompareFallback(advice, visible) {
+  const title = String(advice?.advice?.shop?.title ?? '');
+  if (advice?.action?.kind !== 'compare' || !/excedente|jefe final/i.test(title)) return null;
+  const money = visible.money ?? 0;
+  const cap = shopInterestCeiling(visible);
+  const surplus = /jefe final/i.test(title) ? money : Math.max(0, money - cap);
+  if (surplus <= 0) return null;
+  const hasSlot = (visible.jokers?.cards?.length ?? 0) < (visible.jokers?.limit ?? 5);
+  const ownsStencil = (visible.jokers?.cards ?? []).some(j => j.key === 'j_stencil');
+  if (hasSlot && !ownsStencil) {
+    const jIdx = (visible.shop?.cards ?? []).findIndex(c => c.set === 'JOKER' && (c.cost?.buy ?? Infinity) <= surplus && c.key !== 'j_credit_card');
+    if (jIdx >= 0) return { method: 'buy', params: { card: jIdx }, followUpUse: false, label: `surplus-buy:${visible.shop.cards[jIdx].key}` };
+  }
+  const pIdx = (visible.packs?.cards ?? []).findIndex(c => {
+    if ((c.cost?.buy ?? Infinity) > surplus) return false;
+    const key = c.key ?? '';
+    if (/^p_standard/.test(key)) return false;
+    if (/^p_buffoon/.test(key) && !hasSlot) return false;
+    if (/^p_spectral/.test(key) && !hasSlot && (visible.ante_num ?? 1) >= 7) return false;
+    return true;
+  });
+  if (pIdx >= 0) return { method: 'buy', params: { pack: pIdx }, followUpUse: false, label: `surplus-pack:${visible.packs.cards[pIdx].key}` };
+  const rerollCost = visible.round?.reroll_cost ?? 5;
+  if (rerollCost <= surplus && rerollCost <= 7) {
+    return { method: 'reroll', params: {}, followUpUse: false, label: `surplus-reroll:$${rerollCost}` };
+  }
+  return null;
+}
+
+/** Deterministic zero-token booster pack chooser for Tier-0 White Stake sweeps. */
+export function pickDeterministicPack(visible) {
+  const packCards = visible.pack?.cards ?? [];
+  const hand = visible.hand?.cards ?? [];
+  if (!packCards.length) return { method: 'pack', params: { skip: true }, reason: 'Sweep: sobre vacío, omitir.' };
+
+  const blackHole = packCards.findIndex(c => c.key === 'c_black_hole' && !c.state?.hidden);
+  if (blackHole >= 0) return { method: 'pack', params: { card: blackHole }, reason: 'Agujero negro visible. Sube un nivel a todas las manos.' };
+  const firstSet = packCards[0]?.set;
+  // 1. Celestial Pack: choose planet matching highest-leveled/played hand.
+  if (packCards.every(c => c.set === 'PLANET')) {
+    const rankedHands = Object.entries(visible.hands ?? {})
+      .sort((a, b) => (b[1].level - a[1].level) || (b[1].played - a[1].played));
+    let bestIdx = 0, bestScore = -1;
+    for (let i = 0; i < packCards.length; i++) {
+      const hName = PLANET_TO_HAND[packCards[i].key];
+      const rankPos = rankedHands.findIndex(([n]) => n === hName);
+      const h = visible.hands?.[hName];
+      const score = (h ? h.level * 10 + h.played * 3 : 0) + (rankPos === 0 ? 50 : 0)
+        + (['Two Pair', 'Pair', 'Flush', 'Full House'].includes(hName) ? 4 : 0);
+      if (score > bestScore) { bestScore = score; bestIdx = i; }
+    }
+    return { method: 'pack', params: { card: bestIdx }, reason: `Sweep Celestial: ${packCards[bestIdx].label || packCards[bestIdx].key}.` };
+  }
+
+  // 2. Buffoon Pack: pick best scoring/econ joker if a slot is free.
+  // Note: BalatroBot v1.5.2 pack.lua rejects even NEGATIVE jokers when joker slots are full (-32003).
+  if (packCards.every(c => c.set === 'JOKER')) {
+    const curJokers = visible.jokers?.cards?.length ?? 0;
+    const limit = visible.jokers?.limit ?? 5;
+    const eligible = packCards.map((c, idx) => ({ c, idx }))
+      .filter(({ c }) => curJokers < limit);
+    if (!eligible.length) return { method: 'pack', params: { skip: true }, reason: 'Sweep Buffoon: ranuras de comodín llenas.' };
+    eligible.sort((a, b) => {
+      const pa = HIGH_PRIORITY_JOKERS.indexOf(a.c.key);
+      const pb = HIGH_PRIORITY_JOKERS.indexOf(b.c.key);
+      const sa = pa >= 0 ? 1000 - pa : (LOW_PRIORITY_BUFFOON_JOKERS.has(a.c.key) ? -500 : 0);
+      const sb = pb >= 0 ? 1000 - pb : (LOW_PRIORITY_BUFFOON_JOKERS.has(b.c.key) ? -500 : 0);
+      return sb - sa || (b.c.cost?.sell ?? 0) - (a.c.cost?.sell ?? 0);
+    });
+    const pick = eligible[0];
+    return { method: 'pack', params: { card: pick.idx }, reason: `Sweep Buffoon: ${pick.c.label || pick.c.key}.` };
+  }
+
+  // 3. Standard Pack: take seals or strong enhancements/editions, else skip to avoid diluting deck.
+  if (packCards.every(c => ['DEFAULT', 'ENHANCED'].includes(c.set))) {
+    const scoreStd = c => {
+      let s = 0;
+      const seal = String(c.modifier?.seal ?? 'NONE').toUpperCase();
+      const enh = String(c.modifier?.enhancement ?? 'NONE').toUpperCase();
+      const ed = String(c.modifier?.edition ?? 'NONE').toUpperCase();
+      if (seal === 'BLUE') s += 100;
+      else if (seal === 'PURPLE') s += 80;
+      else if (seal === 'RED') s += 75;
+      else if (seal === 'GOLD') s += 55;
+      if (enh === 'STEEL') s += 50;
+      else if (enh === 'GLASS') s += 45;
+      else if (enh === 'LUCKY' || enh === 'MULT') s += 20;
+      if (ed === 'POLYCHROME') s += 60;
+      else if (ed === 'HOLO' || ed === 'HOLOGRAPHIC') s += 35;
+      else if (ed === 'FOIL') s += 20;
+      return s;
+    };
+    const ranked = packCards.map((c, idx) => ({ c, idx, s: scoreStd(c) })).sort((a, b) => b.s - a.s);
+    if (ranked[0].s >= 35) {
+      return { method: 'pack', params: { card: ranked[0].idx }, reason: `Sweep Standard: valor ${ranked[0].s}.` };
+    }
+    return { method: 'pack', params: { skip: true }, reason: 'Sweep Standard: sin sello ni mejora prioritaria, omitir.' };
+  }
+
+  // Helper indices for hand-targeting Tarots / Spectrals.
+  const handRanked = hand.map((c, idx) => ({ c, idx, rank: cardRankNum(c), plain: isPlainCard(c) }))
+    .filter(x => !x.c.state?.hidden);
+  const lowPlain = [...handRanked].sort((a, b) => (b.plain - a.plain) || (a.rank - b.rank));
+  const highPlain = [...handRanked].sort((a, b) => (b.plain - a.plain) || (b.rank - a.rank));
+  const jokersCount = visible.jokers?.cards?.length ?? 0;
+  const jokerLimit = visible.jokers?.limit ?? 5;
+  const consFree = (visible.consumables?.limit ?? 2) - (visible.consumables?.cards?.length ?? 0);
+
+  // 4. Arcana / Spectral Packs.
+  if (firstSet === 'TAROT' || firstSet === 'SPECTRAL') {
+    const findKey = key => packCards.findIndex(c => c.key === key);
+    let idx;
+    if ((idx = findKey('c_immolate')) >= 0) return { method: 'pack', params: { card: idx }, reason: 'Sweep Spectral: Immolate (+$20, adelgaza).' };
+    if ((idx = findKey('c_hermit')) >= 0 && (visible.money ?? 0) >= 8) return { method: 'pack', params: { card: idx }, reason: 'Sweep Arcana: The Hermit.' };
+    if ((idx = findKey('c_temperance')) >= 0 && jokersCount >= 2) return { method: 'pack', params: { card: idx }, reason: 'Sweep Arcana: Temperance.' };
+    if ((idx = findKey('c_judgement')) >= 0 && jokersCount < jokerLimit) return { method: 'pack', params: { card: idx }, reason: 'Sweep Arcana: Judgement.' };
+    if ((idx = findKey('c_trance')) >= 0 && lowPlain.length >= 1) return { method: 'pack', params: { card: idx, targets: [lowPlain[0].idx] }, reason: 'Sweep Spectral: Blue Seal.' };
+    if ((idx = findKey('c_deja_vu')) >= 0 && highPlain.length >= 1) return { method: 'pack', params: { card: idx, targets: [highPlain[0].idx] }, reason: 'Sweep Spectral: Red Seal.' };
+    if ((idx = findKey('c_medium')) >= 0 && lowPlain.length >= 1) return { method: 'pack', params: { card: idx, targets: [lowPlain[0].idx] }, reason: 'Sweep Spectral: Purple Seal.' };
+    if ((idx = findKey('c_talisman')) >= 0 && highPlain.length >= 1) return { method: 'pack', params: { card: idx, targets: [highPlain[0].idx] }, reason: 'Sweep Spectral: Gold Seal.' };
+    if ((idx = findKey('c_aura')) >= 0 && highPlain.length >= 1) return { method: 'pack', params: { card: idx, targets: [highPlain[0].idx] }, reason: 'Sweep Spectral: Aura.' };
+    if ((idx = findKey('c_chariot')) >= 0 && lowPlain.length >= 1) return { method: 'pack', params: { card: idx, targets: [lowPlain[0].idx] }, reason: 'Sweep Arcana: The Chariot (Steel).' };
+    if ((idx = findKey('c_justice')) >= 0 && highPlain.length >= 1) return { method: 'pack', params: { card: idx, targets: [highPlain[0].idx] }, reason: 'Sweep Arcana: Justice (Glass).' };
+    if ((idx = findKey('c_empress')) >= 0 && highPlain.length >= 1) return { method: 'pack', params: { card: idx, targets: highPlain.slice(0, 2).map(x => x.idx) }, reason: 'Sweep Arcana: The Empress.' };
+    if ((idx = findKey('c_magician')) >= 0 && highPlain.length >= 1) return { method: 'pack', params: { card: idx, targets: highPlain.slice(0, 2).map(x => x.idx) }, reason: 'Sweep Arcana: The Magician.' };
+    if (((idx = findKey('c_heirophant')) >= 0 || (idx = findKey('c_hierophant')) >= 0) && highPlain.length >= 1) {
+      return { method: 'pack', params: { card: idx, targets: highPlain.slice(0, 2).map(x => x.idx) }, reason: 'Sweep Arcana: The Hierophant.' };
+    }
+    if ((idx = findKey('c_hanged_man')) >= 0 && lowPlain.length >= 2) return { method: 'pack', params: { card: idx, targets: lowPlain.slice(0, 2).map(x => x.idx) }, reason: 'Sweep Arcana: The Hanged Man.' };
+    if ((idx = findKey('c_emperor')) >= 0 && consFree >= 1) return { method: 'pack', params: { card: idx }, reason: 'Sweep Arcana: The Emperor.' };
+    if ((idx = findKey('c_high_priestess')) >= 0 && consFree >= 1) return { method: 'pack', params: { card: idx }, reason: 'Sweep Arcana: High Priestess.' };
+    if ((idx = findKey('c_devil')) >= 0 && lowPlain.length >= 1) return { method: 'pack', params: { card: idx, targets: [lowPlain[0].idx] }, reason: 'Sweep Arcana: The Devil.' };
+    if ((idx = findKey('c_wheel_of_fortune')) >= 0 && jokersCount >= 1) return { method: 'pack', params: { card: idx }, reason: 'Sweep Arcana: Wheel of Fortune.' };
+    return { method: 'pack', params: { skip: true }, reason: 'Sweep Arcana/Spectral: sin carta segura aplicable, omitir.' };
+  }
+
+  return { method: 'pack', params: { skip: true }, reason: 'Sweep: tipo de sobre no prioritario, omitir.' };
+}
+
+/** Determine whether a BalatroBot visible state represents a genuine Ante 8 Boss clear.
+ * Upstream BalatroBot emits `visible.won = true` on `GAME_OVER` when losing to the Ante 8 Boss
+ * (`chips < target`), so `GAME_OVER` at Ante <= 8 is NEVER a victory. */
+export function isTrueVictoryState(vis) {
+  if (!vis) return false;
+  const ante = Number(vis.ante_num ?? 0);
+  if (vis.state === 'GAME_OVER') {
+    return ante >= 9;
+  }
+  if (!vis.won) return false;
+  if (ante >= 9) return true;
+  if (ante >= 8 && (vis.state === 'ROUND_EVAL' || vis.state === 'SHOP' || vis.state === 'BLIND_SELECT')) {
+    return true;
+  }
+  return false;
+}
+
+/** Classify final sweep outcome while preserving raw BalatroBot `visible.won` for traceability. */
+export function resolveSweepOutcome(vis, options = {}) {
+  const rawVisibleWon = Boolean(vis?.won);
+  const won = Boolean(options.sawTrueWin || isTrueVictoryState(vis));
+  const outcome = won ? 'won' : vis?.state === 'GAME_OVER' ? 'lost' : 'aborted';
+  const active = vis ? currentBlind(vis)?.[1] : null;
+  const finalChips = Number.isFinite(vis?.round?.chips) ? vis.round.chips : null;
+  const finalTarget = Number.isFinite(active?.score) ? active.score : null;
+  return {
+    outcome,
+    won,
+    rawVisibleWon,
+    finalState: vis?.state ?? null,
+    finalChips,
+    finalTarget,
+  };
+}
+
+/** Build structured anomaly scorecard for a single Advisor-driven sweep run. */
+export function summarizeSweepRun(telemetry) {
+  const { runId, seed, profile, outcome, finalAnte, finalRound, finalMoney, finalJokers, decisions, hands, anomalies, elapsedSec } = telemetry;
+  const anomalyCounts = {};
+  for (const a of anomalies) anomalyCounts[a.kind] = (anomalyCounts[a.kind] ?? 0) + 1;
+  const rawVisibleWon = typeof telemetry.rawVisibleWon === 'boolean' ? telemetry.rawVisibleWon : outcome === 'won';
+  return {
+    runId,
+    seed,
+    port: telemetry.port ?? parsePort(),
+    profile,
+    outcome,
+    won: outcome === 'won',
+    rawVisibleWon,
+    ...(telemetry.finalState !== undefined ? { finalState: telemetry.finalState } : {}),
+    ...(telemetry.finalChips !== undefined ? { finalChips: telemetry.finalChips } : {}),
+    ...(telemetry.finalTarget !== undefined ? { finalTarget: telemetry.finalTarget } : {}),
+    finalAnte,
+    finalRound,
+    finalMoney,
+    finalJokers,
+    elapsedSec,
+    shopConsults: decisions.filter(d => d.phase === 'SHOP').length,
+    blindConsults: decisions.filter(d => d.phase === 'BLIND_SELECT').length,
+    handsAuto: hands.total,
+    handsEfhiii: hands.efhiii,
+    handsHeuristic: hands.heuristic,
+    anomalyCounts,
+    anomalies,
+  };
+}
+
+/** Render compact batch sweep report in Markdown (~3–6 KB for 5–10 White Stake runs). */
+export function renderSweepReport(batch) {
+  const wins = batch.runs.filter(r => r.outcome === 'won').length;
+  const lines = [
+    `# Barrido Automático Nivel 0 (0 tokens LLM) — ${batch.deck}/${batch.stake}`,
+    '',
+    `- Fecha: ${batch.startedAt} · Puerto: ${batch.port ?? parsePort()} · Semillas: **${batch.runs.length}** · Victorias: **${wins}/${batch.runs.length}**`,
+    `- Propósito: detectar fallos duros del Advisor (muertes tempranas, timeouts \`incomplete_calc\`, bloqueos \`compare\`/\`unmapped_plan\`, \`hold\` con exceso de caja, bucles de sobre) antes de lanzar partidas ciegas con LLM.`,
+    '',
+    '| Run | Seed | Resultado | Ante | Ronda | Saldo | Consultas de tienda | Timeouts | Comparaciones | Ahorros con excedente | Otros avisos | Tiempo |',
+    '|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|',
+  ];
+  for (const r of batch.runs) {
+    const ac = r.anomalyCounts ?? {};
+    const other = Object.entries(ac)
+      .filter(([k]) => !['incomplete_calc', 'compare_stall', 'excess_cash_hold'].includes(k))
+      .reduce((s, [, n]) => s + n, 0);
+    lines.push(`| ${r.runId} | ${r.seed} | **${r.outcome}** | ${r.finalAnte} | ${r.finalRound} | $${r.finalMoney} | ${r.shopConsults} | ${ac.incomplete_calc ?? 0} | ${ac.compare_stall ?? 0} | ${ac.excess_cash_hold ?? 0} | ${other} | ${r.elapsedSec}s |`);
+  }
+
+  lines.push('', '## Anomalías destacadas por semilla');
+  for (const r of batch.runs) {
+    if (!r.anomalies.length && r.outcome === 'won') continue;
+    lines.push('', `### ${r.runId} (${r.seed}) — ${r.outcome} (Ante ${r.finalAnte} R${r.finalRound}, $${r.finalMoney}, jokers=[${(r.finalJokers ?? []).join(',')}])`);
+    const grouped = new Map();
+    for (const a of r.anomalies) {
+      const k = a.kind;
+      const list = grouped.get(k) ?? [];
+      list.push(a);
+      grouped.set(k, list);
+    }
+    for (const [kind, list] of grouped) {
+      const sample = list[0];
+      lines.push(`- **${kind}** (${list.length}×): ej. Ante ${sample.ante} paso #${sample.step} ($${sample.money}) — ${sample.detail}`);
+    }
+  }
+  return lines.join('\n') + '\n';
+}
+
+async function settledVisible(rpc, initialRaw) {
+  let prev = visibleState(initialRaw);
+  for (let i = 0; i < 3; i++) {
+    await sleep(120);
+    const next = visibleState(await rpc('gamestate'));
+    if (JSON.stringify(next) === JSON.stringify(prev)) return next;
+    prev = next;
+  }
+  return prev;
+}
+
+async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stake, outDir, maxActions, port }) {
+  const startedAt = Date.now();
+  const runDir = resolve(outDir, runId);
+  mkdirSync(runDir, { recursive: true });
+  const journalPath = resolve(runDir, 'journal.jsonl');
+  writeFileSync(journalPath, '', { flag: 'wx' });
+
+  let idSeq = 1;
+  const writeRow = row => appendFileSync(journalPath, JSON.stringify({ ...row, recordedAt: new Date().toISOString() }) + '\n');
+
+  let cur = visibleState(await rpc('gamestate'));
+  if (cur.state !== 'MENU') {
+    resetToMenu(port);
+    cur = visibleState(await rpc('gamestate'));
+  }
+  assert.equal(cur.state, 'MENU', 'No se pudo volver a MENU para sweep.');
+
+  const profile = { deck, stake, ...(seed ? { seed } : {}) };
+  writeRow({ type: 'session', runId, port, profile, mode: 'tier0-advisor-sweep', actualModsPresent: true, version: versionManifest() });
+  let vis = visibleState(await rpc('start', profile));
+  let tracker = initialTracker(runId);
+  syncDeckFromBetweenRoundMultiset(tracker, vis);
+  const roundBelief = createRoundBeliefTracker();
+  roundBelief.observeBetweenRound(vis, tracker);
+  writeRow({ type: 'applied', id: 0, visible: vis, tracker });
+
+  const decisions = [];
+  const anomalies = [];
+  const hands = { total: 0, efhiii: 0, heuristic: 0, reorders: 0 };
+  let shopSteps = 0;
+  let shopConsUses = 0;
+  let roundConsUses = 0;
+  let lastConsRound = -1;
+  let seenShopAdvice = new Set();
+  let skipTagPackActive = false;
+  let mouthLock;
+  let lastRearrangeSig = '';
+
+  const execStep = async (decision, origin, pilotTiming = null) => {
+    const id = idSeq++;
+    const nextTracker = advanceTracker(tracker, vis, decision);
+    writeRow({ type: 'intent', id, origin, visible: vis, tracker, decision, ...(pilotTiming ? { pilotTiming } : {}) });
+    const wasSkip = vis.state === 'BLIND_SELECT' && decision.method === 'skip';
+    let raw;
+    try {
+      // Upstream BalatroBot v1.5.2 pack.lua waits for G.STATE == SHOP when closing a booster,
+      // which never fires on Skip Tag packs that return directly to BLIND_SELECT.
+      const rpcOpts = decision.method === 'pack' && skipTagPackActive ? { timeoutMs: 6000 } : {};
+      raw = await rpc(decision.method, decision.params ?? {}, rpcOpts);
+    } catch (err) {
+      if (decision.method === 'pack' && err?.name === 'TimeoutError') {
+        await sleep(300);
+        raw = await rpc('gamestate');
+        if (raw?.state === 'SMODS_BOOSTER_OPENED') throw err;
+      } else {
+        throw err;
+      }
+    }
+    const after = ['buy', 'pack', 'select', 'play', 'discard', 'use', 'cash_out', 'skip'].includes(decision.method)
+      ? await settledVisible(rpc, raw)
+      : visibleState(raw);
+    syncDeckFromBetweenRoundMultiset(nextTracker, after);
+    // Confirm exactly once after settled observation and before replacing previous state (Section 4.3).
+    roundBelief.confirmAction({ actionId: id, beforeVisible: vis, decision, afterVisible: after, tracker: nextTracker });
+    if (wasSkip && after.state === 'SMODS_BOOSTER_OPENED') skipTagPackActive = true;
+    else if (after.state !== 'SMODS_BOOSTER_OPENED') skipTagPackActive = false;
+    const scoreDelta = decision.method === 'play' && Number.isFinite(after.round?.chips)
+      && Number.isFinite(vis.round?.chips) ? after.round.chips - vis.round.chips : null;
+    writeRow({ type: 'applied', id, visible: after, tracker: nextTracker, scoreDelta });
+    vis = after;
+    tracker = nextTracker;
+    return { id, scoreDelta };
+  };
+
+  let step = 0;
+  let sawTrueWin = false;
+  while (++step <= maxActions) {
+    if (isTrueVictoryState(vis)) {
+      sawTrueWin = true;
+      break;
+    }
+    if (vis.state === 'GAME_OVER') break;
+
+    if (vis.state === 'BLIND_SELECT') {
+      shopSteps = 0;
+      shopConsUses = 0;
+      seenShopAdvice = new Set();
+      const blind = currentBlind(vis);
+      const kind = blind?.[0];
+      if (kind === 'boss') {
+        await execStep({ method: 'select', params: {}, reason: `Sweep jefe obligatorio (${blind[1]?.name}).` }, 'sweep_policy');
+        continue;
+      }
+      const advice = await advisor.consult(vis, tracker);
+      decisions.push({ step, phase: 'BLIND_SELECT', ante: vis.ante_num, action: advice.action, status: advice.status });
+      if (advice.status !== 'ready') {
+        anomalies.push({ kind: 'blind_unavailable', step, ante: vis.ante_num, money: vis.money, detail: advice.error ?? advice.status });
+      } else if (advice.action?.kind === 'tradeoff') {
+        anomalies.push({ kind: 'blind_tradeoff', step, ante: vis.ante_num, money: vis.money, detail: `${blind?.[1]?.tag_name ?? '?'} -> fallback select` });
+      }
+      const method = advice.action?.method === 'skip' ? 'skip' : 'select';
+      await execStep({ method, params: {}, reason: `Sweep Advisor blind (${advice.action?.kind ?? advice.status}).` }, 'sweep_policy');
+      continue;
+    }
+
+    if (vis.state === 'SELECTING_HAND') {
+      if (vis.round_num !== lastConsRound) {
+        lastConsRound = vis.round_num;
+        roundConsUses = 0;
+      }
+      if (roundConsUses < 6) {
+        const safeUse = planSafeConsumableUse(vis);
+        if (safeUse) {
+          roundConsUses++;
+          await execStep(safeUse, 'consumable_tool');
+          continue;
+        }
+      }
+      // Inside SELECTING_HAND the blind already started (Ceremonial Dagger cannot slice now),
+      // so apply normal left-to-right scoring order; pre-blind protection runs before next_round in SHOP.
+      const reorder = planJokerOrder(vis, { protectDagger: false });
+      const jSig = `${vis.ante_num}:${vis.round_num}:${(vis.jokers?.cards ?? []).map(j => `${j.id ?? j.key}:${j.state?.hidden ? 'H' : 'V'}`).join(',')}`;
+      if (reorder && lastRearrangeSig !== jSig) {
+        lastRearrangeSig = jSig;
+        await execStep(reorder, 'joker_order');
+        hands.reorders++;
+        continue;
+      }
+      let adapted = null;
+      try { adapted = adaptLiveState(vis, tracker); } catch { /* pilot fallback handles cleanly */ }
+      mouthLock = observedMouthLock(vis, mouthLock);
+      const { result: ch, timing: pilotTiming } = chooseHandWithExternalTiming(
+        vis, adapted, mouthLock, roundBelief.getDrawBelief(),
+      );
+      if (roundConsUses < 6) {
+        const scoringUse = planInRoundScoringConsumable(vis, ch);
+        if (scoringUse) {
+          roundConsUses++;
+          await execStep(scoringUse, 'consumable_tool');
+          continue;
+        }
+      }
+      await execStep(ch, 'hand_tool', pilotTiming);
+      hands.total++;
+      if (ch.referenceCount > 0) hands.efhiii++;
+      else if (ch.mode === 'pilot-heuristic') hands.heuristic++;
+      continue;
+    }
+
+    if (vis.state === 'ROUND_EVAL') {
+      await execStep({ method: 'cash_out', params: {}, reason: 'Sweep cash_out.' }, 'hand_tool');
+      continue;
+    }
+
+    if (vis.state === 'SMODS_BOOSTER_OPENED') {
+      const pick = pickDeterministicPack(vis);
+      await execStep(pick, 'pack_tool');
+      continue;
+    }
+
+    if (vis.state === 'SHOP') {
+      // First auto-use risk-free owned consumables (Planets, Hermit, Temperance, Wheel/Judgement/Emperor/Priestess when legal; never Fool).
+      if (shopConsUses < 8) {
+        const safeUse = planSafeConsumableUse(vis);
+        if (safeUse) {
+          shopConsUses++;
+          await execStep(safeUse, 'consumable_tool');
+          continue;
+        }
+      }
+
+      const exitShopToBlind = async reason => {
+        // BalatroBot rearrange.lua accepts SHOP/SELECTING_HAND (not BLIND_SELECT),
+        // so move Ceremonial Dagger strictly rightmost and clear Blueprint/Brainstorm copies before next_round.
+        const preBlind = planPreBlindJokerOrder(vis);
+        if (preBlind) {
+          await execStep(preBlind, 'joker_order');
+          hands.reorders++;
+        }
+        await execStep({ method: 'next_round', params: {}, reason }, 'sweep_policy');
+      };
+
+      const { advice, blocked, blockedBy } = await consultSweepShop(advisor, vis, tracker);
+      if (blocked) {
+        decisions.push({ step, phase: 'SHOP', ante: vis.ante_num, action: blocked.action, status: blocked.status, money: vis.money });
+        if (blockedBy === 'api_negative_full_slot') {
+          anomalies.push({
+            kind: 'api_negative_full_slot',
+            step,
+            ante: vis.ante_num,
+            money: vis.money,
+            detail: `BalatroBot buy.lua:134 bloquea comodín NEGATIVE con huecos llenos (${blocked.advice?.shop?.title || blocked.action?.offerId || '?'})`,
+          });
+        }
+        writeRow({ type: 'shop_advice', step, id: idSeq, policy: blocked.policy, status: blocked.status,
+          action: blocked.action, title: blocked.advice?.shop?.title, reason: blocked.advice?.shop?.reason,
+          elapsedMs: blocked.elapsedMs, mapped: null, blockedBy });
+      }
+      decisions.push({ step, phase: 'SHOP', ante: vis.ante_num, action: advice.action, status: advice.status, money: vis.money });
+      const title = advice.advice?.shop?.title ?? '';
+      const reason = advice.advice?.shop?.reason ?? '';
+      const sig = `${advice.status}:${advice.action?.kind ?? ''}:${advice.action?.area ?? ''}:${advice.action?.id ?? ''}`;
+
+      if (advice.status !== 'ready') {
+        anomalies.push({ kind: 'shop_unavailable', step, ante: vis.ante_num, money: vis.money, detail: advice.error ?? advice.status });
+      } else if (/tiempo de cálculo|cálculo incompleto/i.test(title + ' ' + reason)) {
+        anomalies.push({ kind: 'incomplete_calc', step, ante: vis.ante_num, money: vis.money, detail: `${title || advice.action?.kind} — ${reason.slice(0, 100)}` });
+      } else if (advice.action?.kind === 'compare') {
+        anomalies.push({ kind: 'compare_stall', step, ante: vis.ante_num, money: vis.money, detail: `${title} — ${reason.slice(0, 100)}` });
+      } else if (advice.action?.kind === 'unmapped_plan') {
+        anomalies.push({ kind: 'unmapped_plan', step, ante: vis.ante_num, money: vis.money, detail: title });
+      } else if (advice.action?.kind === 'hold' && isSurplusHold(vis)) {
+        anomalies.push({ kind: 'excess_cash_hold', step, ante: vis.ante_num, money: vis.money, detail: `hold con $${vis.money} (jokers=${vis.jokers?.cards?.length ?? 0}/${vis.jokers?.limit ?? '?'})` });
+      } else if (advice.action?.kind === 'pack' && vis.ante_num >= 6 && (vis.jokers?.cards?.length ?? 0) >= (vis.jokers?.limit ?? 5)) {
+        const pCard = (vis.packs?.cards ?? []).find(c => c.id === advice.action.id);
+        if (pCard && /^p_spectral/.test(pCard.key ?? '')) {
+          anomalies.push({ kind: 'spectral_late_buy', step, ante: vis.ante_num, money: vis.money, detail: `Spectral Pack en Ante ${vis.ante_num} con jokers llenos` });
+        }
+      }
+
+      let mapped = mapAdvisorShopAction(advice, vis);
+      let resolvedViaSurplus = null;
+      if (!mapped && advice.action?.kind === 'compare' && advice.policy === 'run-diagnosis-1.5') {
+        const surplusPick = resolveSurplusCompareFallback(advice, vis);
+        if (surplusPick) {
+          mapped = surplusPick;
+          resolvedViaSurplus = surplusPick.label;
+        }
+      }
+      const loopKey = resolvedViaSurplus ? `${sig}:${resolvedViaSurplus}` : sig;
+      const isLoop = mapped && mapped.method !== 'reroll' && mapped.method !== 'next_round' && seenShopAdvice.has(loopKey);
+      // Persist what was advised separately from what the pilot eventually did.
+      writeRow({ type:'shop_advice', step, id:idSeq, policy:advice.policy, status:advice.status, action:advice.action,
+        title, reason, mapped, resolvedViaSurplus, elapsedMs:advice.elapsedMs,
+        deckKnown:Boolean(advice.input?.deckKnown),
+        ...(advice.advice?.shadow ? { shadow: advice.advice.shadow } : {}),
+        ...(blocked && { retry: blockedBy === 'api_negative_full_slot' ? 'without_negative_joker_offers' : 'without_consumable_offers' }) });
+      if (!mapped && advice.action?.method) anomalies.push({ kind:'unmapped_action', step, ante:vis.ante_num, money:vis.money, detail:advice.action.kind });
+      if (!mapped || isLoop || ++shopSteps > 10) {
+        if (shopSteps > 10) anomalies.push({ kind:'shop_step_limit', step, ante:vis.ante_num, money:vis.money, detail:'Límite de diez acciones por visita.' });
+        if (isLoop) anomalies.push({ kind: 'shop_loop_guard', step, ante: vis.ante_num, money: vis.money, detail: `Repetición de ${loopKey}` });
+        await exitShopToBlind(`Sweep salida de tienda (${mapped ? 'guardia de bucle' : advice.action?.kind ?? advice.status}).`);
+        continue;
+      }
+      seenShopAdvice.add(loopKey);
+      if (mapped.method === 'next_round') {
+        await exitShopToBlind(`Sweep Advisor: ${title || advice.action?.kind}.`);
+        continue;
+      }
+      const beforeConsIds = new Set((vis.consumables?.cards ?? []).map(c => c.id));
+      await execStep({ method: mapped.method, params: mapped.params, reason: resolvedViaSurplus ? `Sweep desempate compare (${resolvedViaSurplus}).` : `Sweep Advisor: ${title || advice.action?.kind}.` }, 'sweep_policy');
+      if (mapped.followUpUse && vis.state === 'SHOP') {
+        const afterCons = vis.consumables?.cards ?? [];
+        const newIdx = afterCons.findIndex(c => !beforeConsIds.has(c.id));
+        if (newIdx >= 0 && (afterCons[newIdx].set === 'PLANET' || INSTANT_TAROTS.has(afterCons[newIdx].key))) {
+          await execStep({ method: 'use', params: { consumable: newIdx }, reason: `Sweep buy_use: ${afterCons[newIdx].key}.` }, 'sweep_policy');
+        }
+      }
+      continue;
+    }
+
+    anomalies.push({ kind: 'unhandled_phase', step, ante: vis.ante_num, money: vis.money, detail: vis.state });
+    break;
+  }
+
+  const resolved = resolveSweepOutcome(vis, { sawTrueWin });
+  const { outcome, rawVisibleWon, finalState, finalChips, finalTarget } = resolved;
+  if (outcome === 'lost') {
+    const active = currentBlind(vis)?.[1];
+    const falseFlagNote = rawVisibleWon ? ' [rawVisibleWon=true]' : '';
+    anomalies.push({
+      kind: 'death_diagnostic',
+      step,
+      ante: vis.ante_num,
+      money: vis.money,
+      detail: `Muerte en ${active?.name ?? '?'} (meta=${active?.score ?? '?'}, chips=${vis.round?.chips ?? '?'})${falseFlagNote}`,
+    });
+  }
+
+  const summary = summarizeSweepRun({
+    runId, seed, port, profile, outcome,
+    rawVisibleWon, finalState, finalChips, finalTarget,
+    finalAnte: vis.ante_num, finalRound: vis.round_num, finalMoney: vis.money,
+    finalJokers: (vis.jokers?.cards ?? []).map(j => j.key),
+    decisions, hands, anomalies,
+    elapsedSec: Math.round((Date.now() - startedAt) / 100) / 10,
+  });
+  writeFileSync(resolve(runDir, 'sweep-summary.json'), JSON.stringify(summary, null, 2) + '\n');
+  return summary;
+}
+
+export function parseSweepArgs(args = process.argv.slice(2)) {
+  const { values } = parseArgs({
+    args,
+    options: {
+      lote: { type: 'string' },
+      seeds: { type: 'string' },
+      output: { type: 'string' },
+      deck: { type: 'string' },
+      stake: { type: 'string' },
+      port: { type: 'string' },
+      policy: { type: 'string' },
+      epsilon: { type: 'string' },
+      'max-actions': { type: 'string' },
+      resume: { type: 'boolean' },
+    },
+  });
+  if (!values.output || (!values.lote && !values.seeds)) {
+    throw new Error('Uso: node audit/live-policy/sweep.mjs --output <dir> (--lote <lote.json> | --seeds S1,S2,...) [--port 12346] [--policy utility-2.1-mc|utility-2.1-bt|legacy-1.9|shadow-2.2] [--epsilon 0] [--deck BLUE] [--stake WHITE] [--max-actions 600] [--resume]');
+  }
+  const epsilon = values.epsilon ? Number(values.epsilon) : 0;
+  if (!Number.isFinite(epsilon) || epsilon < 0 || epsilon > 0.5) {
+    throw new Error('--epsilon debe estar entre 0 y 0.5.');
+  }
+  return { ...values, port: parsePort(values.port), policy: values.policy ?? 'utility-2.1-mc', epsilon };
+}
+
+async function main() {
+  const values = parseSweepArgs();
+  const { port } = values;
+  const outDir = resolve(values.output);
+  let deck = (values.deck ?? 'BLUE').toUpperCase();
+  let stake = (values.stake ?? 'WHITE').toUpperCase();
+  let runsSpec = [];
+  if (values.lote) {
+    const lote = JSON.parse(readFileSync(resolve(values.lote), 'utf8'));
+    deck = (values.deck ?? lote.profile?.deck ?? 'BLUE').toUpperCase();
+    stake = (values.stake ?? lote.profile?.stake ?? 'WHITE').toUpperCase();
+    runsSpec = lote.runs.map(r => ({ runId: r.runId, seed: r.seed }));
+  } else {
+    runsSpec = values.seeds.split(',').map(s => s.trim()).filter(Boolean)
+      .map((seed, i) => ({ runId: `sweep-${String(i + 1).padStart(2, '0')}-${seed}`, seed }));
+  }
+  assert.ok(runsSpec.length > 0, 'Se requiere al menos una semilla.');
+  const maxActions = values['max-actions'] ? Number(values['max-actions']) : 600;
+  mkdirSync(outDir, { recursive: true });
+  const cfgPath = resolve(outDir, 'sweep-config.json');
+  const batchConfig = {
+    startedAt: new Date().toISOString(),
+    deck, stake, port, policy: values.policy, epsilon: values.epsilon, maxActions,
+    runs: runsSpec,
+    version: versionManifest(),
+  };
+  if (existsSync(cfgPath)) {
+    if (!values.resume) throw new Error('El directorio de sweep ya existe. Usa un directorio nuevo o --resume para conservar resultados previos.');
+    const previous = JSON.parse(readFileSync(cfgPath, 'utf8'));
+    assert.equal(previous.port ?? parsePort(), port, 'El barrido pertenece a otro puerto. Usa un directorio de salida distinto.');
+  } else {
+    writeFileSync(cfgPath, JSON.stringify(batchConfig, null, 2) + '\n', { flag: 'wx' });
+  }
+
+  const game = openPrivateGame({ readOnly: false, port });
+  // A fully resumed sweep or a journal collision must not reset an untouched game.
+  let needsReset = false;
+  const rpc = (...args) => {
+    needsReset = true;
+    return game(...args);
+  };
+  const cleanup = () => {
+    if (!needsReset) return;
+    try { resetToMenu(port); needsReset = false; } catch { /* best effort */ }
+  };
+  const advisor = createLiveAdvisor({ policy: values.policy, epsilon: values.epsilon });
+  const summaries = [];
+  try {
+    for (const spec of runsSpec) {
+      const existing = resolve(outDir, spec.runId, 'sweep-summary.json');
+      if (values.resume && existsSync(existing)) {
+        summaries.push(JSON.parse(readFileSync(existing, 'utf8')));
+        continue;
+      }
+      let res;
+      try {
+        res = await runSingleSweepSeed({ rpc, advisor, ...spec, deck, stake, outDir, maxActions, port });
+      } catch (err) {
+        console.error(`SWEEP ERROR ${spec.runId} (${spec.seed}):`, err?.message ?? err);
+        res = summarizeSweepRun({
+          runId: spec.runId, seed: spec.seed, port, profile: { deck, stake, seed: spec.seed },
+          outcome: 'error', finalAnte: 0, finalRound: 0, finalMoney: 0, finalJokers: [],
+          decisions: [], hands: { total: 0, efhiii: 0, heuristic: 0 },
+          anomalies: [{ kind: 'rpc_error', step: 0, ante: 0, money: 0, detail: String(err?.message ?? err) }],
+          elapsedSec: 0,
+        });
+        cleanup();
+      }
+      summaries.push(res);
+      console.log(`SWEEP ${res.runId} (${res.seed}): ${res.outcome} Ante=${res.finalAnte} $${res.finalMoney} anomalies=${res.anomalies.length} (${res.elapsedSec}s)`);
+    }
+  } finally {
+    try { await advisor.close(); } finally { cleanup(); }
+  }
+
+  const batch = { startedAt: batchConfig.startedAt, deck, stake, port, runs: summaries };
+  writeFileSync(resolve(outDir, 'sweep-batch.json'), JSON.stringify(batch, null, 2) + '\n');
+  writeFileSync(resolve(outDir, 'sweep-report.md'), renderSweepReport(batch));
+  console.log(JSON.stringify({
+    port,
+    total: summaries.length,
+    won: summaries.filter(r => r.outcome === 'won').length,
+    report: resolve(outDir, 'sweep-report.md'),
+  }, null, 2));
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  await main();
+}

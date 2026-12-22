@@ -1,0 +1,910 @@
+/** Public deterministic P1 blind-pilot decision engine (Stage A -> Stage B -> Stage C).
+ * Pure function of RoundInput: zero RNG, zero clock, zero I/O, zero global state, zero scoreHand() calls. */
+import { HAND_LABEL_ES, validateRoundInput } from './contract.ts';
+import type {
+  HandId,
+  RoundDecision,
+  RoundEngineTelemetry,
+  RoundInput,
+  RoundReason,
+} from './contract.ts';
+import { computeStageBCardValues } from './card-value.ts';
+import type { StageBAnalysis } from './card-value.ts';
+import { evaluateDiscardCandidates } from './discard-candidates.ts';
+import type { EvaluatedDiscardCandidate } from './discard-candidates.ts';
+import {
+  explainBossRestriction,
+  explainCycleHidden,
+  explainDiscardResourceSaved,
+  explainFishHandType,
+  explainGuaranteedFinish,
+  explainHeldTriggerPreserved,
+  explainLastHandRisk,
+  explainLimitedInfo,
+  explainOnPace,
+  explainScoringCorePreserved,
+  formatPointsEs,
+} from './explanations.ts';
+import {
+  activeJokerSet,
+  canDiscard,
+  compareIndexArrays,
+  effectiveDrawCount,
+  enumerateLegalVisibleSelections,
+  maxSelectionSize,
+} from './legal-actions.ts';
+import { createRoundScorer } from './scorer.ts';
+import type { ScoredPlayRow } from './scorer.ts';
+
+interface PlayFillerStats {
+  readonly breaksHalf: number;
+  readonly wastedValuable: number;
+  readonly heldValuable: number;
+  readonly wastedActiveScoring: number;
+  readonly wastedNonPlain: number;
+  readonly plainExpendableFiller: number;
+}
+
+function computePlayFillerStats(
+  row: ScoredPlayRow,
+  input: RoundInput,
+  stageB: StageBAnalysis,
+): PlayFillerStats {
+  const scoringSet = new Set<number>(row.scoringIndices);
+  const playedSet = new Set<number>(row.indices);
+  let wastedValuable = 0;
+  let heldValuable = 0;
+  let wastedActiveScoring = 0;
+  let wastedNonPlain = 0;
+  let plainExpendableFiller = 0;
+
+  for (let i = 0; i < input.hand.length; i++) {
+    const hc = input.hand[i];
+    if (!hc || hc.visibility !== 'visible') continue;
+    const cv = stageB.byIndex.get(i);
+    const protectHeld = cv ? (cv.protectFromPlainFiller || cv.heldTriggerActive || cv.holdMarginal > 0) : false;
+    const activeScoringRole = cv ? (cv.scoringSynergyActive || cv.playMarginal > 0 || cv.playAboveBaseline > 0) : false;
+    const nonPlain = protectHeld
+      || (hc.card.enhancement !== null && hc.card.enhancement !== 'none')
+      || (hc.card.edition !== null && hc.card.edition !== 'base')
+      || (hc.card.seal !== null && hc.card.seal !== 'none')
+      || (hc.card.extraChips ?? 0) > 0;
+
+    if (playedSet.has(i)) {
+      if (!scoringSet.has(i)) {
+        if (protectHeld) wastedValuable++;
+        else if (activeScoringRole) wastedActiveScoring++;
+        else if (nonPlain) wastedNonPlain++;
+        else plainExpendableFiller++;
+      }
+    } else if (!hc.debuffed && protectHeld) {
+      heldValuable++;
+    }
+  }
+
+  return {
+    breaksHalf: row.breaksHalf ? 1 : 0,
+    wastedValuable,
+    heldValuable,
+    wastedActiveScoring,
+    wastedNonPlain,
+    plainExpendableFiller,
+  };
+}
+
+function mouthOpeningPool(allowed: readonly ScoredPlayRow[], pace: number): ScoredPlayRow[] {
+  const tiers: readonly (readonly HandId[])[] = [
+    ['pair', 'high_card'],
+    ['two_pair'],
+    ['flush', 'straight', 'three_kind'],
+  ];
+  for (const tier of tiers) {
+    const sustainable = allowed.filter(r => tier.includes(r.handId) && r.score >= pace);
+    if (sustainable.length > 0) return sustainable;
+  }
+  const repeatable = allowed.filter(r =>
+    r.handId === 'pair' || r.handId === 'high_card' || r.handId === 'two_pair' || r.handId === 'flush',
+  );
+  return repeatable.length > 0 ? repeatable : [...allowed];
+}
+
+function toBestVisiblePlay(row: ScoredPlayRow | null): RoundDecision['bestVisiblePlay'] {
+  if (!row) return null;
+  return {
+    cardIndices: [...row.indices],
+    scoringIndices: [...row.scoringIndices],
+    handId: row.handId,
+    score: row.score,
+    scoreKind: row.scoreKind,
+  };
+}
+
+function activeResourceJokerIndices(input: RoundInput): number[] {
+  const out: number[] = [];
+  for (let i = 0; i < input.jokers.length; i++) {
+    const j = input.jokers[i];
+    if (!j || j.debuffed) continue;
+    if (
+      j.catalogId === 'ramen' || j.catalogId === 'green_joker' || j.catalogId === 'banner'
+      || j.catalogId === 'blue_joker' || j.catalogId === 'delayed_grat'
+    ) {
+      out.push(i);
+    }
+  }
+  return out;
+}
+
+function scoringCreditJokerIndices(row: ScoredPlayRow, stageB: StageBAnalysis): number[] {
+  const jokers = new Set<number>();
+  for (const idx of row.scoringIndices) {
+    const cv = stageB.byIndex.get(idx);
+    if (cv) for (const ji of cv.creditedScoringJokers) jokers.add(ji);
+  }
+  for (const idx of row.heldVisibleIndices) {
+    const cv = stageB.byIndex.get(idx);
+    if (cv) for (const ji of cv.creditedHeldJokers) jokers.add(ji);
+  }
+  return [...jokers].sort((a, b) => a - b);
+}
+
+function buildResourcePreservedSecondary(
+  input: RoundInput,
+  chosenDiscardSampleCount: number,
+): RoundReason | null {
+  const jIdxs = activeResourceJokerIndices(input);
+  if (jIdxs.length === 0) return null;
+  const parts: string[] = [];
+  for (const ji of jIdxs) {
+    const j = input.jokers[ji];
+    if (!j) continue;
+    if (j.catalogId === 'blue_joker') {
+      const drawn = effectiveDrawCount(input, chosenDiscardSampleCount);
+      if (drawn > 0) parts.push(`cambiar ${chosenDiscardSampleCount} cartas reduciría Blue Joker en ${2 * drawn} fichas`);
+    } else if (j.catalogId === 'ramen') {
+      parts.push(`evita desgastar Ramen (-0,0${chosenDiscardSampleCount} XMult)`);
+    } else if (j.catalogId === 'green_joker') {
+      parts.push('evita perder 1 Mult en Green Joker');
+    } else if (j.catalogId === 'banner') {
+      parts.push('conserva +30 fichas de Banner');
+    } else if (j.catalogId === 'delayed_grat' && input.discardsUsed === 0) {
+      parts.push('mantiene la bonificación de Delayed Gratification');
+    }
+  }
+  if (parts.length === 0) return null;
+  return explainDiscardResourceSaved(
+    `Preserva recursos de descarte: ${parts.join('; ')}.`,
+    [],
+    jIdxs,
+  );
+}
+
+function buildDiscardReasons(
+  input: RoundInput,
+  bestPlay: ScoredPlayRow | null,
+  cand: EvaluatedDiscardCandidate,
+  stageB: StageBAnalysis,
+  pace: number,
+  isLastHand: boolean,
+): { primary: RoundReason; secondary: RoundReason[] } {
+  const secondary: RoundReason[] = [];
+  const keptHeldCards = cand.keptCoreIndices.filter(i => {
+    const cv = stageB.byIndex.get(i);
+    return Boolean(cv && (cv.heldTriggerActive || cv.holdMarginal > 0));
+  });
+  const keptHeldJokers = new Set<number>();
+  for (const idx of keptHeldCards) {
+    const cv = stageB.byIndex.get(idx);
+    if (cv) for (const ji of cv.creditedHeldJokers) keptHeldJokers.add(ji);
+  }
+
+  let primary: RoundReason;
+  if (isLastHand) {
+    primary = explainLastHandRisk(
+      `Última mano bajo objetivo (${formatPointsEs(bestPlay?.score ?? 0)} frente a cuota ${formatPointsEs(pace)}). ${cand.hint}`,
+      cand.indices,
+      cand.delta.affectedJokerIndices,
+    );
+  } else if (cand.family === 'mouth_project') {
+    primary = explainBossRestriction(cand.hint, cand.indices, cand.delta.affectedJokerIndices);
+  } else if (cand.family === 'flush_project' || cand.family === 'straight_project' || cand.family === 'rank_project') {
+    const outsSuffix = cand.knownOuts !== null ? ` (${cand.knownOuts} salidas conocidas en el mazo).` : '';
+    primary = explainFishHandType(
+      `${cand.hint}${outsSuffix}`,
+      cand.indices,
+      cand.delta.affectedJokerIndices,
+    );
+  } else {
+    primary = explainPreserveOrFish(bestPlay, cand, pace);
+  }
+
+  if (keptHeldCards.length > 0 && secondary.length < 2) {
+    secondary.push(explainHeldTriggerPreserved(
+      `Mantiene en mano cartas con efecto retenido activo (${keptHeldCards.length}).`,
+      keptHeldCards,
+      [...keptHeldJokers],
+    ));
+  }
+  if (cand.delta.ramenLossX100 > 0 || cand.delta.blueJokerChipsLoss > 0 || cand.delta.greenMultLoss > 0 || cand.delta.bannerChipsLoss > 0) {
+    if (secondary.length < 2) {
+      const costParts: string[] = [];
+      if (cand.delta.ramenLossX100 > 0) costParts.push(`Ramen -0,${String(cand.delta.ramenLossX100).padStart(2, '0')}`);
+      if (cand.delta.blueJokerChipsLoss > 0) costParts.push(`Blue Joker -${cand.delta.blueJokerChipsLoss} fichas`);
+      if (cand.delta.greenMultLoss > 0) costParts.push(`Green Joker -${cand.delta.greenMultLoss} Mult`);
+      if (cand.delta.bannerChipsLoss > 0) costParts.push(`Banner -${cand.delta.bannerChipsLoss} fichas`);
+      secondary.push(explainDiscardResourceSaved(
+        `Coste contabilizado del descarte: ${costParts.join(', ')} (valor preservado ${formatPointsEs(cand.preservedScore)}).`,
+        cand.indices,
+        cand.delta.affectedJokerIndices,
+      ));
+    }
+  }
+  if (cand.limitedCoverage && secondary.length < 2) {
+    secondary.push(explainLimitedInfo(
+      'Cobertura parcial en efectos de mano completa tras el robo; no se asume mejora gratuita.',
+      cand.indices,
+      [],
+    ));
+  }
+
+  return { primary, secondary: secondary.slice(0, 2) };
+}
+
+function explainPreserveOrFish(
+  bestPlay: ScoredPlayRow | null,
+  cand: EvaluatedDiscardCandidate,
+  pace: number,
+): RoundReason {
+  const s = bestPlay?.score ?? 0;
+  return explainScoringCorePreserved(
+    `Bajo cuota (${formatPointsEs(s)} frente a ${formatPointsEs(pace)}). ${cand.hint}`,
+    cand.indices,
+    cand.delta.affectedJokerIndices,
+  );
+}
+
+/** Pure P1 round engine with deterministic structural telemetry separated from the public RoundDecision. */
+export function recommendRoundActionWithTelemetry(input: RoundInput): {
+  readonly decision: RoundDecision;
+  readonly telemetry: RoundEngineTelemetry;
+} {
+  const valid = validateRoundInput(input);
+  const scoreRemaining = Math.max(0, valid.blind.target - valid.blind.scored);
+  const pace = scoreRemaining / valid.handsLeft;
+  const limit = maxSelectionSize(valid);
+  const boss = valid.blind.bossId;
+  const isBoss = valid.blind.kind === 'boss';
+  const active = activeJokerSet(valid);
+
+  // Single root enumeration (Stage A.2).
+  const rootEnum = enumerateLegalVisibleSelections(valid);
+  const { visibleIndices, hiddenIndices } = rootEnum;
+  const limitations: string[] = [];
+  if (rootEnum.truncated) {
+    limitations.push('Mano con más de 12 cartas visibles: enumeración acotada a 1.585 subconjuntos representativos.');
+  }
+
+  // Case 0: Zero visible cards (e.g. The House opening hand or all cards face-down).
+  if (visibleIndices.length === 0) {
+    limitations.push('Todas las cartas de la mano están boca abajo; no se infiere identidad alguna.');
+    const forced = valid.blind.forcedIndices;
+    if (canDiscard(valid)) {
+      const sel = [...new Set([...forced, ...hiddenIndices])].slice(0, limit).sort((a, b) => a - b);
+      const decision: RoundDecision = {
+        schemaVersion: 1,
+        action: 'discard',
+        cardIndices: sel,
+        bestVisiblePlay: null,
+        projection: {
+          scoreRemaining,
+          pace,
+          immediateScore: null,
+          immediateMargin: null,
+          projectedRoundScore: null,
+          projectedRoundMargin: null,
+          survivalProbability: null,
+          samples: 0,
+        },
+        primaryReason: explainCycleHidden(
+          `Descarta ${sel.length} cartas boca abajo para revelar mano visible sin gastar manos.`,
+          sel,
+        ),
+        secondaryReasons: [],
+        evaluation: 'visible-fallback',
+        needsReview: false,
+        limitations,
+      };
+      return {
+        decision,
+        telemetry: {
+          rootEnumerated: 0,
+          rootRows: 0,
+          rootEfhiiiCount: 0,
+          rootFallbackCount: 0,
+          rootBossDisallowedCount: 0,
+          stageBEvaluations: 0,
+          stageCReevaluations: 0,
+          discardCandidatesEvaluated: 0,
+          truncated: false,
+          scoreHandCalls: 0,
+          chosenChips: null,
+          chosenMult: null,
+          chosenMoneyDelta: null,
+          chosenEngine: null,
+          reviewReason: null,
+        },
+      };
+    }
+
+    const sel = [...new Set([...forced, ...hiddenIndices])].slice(0, limit).sort((a, b) => a - b);
+    const needsReview = isBoss || valid.handsLeft <= 2;
+    const reviewReason = needsReview ? 'Cartas boca abajo en turno crítico sin descartes.' : null;
+    const decision: RoundDecision = {
+      schemaVersion: 1,
+      action: 'play',
+      cardIndices: sel,
+      bestVisiblePlay: null,
+      projection: {
+        scoreRemaining,
+        pace,
+        immediateScore: null,
+        immediateMargin: null,
+        projectedRoundScore: null,
+        projectedRoundMargin: null,
+        survivalProbability: null,
+        samples: 0,
+      },
+      primaryReason: explainCycleHidden(
+        'Sin descartes y sin cartas visibles; juega posiciones boca abajo sin asumir identidad.',
+        sel,
+      ),
+      secondaryReasons: [explainLimitedInfo('Resultado inmediato desconocido por cartas boca abajo.', sel)],
+      evaluation: 'visible-fallback',
+      needsReview,
+      limitations,
+    };
+    return {
+      decision,
+      telemetry: {
+        rootEnumerated: 0,
+        rootRows: 0,
+        rootEfhiiiCount: 0,
+        rootFallbackCount: 0,
+        rootBossDisallowedCount: 0,
+        stageBEvaluations: 0,
+        stageCReevaluations: 0,
+        discardCandidatesEvaluated: 0,
+        truncated: false,
+        scoreHandCalls: 0,
+        chosenChips: null,
+        chosenMult: null,
+        chosenMoneyDelta: null,
+        chosenEngine: null,
+        reviewReason,
+      },
+    };
+  }
+
+  // Stage A: Compile scorer once and score every root selection once.
+  const scorer = createRoundScorer(valid);
+  for (const lim of scorer.limitations) limitations.push(lim);
+
+  const rows: ScoredPlayRow[] = [];
+  let rootEfhiiiCount = 0;
+  let rootFallbackCount = 0;
+  let rootBossDisallowedCount = 0;
+
+  for (let i = 0; i < rootEnum.selections.length; i++) {
+    const sel = rootEnum.selections[i];
+    if (!sel) continue;
+    const row = scorer.evaluateSelection(sel, rows.length);
+    if (!row) continue;
+    rows.push(row);
+    if (row.engine === 'efhiii') rootEfhiiiCount++;
+    else if (row.engine === 'visible-fallback') rootFallbackCount++;
+    else rootBossDisallowedCount++;
+  }
+
+  const allowedRows = rows.filter(r => r.allowed);
+  const evaluationMode: 'deterministic' | 'visible-fallback' =
+    scorer.hasEfhiii && rootEfhiiiCount > 0 && hiddenIndices.length === 0
+      ? 'deterministic'
+      : 'visible-fallback';
+
+  // Stage B: Marginal per-card values strictly from Stage A rows (0 scorer/classifier calls).
+  const stageB = computeStageBCardValues(valid, rows);
+
+  // Helper to return a hidden-hand cycle (discard hidden, or risky play adding hidden cards).
+  const buildHiddenCycleResult = (
+    visibleBest: ScoredPlayRow | null,
+    stageCReevals: number,
+    discardCandsEval: number,
+  ): { decision: RoundDecision; telemetry: RoundEngineTelemetry } => {
+    const forced = valid.blind.forcedIndices;
+    if (canDiscard(valid)) {
+      const disc = [...new Set([...forced, ...hiddenIndices])].slice(0, limit).sort((a, b) => a - b);
+      const decision: RoundDecision = {
+        schemaVersion: 1,
+        action: 'discard',
+        cardIndices: disc,
+        bestVisiblePlay: toBestVisiblePlay(visibleBest),
+        projection: {
+          scoreRemaining,
+          pace,
+          immediateScore: null,
+          immediateMargin: null,
+          projectedRoundScore: null,
+          projectedRoundMargin: null,
+          survivalProbability: null,
+          samples: 0,
+        },
+        primaryReason: explainCycleHidden(
+          `Cambia ${disc.length} cartas boca abajo para revelar opciones visibles sin gastar manos.`,
+          disc,
+        ),
+        secondaryReasons: visibleBest
+          ? [explainLimitedInfo(`La mejor jugada visible actual da ${formatPointsEs(visibleBest.score)} frente a cuota ${formatPointsEs(pace)}.`, visibleBest.indices)]
+          : [],
+        evaluation: 'visible-fallback',
+        needsReview: false,
+        limitations,
+      };
+      return {
+        decision,
+        telemetry: {
+          rootEnumerated: rootEnum.selections.length,
+          rootRows: rows.length,
+          rootEfhiiiCount,
+          rootFallbackCount,
+          rootBossDisallowedCount,
+          stageBEvaluations: 0,
+          stageCReevaluations: stageCReevals,
+          discardCandidatesEvaluated: discardCandsEval,
+          truncated: rootEnum.truncated,
+          scoreHandCalls: 0,
+          chosenChips: visibleBest?.chips ?? null,
+          chosenMult: visibleBest?.mult ?? null,
+          chosenMoneyDelta: visibleBest?.moneyDelta ?? null,
+          chosenEngine: visibleBest?.engine ?? null,
+          reviewReason: null,
+        },
+      };
+    }
+
+    const baseVisible = visibleBest
+      ? visibleBest.indices
+      : [...visibleIndices].sort((a, b) => (stageB.byIndex.get(b)?.baseChips ?? 0) - (stageB.byIndex.get(a)?.baseChips ?? 0) || a - b);
+    const sel = [...new Set([...forced, ...baseVisible, ...hiddenIndices])].slice(0, limit).sort((a, b) => a - b);
+    const needsReview = isBoss || valid.handsLeft <= 2;
+    const reviewReason = needsReview ? 'Cartas boca abajo en turno crítico sin descartes.' : null;
+    const decision: RoundDecision = {
+      schemaVersion: 1,
+      action: 'play',
+      cardIndices: sel,
+      bestVisiblePlay: toBestVisiblePlay(visibleBest),
+      projection: {
+        scoreRemaining,
+        pace,
+        immediateScore: null,
+        immediateMargin: null,
+        projectedRoundScore: null,
+        projectedRoundMargin: null,
+        survivalProbability: null,
+        samples: 0,
+      },
+      primaryReason: explainCycleHidden(
+        'Sin descartes ni jugada visible suficiente; arriesga posiciones boca abajo sin asumir identidad.',
+        sel,
+      ),
+      secondaryReasons: [explainLimitedInfo('El puntaje inmediato total queda desconocido al incluir cartas ocultas.', sel)],
+      evaluation: 'visible-fallback',
+      needsReview,
+      limitations,
+    };
+    return {
+      decision,
+      telemetry: {
+        rootEnumerated: rootEnum.selections.length,
+        rootRows: rows.length,
+        rootEfhiiiCount,
+        rootFallbackCount,
+        rootBossDisallowedCount,
+        stageBEvaluations: 0,
+        stageCReevaluations: stageCReevals,
+        discardCandidatesEvaluated: discardCandsEval,
+        truncated: rootEnum.truncated,
+        scoreHandCalls: 0,
+        chosenChips: visibleBest?.chips ?? null,
+        chosenMult: visibleBest?.mult ?? null,
+        chosenMoneyDelta: visibleBest?.moneyDelta ?? null,
+        chosenEngine: visibleBest?.engine ?? null,
+        reviewReason,
+      },
+    };
+  };
+
+  // Case 1: No allowed visible plays exist (e.g. Mouth/Eye lock or Psychic with <5 visible cards).
+  if (allowedRows.length === 0) {
+    if (hiddenIndices.length > 0 && (rootEnum.psychicShortHand || rows.length === 0)) {
+      return buildHiddenCycleResult(null, 0, 0);
+    }
+
+    const stageC = evaluateDiscardCandidates(valid, rows, null, stageB, scoreRemaining);
+    for (const note of stageC.limitedCoverageNotes) limitations.push(note);
+    const fallbackIndices = stageC.bestCandidate?.indices
+      ?? [...new Set([...valid.blind.forcedIndices, ...visibleIndices])].slice(0, limit).sort((a, b) => a - b);
+    const action: 'discard' | 'play' = canDiscard(valid) ? 'discard' : 'play';
+    const lastHandBlocked = action === 'play' && valid.handsLeft <= 1;
+    const lockLabel = valid.blind.mouthLock ? HAND_LABEL_ES[valid.blind.mouthLock] : 'una categoría permitida';
+    const msg = lastHandBlocked
+      ? `Sin descartes ni jugada visible válida para el jefe (${lockLabel}) en la última mano.`
+      : `Ninguna mano visible cumple la restricción del jefe (${lockLabel}); ${action === 'discard' ? 'descarta' : 'juega sin puntuar'} para buscarla.`;
+    const decision: RoundDecision = {
+      schemaVersion: 1,
+      action,
+      cardIndices: [...fallbackIndices],
+      bestVisiblePlay: null,
+      projection: {
+        scoreRemaining,
+        pace,
+        immediateScore: action === 'play' ? 0 : null,
+        immediateMargin: action === 'play' ? -scoreRemaining : null,
+        projectedRoundScore: null,
+        projectedRoundMargin: null,
+        survivalProbability: null,
+        samples: 0,
+      },
+      primaryReason: explainBossRestriction(msg, fallbackIndices),
+      secondaryReasons: [],
+      evaluation: evaluationMode,
+      needsReview: lastHandBlocked || (boss === 'the_mouth' && valid.handsUsed > 0 && valid.blind.mouthLock === null),
+      limitations,
+    };
+    return {
+      decision,
+      telemetry: {
+        rootEnumerated: rootEnum.selections.length,
+        rootRows: rows.length,
+        rootEfhiiiCount,
+        rootFallbackCount,
+        rootBossDisallowedCount,
+        stageBEvaluations: 0,
+        stageCReevaluations: stageC.reevaluations,
+        discardCandidatesEvaluated: stageC.candidates.length,
+        truncated: rootEnum.truncated,
+        scoreHandCalls: 0,
+        chosenChips: 0,
+        chosenMult: 0,
+        chosenMoneyDelta: 0,
+        chosenEngine: 'boss-disallowed',
+        reviewReason: lastHandBlocked ? 'La última mano no puede cumplir la restricción del jefe.' : null,
+      },
+    };
+  }
+
+  // Stage C Step 1: Guaranteed finish (`exact` or `floor` covering `scoreRemaining`).
+  const hasSpace = active.has('space');
+  const guaranteedFinishes = allowedRows
+    .filter(r => (r.scoreKind === 'exact' || r.scoreKind === 'floor') && r.score >= scoreRemaining)
+    .sort((a, b) => {
+      if (b.heldBlueSeals !== a.heldBlueSeals) return b.heldBlueSeals - a.heldBlueSeals;
+      if (b.heldGoldCards !== a.heldGoldCards) return b.heldGoldCards - a.heldGoldCards;
+      if (a.playedGlass !== b.playedGlass) return a.playedGlass - b.playedGlass;
+      if (b.moneyDelta !== a.moneyDelta) return b.moneyDelta - a.moneyDelta;
+      const spaceA = hasSpace ? valid.hands[a.handId].playedRun : 0;
+      const spaceB = hasSpace ? valid.hands[b.handId].playedRun : 0;
+      if (spaceB !== spaceA) return spaceB - spaceA;
+      if (a.indices.length !== b.indices.length) return a.indices.length - b.indices.length;
+      if (b.score !== a.score) return b.score - a.score;
+      return compareIndexArrays(a.indices, b.indices);
+    });
+
+  const guaranteed = guaranteedFinishes[0] ?? null;
+  if (guaranteed) {
+    const jokerCredits = scoringCreditJokerIndices(guaranteed, stageB);
+    const secondary: RoundReason[] = [];
+    if (guaranteed.heldBlueSeals > 0 || guaranteed.heldGoldCards > 0) {
+      secondary.push(explainHeldTriggerPreserved(
+        `Retiene al cerrar ${guaranteed.heldBlueSeals} sello(s) azul(es) y ${guaranteed.heldGoldCards} carta(s) de oro.`,
+        guaranteed.heldVisibleIndices.filter(i => {
+          const hc = valid.hand[i];
+          return hc?.visibility === 'visible' && !hc.debuffed && (hc.card.seal === 'blue' || hc.card.enhancement === 'gold');
+        }),
+        [],
+      ));
+    }
+    const decision: RoundDecision = {
+      schemaVersion: 1,
+      action: 'play',
+      cardIndices: [...guaranteed.indices],
+      bestVisiblePlay: toBestVisiblePlay(guaranteed),
+      projection: {
+        scoreRemaining,
+        pace,
+        immediateScore: guaranteed.score,
+        immediateMargin: guaranteed.score - scoreRemaining,
+        projectedRoundScore: null,
+        projectedRoundMargin: null,
+        survivalProbability: null,
+        samples: 0,
+      },
+      primaryReason: explainGuaranteedFinish(
+        guaranteed.handId,
+        guaranteed.score,
+        scoreRemaining,
+        guaranteed.indices,
+        jokerCredits,
+      ),
+      secondaryReasons: secondary,
+      evaluation: evaluationMode,
+      needsReview: false,
+      limitations,
+    };
+    return {
+      decision,
+      telemetry: {
+        rootEnumerated: rootEnum.selections.length,
+        rootRows: rows.length,
+        rootEfhiiiCount,
+        rootFallbackCount,
+        rootBossDisallowedCount,
+        stageBEvaluations: 0,
+        stageCReevaluations: 0,
+        discardCandidatesEvaluated: 0,
+        truncated: rootEnum.truncated,
+        scoreHandCalls: 0,
+        chosenChips: guaranteed.chips,
+        chosenMult: guaranteed.mult,
+        chosenMoneyDelta: guaranteed.moneyDelta,
+        chosenEngine: guaranteed.engine,
+        reviewReason: null,
+      },
+    };
+  }
+
+  // Stage C Step 2: Best visible play ranking with non-destructive Stage B filler protection.
+  const faceDownBoss = hiddenIndices.length > 0 || boss === 'the_fish' || boss === 'the_mark';
+  const allowPlainFiller = !faceDownBoss
+    && boss !== 'the_tooth'
+    && valid.discardsLeft === 0
+    && valid.handsLeft > 1
+    && !active.has('half_joker');
+
+  const fillerStatsCache = new Map<number, PlayFillerStats>();
+  const getFillerStats = (r: ScoredPlayRow): PlayFillerStats => {
+    let cached = fillerStatsCache.get(r.rowIndex);
+    if (!cached) {
+      cached = computePlayFillerStats(r, valid, stageB);
+      fillerStatsCache.set(r.rowIndex, cached);
+    }
+    return cached;
+  };
+
+  const rankedPlays = [...allowedRows].sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    const la = getFillerStats(a);
+    const lb = getFillerStats(b);
+    if (la.breaksHalf !== lb.breaksHalf) return la.breaksHalf - lb.breaksHalf;
+    if (la.wastedValuable !== lb.wastedValuable) return la.wastedValuable - lb.wastedValuable;
+    if (lb.heldValuable !== la.heldValuable) return lb.heldValuable - la.heldValuable;
+    if (la.wastedActiveScoring !== lb.wastedActiveScoring) return la.wastedActiveScoring - lb.wastedActiveScoring;
+    if (la.wastedNonPlain !== lb.wastedNonPlain) return la.wastedNonPlain - lb.wastedNonPlain;
+    if (b.moneyDelta !== a.moneyDelta) return b.moneyDelta - a.moneyDelta;
+    if (allowPlainFiller && a.score < scoreRemaining) {
+      if (lb.plainExpendableFiller !== la.plainExpendableFiller) {
+        return lb.plainExpendableFiller - la.plainExpendableFiller;
+      }
+    }
+    if (a.indices.length !== b.indices.length) return a.indices.length - b.indices.length;
+    return compareIndexArrays(a.indices, b.indices);
+  });
+
+  // Also check if an estimate row already reaches scoreRemaining (e.g. The Flint / hidden hand):
+  // never emit GUARANTEED_FINISH for estimate, but prefer the best finishing utility tie-break.
+  const estimatedFinishes = rankedPlays
+    .filter(r => r.score >= scoreRemaining)
+    .sort((a, b) => {
+      if (b.heldBlueSeals !== a.heldBlueSeals) return b.heldBlueSeals - a.heldBlueSeals;
+      if (b.heldGoldCards !== a.heldGoldCards) return b.heldGoldCards - a.heldGoldCards;
+      if (a.playedGlass !== b.playedGlass) return a.playedGlass - b.playedGlass;
+      if (b.moneyDelta !== a.moneyDelta) return b.moneyDelta - a.moneyDelta;
+      if (a.indices.length !== b.indices.length) return a.indices.length - b.indices.length;
+      if (b.score !== a.score) return b.score - a.score;
+      return compareIndexArrays(a.indices, b.indices);
+    });
+
+  const estimatedFinish = estimatedFinishes[0] ?? null;
+  const mouthPool = (boss === 'the_mouth' && valid.handsUsed === 0 && !estimatedFinish)
+    ? mouthOpeningPool(rankedPlays, pace)
+    : rankedPlays;
+  const mouthBest = mouthPool[0] ?? rankedPlays[0]!;
+  const hasRideTheBus = active.has('ride_the_bus') && !active.has('pareidolia');
+  const bestNonFace = (!estimatedFinish && hasRideTheBus)
+    ? mouthPool.find(r => !r.triggersFace && r.score >= mouthBest.score * 0.65) ?? null
+    : null;
+  const chosen = estimatedFinish ?? bestNonFace ?? mouthBest;
+
+  // Stage C Step 3: Exact pace check (NO weak < need * 0.65 branch!).
+  const onPace = chosen.score * valid.handsLeft >= scoreRemaining;
+  const unknownMouthLock = boss === 'the_mouth' && valid.handsUsed > 0 && valid.blind.mouthLock === null;
+
+  // Hidden cards in hand when under pace -> discard hidden cards (never mix useful visible cards) or risk on last hand / high_card.
+  if (hiddenIndices.length > 0 && !onPace) {
+    if (canDiscard(valid)) {
+      return buildHiddenCycleResult(chosen, 0, 0);
+    }
+    if (chosen.indices.length < limit && (valid.handsLeft === 1 || chosen.handId === 'high_card')) {
+      return buildHiddenCycleResult(chosen, 0, 0);
+    }
+  }
+
+  const buildPlayDecision = (
+    primary: RoundReason,
+    secondary: readonly RoundReason[],
+    stageCReevals: number,
+    discardCandsEval: number,
+  ): { decision: RoundDecision; telemetry: RoundEngineTelemetry } => {
+    const lethalFallback = evaluationMode === 'visible-fallback'
+      && chosen.score < scoreRemaining
+      && (valid.handsLeft === 1 || (isBoss && valid.ante >= 6 && valid.handsLeft <= 2));
+    const needsReview = unknownMouthLock || lethalFallback;
+    const reviewReason = unknownMouthLock
+      ? 'No consta qué tipo de mano fijó La Boca.'
+      : lethalFallback
+        ? `Riesgo letal con evaluación visible de respaldo (H=${valid.handsLeft}, best=${chosen.score} < need=${scoreRemaining}).`
+        : null;
+    const decision: RoundDecision = {
+      schemaVersion: 1,
+      action: 'play',
+      cardIndices: [...chosen.indices],
+      bestVisiblePlay: toBestVisiblePlay(chosen),
+      projection: {
+        scoreRemaining,
+        pace,
+        immediateScore: chosen.score,
+        immediateMargin: chosen.score - scoreRemaining,
+        projectedRoundScore: null,
+        projectedRoundMargin: null,
+        survivalProbability: null,
+        samples: 0,
+      },
+      primaryReason: primary,
+      secondaryReasons: secondary.slice(0, 2),
+      evaluation: evaluationMode,
+      needsReview,
+      limitations,
+    };
+    return {
+      decision,
+      telemetry: {
+        rootEnumerated: rootEnum.selections.length,
+        rootRows: rows.length,
+        rootEfhiiiCount,
+        rootFallbackCount,
+        rootBossDisallowedCount,
+        stageBEvaluations: 0,
+        stageCReevaluations: stageCReevals,
+        discardCandidatesEvaluated: discardCandsEval,
+        truncated: rootEnum.truncated,
+        scoreHandCalls: 0,
+        chosenChips: chosen.chips,
+        chosenMult: chosen.mult,
+        chosenMoneyDelta: chosen.moneyDelta,
+        chosenEngine: chosen.engine,
+        reviewReason,
+      },
+    };
+  };
+
+  if (onPace) {
+    const jokerCredits = scoringCreditJokerIndices(chosen, stageB);
+    const primary = explainOnPace(chosen.handId, chosen.score, pace, chosen.indices, jokerCredits);
+    const secondary: RoundReason[] = [];
+    if (canDiscard(valid)) {
+      const resSec = buildResourcePreservedSecondary(valid, Math.min(limit, Math.max(1, valid.hand.length - chosen.scoringIndices.length)));
+      if (resSec) secondary.push(resSec);
+    }
+    if (chosen.score >= scoreRemaining && chosen.scoreKind === 'estimate' && secondary.length < 2) {
+      secondary.push(explainLimitedInfo(
+        'La estimación cubre el objetivo, pero no se presenta como cierre garantizado por falta de cobertura exacta.',
+        chosen.indices,
+      ));
+    }
+    return buildPlayDecision(primary, secondary, 0, 0);
+  }
+
+  // Under pace with zero legal discards or zero available draws -> play best visible legal option.
+  const maxPossibleDraw = effectiveDrawCount(valid, Math.min(limit, valid.hand.length));
+  if (!canDiscard(valid) || maxPossibleDraw <= 0) {
+    const jokerCredits = scoringCreditJokerIndices(chosen, stageB);
+    const primary = valid.handsLeft === 1
+      ? explainLastHandRisk(
+          `Última mano sin descartes útiles. Juega ${HAND_LABEL_ES[chosen.handId]} (${formatPointsEs(chosen.score)} frente a ${formatPointsEs(scoreRemaining)}).`,
+          chosen.indices,
+          jokerCredits,
+        )
+      : explainScoringCorePreserved(
+          `Sin descartes disponibles. Juega ${HAND_LABEL_ES[chosen.handId]} por ${formatPointsEs(chosen.score)} puntos (cuota ${formatPointsEs(pace)}).`,
+          chosen.indices,
+          jokerCredits,
+        );
+    const secondary: RoundReason[] = [];
+    if (maxPossibleDraw <= 0 && canDiscard(valid)) {
+      secondary.push(explainLimitedInfo('No quedan cartas robables en el mazo para mejorar mediante descarte.'));
+    }
+    return buildPlayDecision(primary, secondary, 0, 0);
+  }
+
+  // Stage C Step 4: Under pace & legal discards exist -> evaluate up to 15 candidates deterministically.
+  const stageC = evaluateDiscardCandidates(valid, rows, chosen, stageB, scoreRemaining);
+  for (const note of stageC.limitedCoverageNotes) limitations.push(note);
+  const bestCand = stageC.bestCandidate;
+
+  const isLastHand = valid.handsLeft === 1;
+  const shouldDiscard = bestCand !== null
+    && bestCand.drawnCount > 0
+    && (bestCand.priority > 1e-9 || (isLastHand && chosen.score < scoreRemaining));
+
+  if (shouldDiscard && bestCand) {
+    const { primary, secondary } = buildDiscardReasons(valid, chosen, bestCand, stageB, pace, isLastHand);
+    const decision: RoundDecision = {
+      schemaVersion: 1,
+      action: 'discard',
+      cardIndices: [...bestCand.indices],
+      bestVisiblePlay: toBestVisiblePlay(chosen),
+      projection: {
+        scoreRemaining,
+        pace,
+        immediateScore: null,
+        immediateMargin: null,
+        projectedRoundScore: null,
+        projectedRoundMargin: null,
+        survivalProbability: null,
+        samples: 0,
+      },
+      primaryReason: primary,
+      secondaryReasons: secondary,
+      evaluation: evaluationMode,
+      needsReview: unknownMouthLock,
+      limitations,
+    };
+    return {
+      decision,
+      telemetry: {
+        rootEnumerated: rootEnum.selections.length,
+        rootRows: rows.length,
+        rootEfhiiiCount,
+        rootFallbackCount,
+        rootBossDisallowedCount,
+        stageBEvaluations: 0,
+        stageCReevaluations: stageC.reevaluations,
+        discardCandidatesEvaluated: stageC.candidates.length,
+        truncated: rootEnum.truncated,
+        scoreHandCalls: 0,
+        chosenChips: chosen.chips,
+        chosenMult: chosen.mult,
+        chosenMoneyDelta: chosen.moneyDelta,
+        chosenEngine: chosen.engine,
+        reviewReason: unknownMouthLock ? 'No consta qué tipo de mano fijó La Boca.' : null,
+      },
+    };
+  }
+
+  // No discard candidate beat playing (priority <= 0) -> play now preserving resources.
+  const jokerCredits = scoringCreditJokerIndices(chosen, stageB);
+  const primary = explainDiscardResourceSaved(
+    `Juega ${HAND_LABEL_ES[chosen.handId]} (${formatPointsEs(chosen.score)} frente a cuota ${formatPointsEs(pace)}): descartar pierde más valor o recursos de lo que compensa.`,
+    chosen.indices,
+    jokerCredits.length > 0 ? jokerCredits : activeResourceJokerIndices(valid),
+  );
+  const secondary: RoundReason[] = [];
+  if (bestCand) {
+    const resSec = buildResourcePreservedSecondary(valid, bestCand.indices.length);
+    if (resSec) secondary.push(resSec);
+  }
+  return buildPlayDecision(primary, secondary, stageC.reevaluations, stageC.candidates.length);
+}
+
+/** Public pure P1 contract entry point. */
+export function recommendRoundAction(input: RoundInput): RoundDecision {
+  return recommendRoundActionWithTelemetry(input).decision;
+}

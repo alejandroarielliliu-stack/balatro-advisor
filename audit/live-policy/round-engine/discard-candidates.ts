@@ -1,0 +1,832 @@
+/** Stage C: Deterministic discard candidate generation (<= 15 unique sets), draw-belief feasibility,
+ * single fixed-selection re-evaluation (<= 15 auxiliary evaluations), and P1 renewal priority scoring. */
+import { ALL_RANKS, ALL_SUITS, HAND_LABEL_ES } from './contract.ts';
+import type { HandId, Rank, RoundInput, Suit } from './contract.ts';
+import type { CardMarginalValue, StageBAnalysis } from './card-value.ts';
+import {
+  activeJokerSet,
+  compareIndexArrays,
+  effectiveDrawCount,
+  matchesSuit,
+  maxSelectionSize,
+} from './legal-actions.ts';
+import { createRoundScorer, estimateTargetHandScore } from './scorer.ts';
+import type { ScoredPlayRow } from './scorer.ts';
+import { projectDiscardTransition } from './transitions.ts';
+import type { DiscardResourceDelta } from './transitions.ts';
+
+export const MAX_DISCARD_CANDIDATES = 15;
+
+export type DiscardFamily =
+  | 'core_prefix'
+  | 'alt_core'
+  | 'mouth_project'
+  | 'rank_project'
+  | 'flush_project'
+  | 'straight_project';
+
+interface RawDiscardCandidate {
+  readonly indices: readonly number[];
+  readonly key: string;
+  readonly family: DiscardFamily;
+  readonly targetHand: HandId | null;
+  readonly missingToComplete: number;
+  readonly knownOuts: number | null;
+  readonly keptCoreIndices: readonly number[];
+  readonly hint: string;
+}
+
+export interface EvaluatedDiscardCandidate {
+  readonly indices: readonly number[];
+  readonly family: DiscardFamily;
+  readonly targetHand: HandId | null;
+  readonly missingToComplete: number;
+  readonly knownOuts: number | null;
+  readonly drawnCount: number;
+  readonly survivingRow: ScoredPlayRow | null;
+  readonly preservedScore: number;
+  readonly unaccountedMaxV: number;
+  readonly discardedSynergyCount: number;
+  readonly discardedBestScoreSum: number;
+  readonly priority: number;
+  readonly delta: DiscardResourceDelta;
+  readonly limitedCoverage: boolean;
+  readonly keptCoreIndices: readonly number[];
+  readonly hint: string;
+}
+
+export interface StageCDiscardEvaluation {
+  readonly candidates: readonly EvaluatedDiscardCandidate[];
+  readonly bestCandidate: EvaluatedDiscardCandidate | null;
+  readonly reevaluations: number;
+  readonly maxDrawnCount: number;
+  readonly limitedCoverageNotes: readonly string[];
+}
+
+function visibleCard(input: RoundInput, idx: number) {
+  const hc = input.hand[idx];
+  return hc && hc.visibility === 'visible' ? hc : null;
+}
+
+/** Lower sort score = more expendable (preferred to discard first). */
+function expendabilityCompare(
+  a: number,
+  b: number,
+  stageB: StageBAnalysis,
+  desperate: boolean,
+): number {
+  const va: CardMarginalValue | undefined = stageB.byIndex.get(a);
+  const vb: CardMarginalValue | undefined = stageB.byIndex.get(b);
+  if (!va || !vb) return a - b;
+
+  // 1. Purple Seal with free consumable slot discards FIRST.
+  const pa = va.purpleDiscardUseful ? 0 : 1;
+  const pb = vb.purpleDiscardUseful ? 0 : 1;
+  if (pa !== pb) return pa - pb;
+
+  // 2. Active held multipliers/triggers (Baron K, Steel, Shoot Q, Mime) stay LAST.
+  const ha = va.heldTriggerActive ? 1 : 0;
+  const hb = vb.heldTriggerActive ? 1 : 0;
+  if (ha !== hb) return ha - hb;
+  if (va.holdMarginal !== vb.holdMarginal) return va.holdMarginal - vb.holdMarginal;
+
+  // 3. Measured Stage B value V(i).
+  if (va.V !== vb.V) return va.V - vb.V;
+
+  // 4. Active scoring synergy (Gluttonous, Ancient, Scholar, Photograph, etc.), best made-hand score & above-baseline play score.
+  const sa = va.scoringSynergyActive ? 1 : 0;
+  const sb = vb.scoringSynergyActive ? 1 : 0;
+  if (sa !== sb) return sa - sb;
+  if (va.bestScoringRowScore !== vb.bestScoringRowScore) return va.bestScoringRowScore - vb.bestScoringRowScore;
+  if (va.playAboveBaseline !== vb.playAboveBaseline) return va.playAboveBaseline - vb.playAboveBaseline;
+
+  // 5. End-of-round resources (Blue Seal / Gold) when not desperate.
+  if (!desperate) {
+    const ra = va.endOfRoundResource ? 1 : 0;
+    const rb = vb.endOfRoundResource ? 1 : 0;
+    if (ra !== rb) return ra - rb;
+  }
+
+  // 6. Card modification tier (Glass, Red Seal, Editions, Bonus/Mult/Lucky).
+  if (va.modifierTier !== vb.modifierTier) return va.modifierTier - vb.modifierTier;
+
+  // 7. Base chips & deterministic index order.
+  if (va.baseChips !== vb.baseChips) return va.baseChips - vb.baseChips;
+  return a - b;
+}
+
+interface FeasibilityCheck {
+  readonly feasible: boolean;
+  readonly knownOuts: number | null;
+}
+
+function checkFlushProjectFeasibility(
+  input: RoundInput,
+  suit: Suit,
+  needed: number,
+  drawnCount: number,
+  hasSmeared: boolean,
+): FeasibilityCheck {
+  if (needed <= 0) return { feasible: true, knownOuts: null };
+  const db = input.drawBelief;
+  if (db.kind === 'unknown') {
+    if (db.drawCount !== null && drawnCount < needed) return { feasible: false, knownOuts: null };
+    return { feasible: true, knownOuts: null };
+  }
+  if (drawnCount < needed) return { feasible: false, knownOuts: 0 };
+  let outs = 0;
+  for (const entry of db.pool) {
+    if (matchesSuit(entry.card, suit, hasSmeared)) outs += entry.count;
+  }
+  if (outs < needed) return { feasible: false, knownOuts: db.kind === 'exact' ? outs : null };
+  return { feasible: true, knownOuts: db.kind === 'exact' ? outs : null };
+}
+
+function checkRankProjectFeasibility(
+  input: RoundInput,
+  targetRanks: readonly Rank[],
+  needed: number,
+  drawnCount: number,
+): FeasibilityCheck {
+  if (needed <= 0) return { feasible: true, knownOuts: null };
+  const db = input.drawBelief;
+  if (db.kind === 'unknown') {
+    if (db.drawCount !== null && drawnCount < needed) return { feasible: false, knownOuts: null };
+    return { feasible: true, knownOuts: null };
+  }
+  if (drawnCount < needed) return { feasible: false, knownOuts: 0 };
+  const rankSet = new Set<Rank>(targetRanks);
+  let outs = 0;
+  for (const entry of db.pool) {
+    if (entry.card.enhancement !== 'stone' && rankSet.has(entry.card.rank)) outs += entry.count;
+  }
+  if (outs < needed) return { feasible: false, knownOuts: db.kind === 'exact' ? outs : null };
+  return { feasible: true, knownOuts: db.kind === 'exact' ? outs : null };
+}
+
+function checkStraightProjectFeasibility(
+  input: RoundInput,
+  missingRanks: readonly Rank[],
+  neededDistinct: number,
+  drawnCount: number,
+): FeasibilityCheck {
+  if (neededDistinct <= 0) return { feasible: true, knownOuts: null };
+  const db = input.drawBelief;
+  if (db.kind === 'unknown') {
+    if (db.drawCount !== null && drawnCount < neededDistinct) return { feasible: false, knownOuts: null };
+    return { feasible: true, knownOuts: null };
+  }
+  if (drawnCount < neededDistinct) return { feasible: false, knownOuts: 0 };
+  const missingSet = new Set<Rank>(missingRanks);
+  const foundRanks = new Set<Rank>();
+  let totalOuts = 0;
+  for (const entry of db.pool) {
+    if (entry.card.enhancement !== 'stone' && missingSet.has(entry.card.rank)) {
+      foundRanks.add(entry.card.rank);
+      totalOuts += entry.count;
+    }
+  }
+  if (foundRanks.size < neededDistinct) {
+    return { feasible: false, knownOuts: db.kind === 'exact' ? totalOuts : null };
+  }
+  return { feasible: true, knownOuts: db.kind === 'exact' ? totalOuts : null };
+}
+
+/** Generate up to 15 unique legal discard candidates with family reservation and draw-belief filtering. */
+export function generateDiscardCandidates(
+  input: RoundInput,
+  rows: readonly ScoredPlayRow[],
+  bestPlay: ScoredPlayRow | null,
+  stageB: StageBAnalysis,
+  scoreRemaining: number,
+): RawDiscardCandidate[] {
+  const limit = maxSelectionSize(input);
+  const forced = input.blind.forcedIndices;
+  const forcedSet = new Set<number>(forced);
+  const active = activeJokerSet(input);
+  const hasSmeared = active.has('smeared');
+  const hasFourFingers = active.has('four_fingers');
+  const hasShortcut = active.has('shortcut');
+  const hasRideTheBus = active.has('ride_the_bus') && !active.has('pareidolia');
+  const desperate = input.handsLeft <= 1;
+  const pace = scoreRemaining / input.handsLeft;
+  const boss = input.blind.bossId;
+  const mouthLock = input.blind.mouthLock;
+
+  const visibleIndices: number[] = [];
+  for (let i = 0; i < input.hand.length; i++) {
+    if (input.hand[i]?.visibility === 'visible') visibleIndices.push(i);
+  }
+
+  const byFamily = new Map<DiscardFamily, RawDiscardCandidate[]>();
+  const globalSeen = new Set<string>();
+
+  const register = (
+    rawDiscards: readonly number[],
+    family: DiscardFamily,
+    targetHand: HandId | null,
+    missingToComplete: number,
+    knownOuts: number | null,
+    keptCoreIndices: readonly number[],
+    hint: string,
+  ): void => {
+    const merged = new Set<number>(forced);
+    for (const idx of rawDiscards) {
+      if (merged.size >= limit && !merged.has(idx)) continue;
+      merged.add(idx);
+    }
+    if (merged.size === 0 || merged.size > limit) return;
+    const sorted = [...merged].sort((a, b) => a - b);
+    const key = sorted.join(',');
+    if (globalSeen.has(key)) return;
+    globalSeen.add(key);
+    const list = byFamily.get(family) ?? [];
+    list.push({
+      indices: sorted,
+      key,
+      family,
+      targetHand,
+      missingToComplete,
+      knownOuts,
+      keptCoreIndices: [...new Set(keptCoreIndices)].sort((a, b) => a - b),
+      hint,
+    });
+    byFamily.set(family, list);
+  };
+
+  const makeDiscardsKeeping = (keepList: readonly number[], maxCount = limit): number[] => {
+    const keepSet = new Set<number>(keepList);
+    // Forced indices cannot be kept out of a discard action.
+    for (const f of forced) keepSet.delete(f);
+    const expendables = visibleIndices
+      .filter(i => !keepSet.has(i) && !forcedSet.has(i))
+      .sort((a, b) => expendabilityCompare(a, b, stageB, desperate));
+    const room = Math.max(0, maxCount - forced.length);
+    return [...forced, ...expendables.slice(0, room)].sort((a, b) => a - b);
+  };
+
+  // Active held trigger cards (Baron K, Steel, Shoot Q, etc.) and non-desperate Blue Seal.
+  const activeHeldProtect = visibleIndices.filter(i => {
+    const v = stageB.byIndex.get(i);
+    if (!v) return false;
+    return v.heldTriggerActive || v.holdMarginal > 0 || (!desperate && v.endOfRoundResource);
+  });
+
+  // 1. Prefixes of 1..5 expendable cards outside bestPlay's core (scoring + active held triggers).
+  if (bestPlay) {
+    const coreSet = new Set<number>([...bestPlay.scoringIndices, ...activeHeldProtect]);
+    for (const f of forced) coreSet.delete(f);
+    const expendablesOutsideCore = visibleIndices
+      .filter(i => !coreSet.has(i) && !forcedSet.has(i))
+      .sort((a, b) => expendabilityCompare(a, b, stageB, desperate));
+    const coreArr = [...coreSet].sort((a, b) => a - b);
+
+    // Emit prefixes 1..min(limit, expendablesOutsideCore.length) so Ramen/Blue Joker can choose smaller discards!
+    const room = Math.max(0, limit - forced.length);
+    for (let k = 1; k <= Math.min(room, expendablesOutsideCore.length); k++) {
+      register(
+        [...forced, ...expendablesOutsideCore.slice(0, k)],
+        'core_prefix',
+        bestPlay.handId,
+        1,
+        null,
+        coreArr,
+        `Conserva el núcleo de ${HAND_LABEL_ES[bestPlay.handId]} y cambia ${k} carta${k === 1 ? '' : 's'} prescindible${k === 1 ? '' : 's'}.`,
+      );
+    }
+
+    // Also include a strict zero-synergy discard (excludes any card with V>0 or active scoring synergy).
+    const pureExpendables = expendablesOutsideCore.filter(i => {
+      const v = stageB.byIndex.get(i);
+      return !v || (v.V === 0 && !v.scoringSynergyActive && !v.heldTriggerActive);
+    });
+    if (pureExpendables.length > 0 && pureExpendables.length < expendablesOutsideCore.length) {
+      const k = Math.min(room, pureExpendables.length);
+      register(
+        [...forced, ...pureExpendables.slice(0, k)],
+        'core_prefix',
+        bestPlay.handId,
+        1,
+        null,
+        visibleIndices.filter(i => !pureExpendables.slice(0, k).includes(i)),
+        `Conserva el núcleo de ${HAND_LABEL_ES[bestPlay.handId]} y las cartas de sinergia activa.`,
+      );
+    }
+
+    // If all cards outside scoring were protected (e.g. few cards or desperate), also offer keeping ONLY scoring + held multipliers.
+    if (expendablesOutsideCore.length === 0) {
+      const minimalKeep = [...bestPlay.scoringIndices];
+      const disc = makeDiscardsKeeping(minimalKeep);
+      if (disc.length > 0) {
+        register(
+          disc,
+          'core_prefix',
+          bestPlay.handId,
+          1,
+          null,
+          minimalKeep,
+          `Conserva las cartas puntuables de ${HAND_LABEL_ES[bestPlay.handId]} y renueva el resto.`,
+        );
+      }
+    }
+  }
+
+  // 2. Competitive alternative cores from other hand categories in Stage A.
+  const bestByCat = new Map<HandId, ScoredPlayRow>();
+  for (const r of rows) {
+    if (!r.allowed) continue;
+    const prev = bestByCat.get(r.handId);
+    if (!prev || r.score > prev.score) bestByCat.set(r.handId, r);
+  }
+  const altCats = [...bestByCat.values()]
+    .filter(r => !bestPlay || r.handId !== bestPlay.handId)
+    .sort((a, b) => b.score - a.score || compareIndexArrays(a.indices, b.indices))
+    .slice(0, 3);
+  for (const alt of altCats) {
+    const keep = [...alt.scoringIndices, ...activeHeldProtect];
+    const disc = makeDiscardsKeeping(keep);
+    if (disc.length > 0) {
+      register(
+        disc,
+        'alt_core',
+        alt.handId,
+        1,
+        null,
+        alt.scoringIndices,
+        `Conserva la alternativa de ${HAND_LABEL_ES[alt.handId]} y renueva las sobrantes.`,
+      );
+    }
+  }
+
+  // Build rank groups for rank projects & Mouth lock.
+  const byRank = new Map<Rank, number[]>();
+  for (const idx of visibleIndices) {
+    const vc = visibleCard(input, idx);
+    if (!vc || vc.card.enhancement === 'stone') continue;
+    if (!mouthLock && hasRideTheBus && (vc.card.rank === 'J' || vc.card.rank === 'Q' || vc.card.rank === 'K')) continue;
+    const list = byRank.get(vc.card.rank) ?? [];
+    list.push(idx);
+    byRank.set(vc.card.rank, list);
+  }
+  const rankGroups = [...byRank.entries()].sort((a, b) => {
+    if (b[1].length !== a[1].length) return b[1].length - a[1].length;
+    const va = stageB.byIndex.get(a[1][0] ?? -1)?.bestScoringRowScore ?? 0;
+    const vb = stageB.byIndex.get(b[1][0] ?? -1)?.bestScoringRowScore ?? 0;
+    if (vb !== va) return vb - va;
+    return ALL_RANKS.indexOf(b[0]) - ALL_RANKS.indexOf(a[0]);
+  });
+
+  // 3. The Mouth lock projects.
+  if (mouthLock !== null) {
+    if (bestPlay && bestPlay.handId === mouthLock) {
+      const disc = makeDiscardsKeeping([...bestPlay.scoringIndices, ...activeHeldProtect]);
+      if (disc.length > 0) {
+        register(
+          disc,
+          'mouth_project',
+          mouthLock,
+          0,
+          null,
+          bestPlay.scoringIndices,
+          `Conserva la mano válida para La Boca (${HAND_LABEL_ES[mouthLock]}) y cambia las sobrantes.`,
+        );
+      }
+    } else if (
+      mouthLock === 'pair' || mouthLock === 'two_pair' || mouthLock === 'three_kind'
+      || mouthLock === 'full_house' || mouthLock === 'four_kind' || mouthLock === 'five_kind'
+    ) {
+      const g0 = rankGroups[0];
+      const g1 = rankGroups[1];
+      const keep = (mouthLock === 'two_pair' || mouthLock === 'full_house')
+        ? [...(g0?.[1] ?? []), ...(g1 && g1[1].length >= 2 ? g1[1] : [])]
+        : (g0?.[1] ?? []);
+      if (keep.length > 0) {
+        const disc = makeDiscardsKeeping([...keep, ...activeHeldProtect]);
+        if (disc.length > 0) {
+          const targetRanks: Rank[] = [
+            ...(g0 ? [g0[0]] : []),
+            ...(g1 && (mouthLock === 'two_pair' || mouthLock === 'full_house') ? [g1[0]] : []),
+          ];
+          const needed = mouthLock === 'three_kind' ? Math.max(1, 3 - (g0?.[1].length ?? 0))
+            : mouthLock === 'four_kind' ? Math.max(1, 4 - (g0?.[1].length ?? 0))
+              : mouthLock === 'five_kind' ? Math.max(1, 5 - (g0?.[1].length ?? 0))
+                : 1;
+          const drawN = effectiveDrawCount(input, disc.length);
+          const feas = checkRankProjectFeasibility(input, targetRanks, needed, drawN);
+          if (feas.feasible) {
+            register(
+              disc,
+              'mouth_project',
+              mouthLock,
+              needed,
+              feas.knownOuts,
+              keep,
+              `La Boca exige ${HAND_LABEL_ES[mouthLock]}; conserva el rango base y cambia el resto.`,
+            );
+          }
+        }
+      }
+    }
+  }
+
+  // 4. Rank projects (Two Pair / Full House / Three of a Kind / Four of a Kind).
+  const bestScore = bestPlay?.score ?? 0;
+  const twoPairEst = estimateTargetHandScore(input, 'two_pair');
+  const fullHouseEst = estimateTargetHandScore(input, 'full_house');
+  const flushEst = estimateTargetHandScore(input, 'flush');
+  const straightEst = estimateTargetHandScore(input, 'straight');
+
+  if (boss !== 'the_mouth' && rankGroups.length > 0) {
+    const g0 = rankGroups[0]!;
+    const g1 = rankGroups[1];
+    if (g0[1].length === 2 && g1 && g1[1].length === 2 && fullHouseEst > bestScore) {
+      const keep = [...g0[1], ...g1[1], ...activeHeldProtect];
+      const disc = makeDiscardsKeeping(keep);
+      if (disc.length > 0) {
+        const feas = checkRankProjectFeasibility(input, [g0[0], g1[0]], 1, effectiveDrawCount(input, disc.length));
+        if (feas.feasible) {
+          register(
+            disc,
+            'rank_project',
+            'full_house',
+            1,
+            feas.knownOuts,
+            [...g0[1], ...g1[1]],
+            'Conserva la doble pareja para buscar Full sin romper la mano base.',
+          );
+        }
+      }
+    }
+    if (g0[1].length >= 2 && (twoPairEst > bestScore || fullHouseEst > bestScore)) {
+      const keep = [...g0[1], ...activeHeldProtect];
+      const disc = makeDiscardsKeeping(keep);
+      if (disc.length > 0) {
+        const feas = checkRankProjectFeasibility(input, [g0[0]], 1, effectiveDrawCount(input, disc.length));
+        if (feas.feasible) {
+          register(
+            disc,
+            'rank_project',
+            g0[1].length === 2 ? 'two_pair' : 'full_house',
+            1,
+            feas.knownOuts,
+            g0[1],
+            'Conserva el grupo de rango principal y cambia las cartas sobrantes.',
+          );
+        }
+      }
+    }
+  }
+
+  // 5. Flush projects (including Ancient / suit-synergy flushes & Mouth lock/opening).
+  const flushLen = hasFourFingers ? 4 : 5;
+  const mouthOpening = boss === 'the_mouth' && input.handsUsed === 0;
+  const chaseFlush = mouthLock === 'flush' || mouthLock === 'straight_flush' || mouthLock === 'flush_house' || mouthLock === 'flush_five'
+    || (mouthOpening && flushEst >= pace && flushEst > bestScore);
+  const hasSuitJoker = active.has('ancient') || active.has('gluttenous_joker') || active.has('lusty_joker')
+    || active.has('greedy_joker') || active.has('wrathful_joker') || active.has('arrowhead')
+    || active.has('onyx_agate') || active.has('bloodstone') || active.has('droll') || active.has('crafty') || active.has('tribe');
+
+  if (chaseFlush || (boss !== 'the_mouth' && (flushEst > bestScore || hasSuitJoker))) {
+    const suitsToCheck: readonly Suit[] = hasSmeared ? ['H', 'S'] : ALL_SUITS;
+    for (const suit of suitsToCheck) {
+      const matching = visibleIndices.filter(i => {
+        const vc = visibleCard(input, i);
+        return vc !== null && matchesSuit(vc.card, suit, hasSmeared);
+      });
+      const minKeep = mouthLock !== null ? 2 : Math.max(2, flushLen - 2);
+      if (matching.length < minKeep || matching.length >= flushLen) continue;
+      const needed = flushLen - matching.length;
+      const keep = [...matching, ...activeHeldProtect];
+      const disc = makeDiscardsKeeping(keep);
+      if (disc.length === 0) continue;
+      const drawn = effectiveDrawCount(input, disc.length);
+      const feas = checkFlushProjectFeasibility(input, suit, needed, drawn, hasSmeared);
+      if (!feas.feasible) continue;
+      const isMouthViableFlush = mouthLock !== null || (mouthOpening && chaseFlush && bestScore < pace);
+      register(
+        disc,
+        isMouthViableFlush ? 'mouth_project' : 'flush_project',
+        'flush',
+        needed,
+        feas.knownOuts,
+        matching,
+        `Conserva ${matching.length} cartas del mismo palo y busca Color (${needed} faltante${needed === 1 ? '' : 's'}).`,
+      );
+    }
+  }
+
+  // 6. Straight projects (Ace-low, standard, Four Fingers, Shortcut, Mouth opening/lock).
+  const straightLen = hasFourFingers ? 4 : 5;
+  const chaseStraight = mouthLock === 'straight' || mouthLock === 'straight_flush'
+    || (mouthOpening && straightEst >= pace && straightEst > bestScore);
+  if (chaseStraight || (boss !== 'the_mouth' && straightEst > bestScore)) {
+    const rankedVisible = visibleIndices.filter(i => {
+      const vc = visibleCard(input, i);
+      return vc !== null && vc.card.enhancement !== 'stone';
+    });
+    const presentSet = new Set<Rank>();
+    for (const i of rankedVisible) {
+      const vc = visibleCard(input, i);
+      if (vc) presentSet.add(vc.card.rank);
+    }
+
+    const windows: Rank[][] = [];
+    if (straightLen === 5) {
+      windows.push(['A', '2', '3', '4', '5']);
+      for (let i = 0; i <= ALL_RANKS.length - 5; i++) {
+        windows.push([...ALL_RANKS.slice(i, i + 5)]);
+      }
+    } else {
+      windows.push(['A', '2', '3', '4']);
+      for (let i = 0; i <= ALL_RANKS.length - 4; i++) {
+        windows.push([...ALL_RANKS.slice(i, i + 4)]);
+      }
+    }
+    const orderedWindows = chaseStraight ? [...windows].reverse() : windows;
+    const minMatched = mouthLock !== null ? 2 : chaseStraight ? Math.max(2, straightLen - 2) : straightLen - 1;
+
+    for (const win of orderedWindows) {
+      const matched = win.filter(r => presentSet.has(r));
+      const missing = win.filter(r => !presentSet.has(r));
+      // With Shortcut, a 1-rank gap inside the run can also bridge, effectively needing fewer distinct ranks.
+      const needed = hasShortcut ? Math.max(1, Math.min(missing.length, straightLen - matched.length)) : missing.length;
+      if (matched.length < minMatched || needed <= 0) continue;
+
+      const keep: number[] = [];
+      for (const r of matched) {
+        const bestIdx = rankedVisible
+          .filter(i => visibleCard(input, i)?.card.rank === r)
+          .sort((a, b) => {
+            const da = visibleCard(input, a)?.debuffed ? 1 : 0;
+            const db = visibleCard(input, b)?.debuffed ? 1 : 0;
+            if (da !== db) return da - db;
+            const va = stageB.byIndex.get(a);
+            const vb = stageB.byIndex.get(b);
+            if ((vb?.V ?? 0) !== (va?.V ?? 0)) return (vb?.V ?? 0) - (va?.V ?? 0);
+            if ((vb?.modifierTier ?? 0) !== (va?.modifierTier ?? 0)) return (vb?.modifierTier ?? 0) - (va?.modifierTier ?? 0);
+            return a - b;
+          })[0];
+        if (bestIdx !== undefined) keep.push(bestIdx);
+      }
+      const disc = makeDiscardsKeeping([...keep, ...activeHeldProtect]);
+      if (disc.length === 0) continue;
+      const drawn = effectiveDrawCount(input, disc.length);
+      const feas = checkStraightProjectFeasibility(input, missing, needed, drawn);
+      if (!feas.feasible) continue;
+      const isMouthViable = mouthLock !== null || (mouthOpening && chaseStraight && bestScore < pace);
+      register(
+        disc,
+        isMouthViable ? 'mouth_project' : 'straight_project',
+        'straight',
+        needed,
+        feas.knownOuts,
+        keep,
+        `Conserva ${matched.length} rangos de Escalera y renueva las cartas sobrantes.`,
+      );
+    }
+  }
+
+  // Reserve slots per viable family first before truncating at MAX_DISCARD_CANDIDATES (15).
+  const familyOrder: readonly DiscardFamily[] = [
+    'mouth_project',
+    'core_prefix',
+    'rank_project',
+    'flush_project',
+    'straight_project',
+    'alt_core',
+  ];
+  const selected: RawDiscardCandidate[] = [];
+  const pickedKeys = new Set<string>();
+  const addPicked = (c: RawDiscardCandidate): boolean => {
+    if (pickedKeys.has(c.key)) return true;
+    if (selected.length >= MAX_DISCARD_CANDIDATES) return false;
+    pickedKeys.add(c.key);
+    selected.push(c);
+    return true;
+  };
+
+  // Round 1: top candidate from each viable family.
+  for (const fam of familyOrder) {
+    const list = byFamily.get(fam);
+    if (list && list[0]) addPicked(list[0]);
+  }
+  // Round 2: remaining candidates in priority family order up to 15.
+  for (const fam of familyOrder) {
+    const list = byFamily.get(fam);
+    if (!list) continue;
+    for (const c of list) {
+      if (!addPicked(c)) return selected;
+    }
+  }
+  return selected;
+}
+
+/** Evaluate up to 15 discard candidates with at most 1 fixed-selection re-evaluation per candidate. */
+export function evaluateDiscardCandidates(
+  input: RoundInput,
+  rows: readonly ScoredPlayRow[],
+  bestPlay: ScoredPlayRow | null,
+  stageB: StageBAnalysis,
+  scoreRemaining: number,
+): StageCDiscardEvaluation {
+  const rawCandidates = generateDiscardCandidates(input, rows, bestPlay, stageB, scoreRemaining);
+  if (rawCandidates.length === 0) {
+    return {
+      candidates: [],
+      bestCandidate: null,
+      reevaluations: 0,
+      maxDrawnCount: 1,
+      limitedCoverageNotes: [],
+    };
+  }
+
+  const S = bestPlay?.score ?? 0;
+  const pace = scoreRemaining / input.handsLeft;
+  const G = Math.max(0, pace - S);
+  const allowedRows = rows.filter(r => r.allowed);
+
+  const bestScoringSet = new Set<number>(bestPlay?.scoringIndices ?? []);
+  const bestHeldSet = new Set<number>(bestPlay?.heldVisibleIndices ?? []);
+
+  // Pre-compute drawn count for each candidate to get exact L = max(1, max k).
+  const transitions = rawCandidates.map(c => ({
+    raw: c,
+    transition: projectDiscardTransition(input, c.indices),
+  }));
+  const L = Math.max(1, ...transitions.map(t => t.transition.delta.drawnCount));
+
+  let reevaluations = 0;
+  const limitedNotes = new Set<string>();
+  const evaluated: EvaluatedDiscardCandidate[] = [];
+
+  for (const { raw, transition } of transitions) {
+    const discardSet = new Set<number>(raw.indices);
+    // Find best allowed play row from Stage A completely disjoint from D.
+    let survivingRow: ScoredPlayRow | null = null;
+    for (const r of allowedRows) {
+      if (r.indices.some(i => discardSet.has(i))) continue;
+      if (!survivingRow || r.score > survivingRow.score
+        || (r.score === survivingRow.score && compareIndexArrays(r.indices, survivingRow.indices) < 0)) {
+        survivingRow = r;
+      }
+    }
+
+    let preservedScore = 0;
+    let limitedCoverage = false;
+    let reevaluated = false;
+
+    if (survivingRow) {
+      // Map original surviving indices to indices inside transition.nextInput.hand.
+      const indexMap = new Map<number, number>();
+      let nextPos = 0;
+      for (let orig = 0; orig < input.hand.length; orig++) {
+        if (discardSet.has(orig)) continue;
+        indexMap.set(orig, nextPos++);
+      }
+      const mappedPlay = survivingRow.indices
+        .map(i => indexMap.get(i))
+        .filter((x): x is number => x !== undefined);
+
+      if (mappedPlay.length === survivingRow.indices.length && reevaluations < MAX_DISCARD_CANDIDATES) {
+        reevaluations++;
+        reevaluated = true;
+        const nextScorer = createRoundScorer(transition.nextInput);
+        const hiddenPad = transition.unknownWholeHandSensitive ? transition.delta.drawnCount : 0;
+        if (transition.unknownWholeHandSensitive) {
+          limitedCoverage = true;
+          limitedNotes.add('No se acredita nueva activación de Blackboard o Raised Fist con reemplazos desconocidos.');
+        }
+        const reRow = nextScorer.evaluateSelection(mappedPlay, 0, { hiddenHeldPad: hiddenPad });
+        if (reRow) {
+          preservedScore = reRow.score;
+          // Guard against Blackboard/Raised Fist gaining from unknown shrunk hand.
+          if (transition.unknownWholeHandSensitive && transition.delta.castleChipsGain === 0
+            && transition.delta.yorickX100Gain === 0 && transition.delta.hitTheRoadX100Gain === 0
+            && !transition.delta.mysticSummitActivated && transition.delta.moneyGain === 0) {
+            preservedScore = Math.min(preservedScore, survivingRow.score);
+          }
+        } else {
+          preservedScore = survivingRow.score;
+          limitedCoverage = true;
+          limitedNotes.add('Revaluación post-descarte sin cobertura completa; se conserva el valor base como estimación.');
+        }
+      } else {
+        preservedScore = survivingRow.score;
+        limitedCoverage = true;
+      }
+    }
+
+    // Subtract max V(i) among discarded cards ONLY when that card's role is NOT already reflected in S - A(D).
+    let unaccountedMaxV = 0;
+    let discardedSynergyCount = 0;
+    let discardedBestScoreSum = 0;
+    for (const idx of raw.indices) {
+      const cv = stageB.byIndex.get(idx);
+      if (!cv) continue;
+      if (cv.scoringSynergyActive || cv.heldTriggerActive || cv.V > 0) discardedSynergyCount++;
+      discardedBestScoreSum += cv.bestScoringRowScore;
+
+      // If `idx` was a scoring card of bestPlay, dropping it is already reflected in S - A(D).
+      const scoringReflected = bestScoringSet.has(idx);
+      // If `idx` was a held card of bestPlay and we re-evaluated the surviving play without `idx`,
+      // its held contribution is already reflected in S - A(D).
+      const heldReflected = reevaluated && survivingRow !== null && bestHeldSet.has(idx);
+
+      let unreflectedV = 0;
+      if (!scoringReflected && cv.playMarginal > unreflectedV) {
+        unreflectedV = cv.playMarginal;
+      }
+      if (!heldReflected && cv.holdMarginal > unreflectedV) {
+        unreflectedV = cv.holdMarginal;
+      }
+      if (unreflectedV > unaccountedMaxV) unaccountedMaxV = unreflectedV;
+    }
+
+    const k = transition.delta.drawnCount;
+    const isMouthOpeningProject = input.blind.bossId === 'the_mouth'
+      && input.handsUsed === 0
+      && raw.family === 'mouth_project'
+      && S < pace;
+    // On The Mouth opening when current best hand is below pace, locking into that dead hand loses the round;
+    // do not penalize a viable Mouth-opening project for dropping the dead sub-pace hand.
+    const effectiveLoss = isMouthOpeningProject ? 0 : Math.max(0, S - preservedScore);
+    const effectiveUnaccounted = isMouthOpeningProject ? 0 : unaccountedMaxV;
+    const priority = (G * k) / L - effectiveLoss - effectiveUnaccounted;
+
+    evaluated.push({
+      indices: raw.indices,
+      family: raw.family,
+      targetHand: raw.targetHand,
+      missingToComplete: raw.missingToComplete,
+      knownOuts: raw.knownOuts,
+      drawnCount: k,
+      survivingRow,
+      preservedScore,
+      unaccountedMaxV,
+      discardedSynergyCount,
+      discardedBestScoreSum,
+      priority,
+      delta: transition.delta,
+      limitedCoverage,
+      keptCoreIndices: raw.keptCoreIndices,
+      hint: raw.hint,
+    });
+  }
+
+  // Exact deterministic tie-breaking per Section 3C bullet 5:
+  // 1. Higher priority
+  // 2. Lower permanent resource loss
+  // 3. Lower round resource loss
+  // 4. Fewer discarded synergy cards (preserves non-core synergy cards like Ancient Clubs)
+  // 5. Closest viable project (missingToComplete ascending)
+  // 6. More known outs (descending)
+  // 7. Fewer cards discarded (ascending — NEVER auto-tiebreak to more cards)
+  // 8. Lexicographical indices
+  const mouthOpeningActive = input.blind.bossId === 'the_mouth' && input.handsUsed === 0 && S < pace;
+  const EPS = 1e-9;
+  evaluated.sort((a, b) => {
+    if (mouthOpeningActive) {
+      const ma = a.family === 'mouth_project' ? 0 : 1;
+      const mb = b.family === 'mouth_project' ? 0 : 1;
+      if (ma !== mb) return ma - mb;
+      if (ma === 0 && mb === 0) {
+        if (a.missingToComplete !== b.missingToComplete) return a.missingToComplete - b.missingToComplete;
+        if (a.delta.permanentLossRank !== b.delta.permanentLossRank) {
+          return a.delta.permanentLossRank - b.delta.permanentLossRank;
+        }
+        if (b.drawnCount !== a.drawnCount) return b.drawnCount - a.drawnCount;
+        // Preserve registration order among equal Mouth opening projects (higher straights before Ace-low wheel).
+        return 0;
+      }
+    }
+    if (Math.abs(b.priority - a.priority) > EPS) return b.priority - a.priority;
+    if (a.delta.permanentLossRank !== b.delta.permanentLossRank) {
+      return a.delta.permanentLossRank - b.delta.permanentLossRank;
+    }
+    if (a.delta.roundLossRank !== b.delta.roundLossRank) {
+      return a.delta.roundLossRank - b.delta.roundLossRank;
+    }
+    if (a.discardedSynergyCount !== b.discardedSynergyCount) {
+      return a.discardedSynergyCount - b.discardedSynergyCount;
+    }
+    if (a.missingToComplete !== b.missingToComplete) {
+      return a.missingToComplete - b.missingToComplete;
+    }
+    const outsA = a.knownOuts ?? -1;
+    const outsB = b.knownOuts ?? -1;
+    if (outsB !== outsA) return outsB - outsA;
+    if (a.discardedBestScoreSum !== b.discardedBestScoreSum) {
+      return a.discardedBestScoreSum - b.discardedBestScoreSum;
+    }
+    if (a.indices.length !== b.indices.length) return a.indices.length - b.indices.length;
+    return compareIndexArrays(a.indices, b.indices);
+  });
+
+  return {
+    candidates: evaluated,
+    bestCandidate: evaluated[0] ?? null,
+    reevaluations,
+    maxDrawnCount: L,
+    limitedCoverageNotes: [...limitedNotes],
+  };
+}

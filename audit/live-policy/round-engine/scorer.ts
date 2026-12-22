@@ -1,0 +1,1152 @@
+/** Per-context compiled in-memory hand scorer for P1 (EFHIII + normalized visible fallback).
+ * Zero calls to Advisor's strict `scoreHand()` in live mode; zero RNG; zero global mutable state. */
+import { ALL_JOKER_FACTS } from '../../../dist/src/catalog/all-joker-facts.js';
+import { cardChips as catalogCardChips, HAND_BASES, RANKS } from '../../../dist/src/catalog/initial.js';
+import type { Card as CatalogCard } from '../../../dist/src/catalog/initial.js';
+import { HAND_LEVEL_DELTAS } from '../../../dist/src/rules/random-jokers.js';
+import { classifyHand } from '../../../dist/src/rules/scoring.js';
+import { Hand } from '../../../dist/src/reference/vendor/efhiii-sim.js';
+import { ALL_HAND_IDS } from './contract.ts';
+import type {
+  CardSpec,
+  Edition,
+  Enhancement,
+  HandId,
+  Rank,
+  RoundInput,
+  Seal,
+  Suit,
+  VisibleJoker,
+} from './contract.ts';
+import { isHandCategoryAllowed, matchesSuit } from './legal-actions.ts';
+
+export type ScoreKind = 'exact' | 'floor' | 'estimate';
+export type ScoreEngineKind = 'efhiii' | 'visible-fallback' | 'boss-disallowed';
+
+export interface ScoredPlayRow {
+  readonly rowIndex: number;
+  readonly indices: readonly number[];
+  readonly scoringIndices: readonly number[];
+  readonly fillerIndices: readonly number[];
+  readonly heldVisibleIndices: readonly number[];
+  readonly handId: HandId;
+  readonly allowed: boolean;
+  readonly chips: number;
+  readonly mult: number;
+  readonly score: number;
+  readonly moneyDelta: number;
+  readonly scoreKind: ScoreKind;
+  readonly engine: ScoreEngineKind;
+  readonly breaksHalf: boolean;
+  readonly triggersSquare: boolean;
+  readonly triggersFace: boolean;
+  readonly playedGlass: number;
+  readonly heldBlueSeals: number;
+  readonly heldGoldCards: number;
+  readonly heldSteelCount: number;
+  readonly heldBaronKings: number;
+  readonly heldMoonQueens: number;
+  readonly playedKey: string;
+}
+
+export interface CompiledScorer {
+  readonly hasEfhiii: boolean;
+  readonly limitations: readonly string[];
+  readonly evaluateSelection: (
+    indices: readonly number[],
+    rowIndex: number,
+    options?: { readonly hiddenHeldPad?: number; readonly forceNoHeldBonus?: boolean },
+  ) => ScoredPlayRow | null;
+}
+
+interface EfhiiiHandRuntime {
+  randomMode: number;
+  cards: number[][];
+  cardsInHand: number[][];
+  actualCardsInHand: number[][];
+  typeOfHand: number;
+  involvedCards: number[][];
+  earnedMoney: number;
+  compileJokers(): void;
+  compileJokerOrder(): void;
+  compileCards(): void;
+  simulate(): unknown[];
+}
+
+const EFHIII_CATEGORIES: readonly HandId[] = [
+  'flush_five', 'flush_house', 'five_kind', 'straight_flush', 'four_kind',
+  'full_house', 'flush', 'straight', 'three_kind', 'two_pair', 'pair', 'high_card',
+];
+
+const EFHIII_SUITS: Readonly<Record<Suit, number>> = { H: 0, C: 1, D: 2, S: 3 };
+const EFHIII_EDITIONS: Readonly<Record<Edition, number>> = {
+  base: 0, foil: 1, holographic: 2, polychrome: 3, negative: 4,
+};
+const EFHIII_ENHANCEMENTS: Readonly<Record<Enhancement, number>> = {
+  none: 0, bonus: 1, mult: 2, wild: 3, glass: 4, steel: 5, stone: 6, gold: 7, lucky: 8,
+};
+const EFHIII_SEALS: Readonly<Record<Seal, number>> = {
+  none: 0, gold: 1, red: 2, blue: 3, purple: 4,
+};
+
+const PASSIVE_NOOP_BY_RARITY: Readonly<Record<number, number>> = { 1: 10, 2: 8, 3: 71, 4: 86 };
+
+/** Canonical catalogId -> EFHIII internal joker ID. */
+export const EFHIII_JOKER_IDS: Readonly<Record<string, number>> = {
+  joker: 0,
+  jolly: 2, zany: 3, mad: 4, crazy: 5, droll: 6,
+  half_joker: 7, stone: 9, acrobat: 12, sock_and_buskin: 13, mime: 14,
+  greedy_joker: 16, lusty_joker: 17, wrathful_joker: 18, gluttenous_joker: 19,
+  banner: 21, mystic_summit: 22, loyalty_card: 24, hack: 25,
+  misprint: 26, steel_joker: 27, raised_fist: 28, blueprint: 30,
+  glass: 31, scary_face: 32, abstract_joker: 33, ticket: 35, pareidolia: 36,
+  even_steven: 38, odd_todd: 39, wee: 40, business: 41, supernova: 42,
+  seeing_double: 44, duo: 45, trio: 46, family: 47, order: 48, tribe: 49,
+  fibonacci: 51, stencil: 52, ceremonial: 55, fortune_teller: 57,
+  hit_the_road: 58, swashbuckler: 59, flower_pot: 60, ride_the_bus: 61,
+  shoot_the_moon: 62, scholar: 63, smeared: 64, oops: 65, four_fingers: 66,
+  gros_michel: 67, stuntman: 68, hanging_chad: 69, drivers_license: 70,
+  dusk: 74, throwback: 75, idol: 76, brainstorm: 77,
+  bloodstone: 80, arrowhead: 81, onyx_agate: 82, caino: 83, triboulet: 84, yorick: 85,
+  bootstraps: 89, blackboard: 102, runner: 103, ice_cream: 104, dna: 105,
+  splash: 106, blue_joker: 107, constellation: 109, hiker: 110, green_joker: 112,
+  cavendish: 115, card_sharp: 116, red_card: 117, madness: 118, square: 119,
+  vampire: 122, shortcut: 123, hologram: 124, baron: 126, obelisk: 129,
+  midas_mask: 130, photograph: 132, erosion: 135,
+  sly: 140, wily: 141, clever: 142, devious: 143, crafty: 144,
+  lucky_cat: 145, baseball: 146, bull: 147, flash: 150, popcorn: 151,
+  ramen: 152, selzer: 153, trousers: 154, campfire: 155,
+  smiley: 156, ancient: 157, walkie_talkie: 158, castle: 159,
+};
+
+const HELD_SENSITIVE_IDS = new Set([
+  'raised_fist', 'blackboard', 'baron', 'shoot_the_moon', 'mime',
+]);
+
+const RANDOM_FLOOR_JOKER_IDS = new Set([
+  'misprint', 'bloodstone', 'space',
+]);
+
+const CONTAINED_HANDS: Readonly<Record<string, ReadonlySet<HandId>>> = {
+  pair: new Set(['pair', 'two_pair', 'three_kind', 'full_house', 'four_kind', 'five_kind', 'flush_house', 'flush_five']),
+  two_pair: new Set(['two_pair', 'full_house', 'flush_house']),
+  three_kind: new Set(['three_kind', 'full_house', 'four_kind', 'five_kind', 'flush_house', 'flush_five']),
+  four_kind: new Set(['four_kind', 'five_kind', 'flush_five']),
+  straight: new Set(['straight', 'straight_flush']),
+  flush: new Set(['flush', 'straight_flush', 'flush_house', 'flush_five']),
+};
+
+const HAND_TYPE_JOKERS: Readonly<Record<string, { need: string; chips?: number; mult?: number; xmult?: number }>> = {
+  jolly: { need: 'pair', mult: 8 },
+  zany: { need: 'three_kind', mult: 12 },
+  mad: { need: 'two_pair', mult: 10 },
+  crazy: { need: 'straight', mult: 12 },
+  droll: { need: 'flush', mult: 10 },
+  sly: { need: 'pair', chips: 50 },
+  wily: { need: 'three_kind', chips: 100 },
+  clever: { need: 'two_pair', chips: 80 },
+  devious: { need: 'straight', chips: 100 },
+  crafty: { need: 'flush', chips: 80 },
+  duo: { need: 'pair', xmult: 2 },
+  trio: { need: 'three_kind', xmult: 3 },
+  family: { need: 'four_kind', xmult: 4 },
+  order: { need: 'straight', xmult: 3 },
+  tribe: { need: 'flush', xmult: 2 },
+};
+
+const PASSIVE_NON_SCORING_IDS = new Set([
+  'credit_card', 'marble', '8_ball', 'chaos', 'delayed_grat', 'egg', 'burglar', 'faceless',
+  'superposition', 'todo_list', 'seance', 'riff_raff', 'vagabond', 'cloud_9', 'rocket',
+  'luchador', 'gift', 'turtle_bean', 'reserved_parking', 'mail', 'to_the_moon',
+  'hallucination', 'juggler', 'drunkard', 'golden_joker', 'diet_cola', 'trading',
+  'mr_bones', 'troubadour', 'certificate', 'rough_gem', 'ring_master', 'merry_andy',
+  'matador', 'invisible', 'satellite', 'cartomancer', 'astronomer', 'burnt', 'chicot',
+  'perkeo', 'sixth_sense', 'space', 'business', 'midas_mask', 'dna', 'ticket', 'hiker',
+]);
+
+export function cardBaseChips(card: CardSpec): number {
+  const catalogCard: CatalogCard = {
+    instanceId: 'tmp',
+    rank: card.rank,
+    suit: card.suit,
+    edition: card.edition ?? 'base',
+    enhancement: card.enhancement ?? 'none',
+    seal: card.seal ?? 'none',
+    extraChips: card.extraChips ?? 0,
+  };
+  return catalogCardChips(catalogCard);
+}
+
+export function isFaceCard(card: CardSpec, hasPareidolia: boolean): boolean {
+  if (card.enhancement === 'stone') return false;
+  return hasPareidolia || card.rank === 'J' || card.rank === 'Q' || card.rank === 'K';
+}
+
+export function rankNumericValue(rank: Rank): number {
+  if (rank === 'A') return 11;
+  if (rank === 'K' || rank === 'Q' || rank === 'J') return 10;
+  return Number(rank);
+}
+
+function getCounter(joker: VisibleJoker, ...keys: readonly string[]): number | null {
+  for (const k of keys) {
+    const v = joker.counters[k];
+    if (typeof v === 'number' && Number.isSafeInteger(v)) return v;
+  }
+  return null;
+}
+
+function encodeCardTuple(card: CardSpec, debuffed: boolean): number[] | null {
+  const rankIdx = RANKS.indexOf(card.rank);
+  const suitIdx = EFHIII_SUITS[card.suit];
+  const edition = EFHIII_EDITIONS[card.edition ?? 'base'];
+  const enhancement = EFHIII_ENHANCEMENTS[card.enhancement ?? 'none'];
+  const seal = EFHIII_SEALS[card.seal ?? 'none'];
+  if (rankIdx < 0 || suitIdx === undefined || edition === undefined || enhancement === undefined || seal === undefined) {
+    return null;
+  }
+  return [rankIdx, suitIdx, edition, enhancement, seal, card.extraChips ?? 0, debuffed ? 1 : 0];
+}
+
+function encodeJokerTuple(
+  joker: VisibleJoker,
+  input: RoundInput,
+  moneyOverride: number,
+  activeIds: ReadonlySet<string>,
+  hasOops: boolean,
+): number[] | null {
+  const idStr = joker.catalogId;
+  const edition = EFHIII_EDITIONS[joker.edition ?? 'base'];
+  if (edition === undefined) return null;
+  const disabled = joker.debuffed ? 1 : 0;
+  const sellValue = joker.sellValue ?? 0;
+
+  const efId = EFHIII_JOKER_IDS[idStr];
+  if (efId === undefined) {
+    const fact = ALL_JOKER_FACTS[idStr];
+    if (!fact) return null;
+    if (!disabled && !PASSIVE_NON_SCORING_IDS.has(idStr)) {
+      // Unknown active scoring effect outside EFHIII -> bail to visible fallback cleanly.
+      const hasAnyBonus = getCounter(joker, 'mult', 'chips', 'x100') !== null;
+      if (hasAnyBonus) return null;
+    }
+    const noopId = PASSIVE_NOOP_BY_RARITY[fact.rarity] ?? 10;
+    return [noopId, 0, edition, disabled, sellValue];
+  }
+
+  let val = 0;
+  if (!disabled) {
+    switch (idStr) {
+      case 'acrobat':
+      case 'dusk':
+        val = input.handsLeft === 1 ? 1 : 0;
+        break;
+      case 'banner':
+        val = input.discardsLeft;
+        break;
+      case 'mystic_summit':
+        val = input.discardsLeft === 0 ? 1 : 0;
+        break;
+      case 'loyalty_card': {
+        const rem = getCounter(joker, 'remaining', 'hands');
+        if (rem === null) return null;
+        val = rem;
+        break;
+      }
+      case 'stencil': {
+        const stencils = input.jokers.filter(j => j !== null && j.catalogId === 'stencil').length;
+        val = Math.max(1, input.jokerSlots - input.jokers.length + stencils) - 1;
+        break;
+      }
+      case 'stone': {
+        const c = getCounter(joker, 'chips');
+        if (c === null) return null;
+        val = c / 25;
+        break;
+      }
+      case 'steel_joker': {
+        if (activeIds.has('vampire')) return null;
+        const x100 = getCounter(joker, 'x100');
+        if (x100 === null) return null;
+        val = (x100 - 100) / 20;
+        break;
+      }
+      case 'glass': {
+        if (hasOops) return null;
+        const x100 = getCounter(joker, 'x100');
+        if (x100 === null) return null;
+        val = (x100 - 100) / 150;
+        break;
+      }
+      case 'wee': {
+        const c = getCounter(joker, 'chips');
+        if (c === null) return null;
+        val = c / 8;
+        break;
+      }
+      case 'ceremonial':
+      case 'fortune_teller':
+      case 'green_joker':
+      case 'ride_the_bus': {
+        const m = getCounter(joker, 'mult', 'greenMult');
+        if (m === null) return null;
+        val = m;
+        break;
+      }
+      case 'hit_the_road':
+      case 'madness': {
+        const x100 = getCounter(joker, 'x100');
+        if (x100 === null) return null;
+        val = (x100 - 100) / 50;
+        break;
+      }
+      case 'drivers_license': {
+        const enh = getCounter(joker, 'enhanced');
+        if (enh === null) return null;
+        val = enh;
+        break;
+      }
+      case 'throwback':
+      case 'hologram':
+      case 'campfire':
+      case 'lucky_cat': {
+        const x100 = getCounter(joker, 'x100');
+        if (x100 === null) return null;
+        val = (x100 - 100) / 25;
+        break;
+      }
+      case 'caino': {
+        const x100 = getCounter(joker, 'x100');
+        if (x100 === null) return null;
+        val = (x100 - 100) / 100;
+        break;
+      }
+      case 'yorick': {
+        const x100 = getCounter(joker, 'x100');
+        if (x100 === null) return null;
+        val = x100 / 100;
+        break;
+      }
+      case 'bootstraps':
+        val = Math.floor(Math.max(0, moneyOverride) / 5);
+        break;
+      case 'constellation':
+      case 'vampire': {
+        const x100 = getCounter(joker, 'x100');
+        if (x100 === null) return null;
+        val = (x100 - 100) / 10;
+        break;
+      }
+      case 'red_card': {
+        const m = getCounter(joker, 'mult');
+        if (m === null) return null;
+        val = m / 3;
+        break;
+      }
+      case 'obelisk': {
+        const x100 = getCounter(joker, 'x100');
+        if (x100 === null) return null;
+        val = (x100 - 100) / 20;
+        break;
+      }
+      case 'erosion': {
+        const m = getCounter(joker, 'mult');
+        if (m === null) return null;
+        val = m / 4;
+        break;
+      }
+      case 'bull':
+        val = Math.max(0, moneyOverride);
+        break;
+      case 'flash':
+      case 'trousers': {
+        const m = getCounter(joker, 'mult');
+        if (m === null) return null;
+        val = m / 2;
+        break;
+      }
+      case 'popcorn': {
+        const m = getCounter(joker, 'mult');
+        if (m === null) return null;
+        val = (20 - m) / 4;
+        break;
+      }
+      case 'ramen': {
+        const x100 = getCounter(joker, 'x100');
+        if (x100 === null) return null;
+        val = 200 - x100;
+        break;
+      }
+      case 'runner': {
+        const c = getCounter(joker, 'chips');
+        if (c === null) return null;
+        val = c / 15;
+        break;
+      }
+      case 'ice_cream': {
+        const c = getCounter(joker, 'chips');
+        if (c === null) return null;
+        val = (100 - c) / 5;
+        break;
+      }
+      case 'blue_joker': {
+        const c = getCounter(joker, 'chips');
+        if (c === null) return null;
+        val = (c - 104) / 2;
+        break;
+      }
+      case 'square': {
+        const c = getCounter(joker, 'chips');
+        if (c === null) return null;
+        val = c / 4;
+        break;
+      }
+      case 'castle': {
+        const c = getCounter(joker, 'chips');
+        if (c === null) return null;
+        val = c / 3;
+        break;
+      }
+      case 'ancient': {
+        if (joker.targetSuit === null) return null;
+        val = EFHIII_SUITS[joker.targetSuit];
+        break;
+      }
+      case 'idol': {
+        if (joker.targetRank === null || joker.targetSuit === null) return null;
+        const rIdx = RANKS.indexOf(joker.targetRank);
+        if (rIdx < 0) return null;
+        val = rIdx * 4 + EFHIII_SUITS[joker.targetSuit];
+        break;
+      }
+      case 'swashbuckler': {
+        if (input.jokers.some(other => other !== null && other !== joker && other.sellValue === null)) {
+          return null;
+        }
+        val = 0;
+        break;
+      }
+      default:
+        val = 0;
+    }
+    if (!Number.isFinite(val)) return null;
+  }
+
+  return [efId, val, edition, disabled, sellValue];
+}
+
+function buildEfhiiiHandsTable(input: RoundInput): { hands: number[][]; hasObservatory: boolean } | null {
+  const hasObservatory = input.vouchers.includes('v_observatory');
+  const isArm = input.blind.bossId === 'the_arm';
+  const table: number[][] = [];
+  for (const handId of EFHIII_CATEGORIES) {
+    const stat = input.hands[handId];
+    const [baseC, baseM] = HAND_BASES[handId];
+    const [dC, dM] = HAND_LEVEL_DELTAS[handId];
+    if (stat.chips !== baseC + dC * (stat.level - 1) || stat.mult !== baseM + dM * (stat.level - 1)) {
+      return null;
+    }
+    const effectiveLevel = isArm ? Math.max(1, stat.level - 1) : stat.level;
+    const planets = hasObservatory ? (input.heldPlanets[handId] ?? 0) : 0;
+    table.push([effectiveLevel, planets, stat.playedRun, stat.playedRound]);
+  }
+  return { hands: table, hasObservatory };
+}
+
+function resolveCopiedJoker(jokers: readonly (VisibleJoker | null)[], index: number, depth = 0): VisibleJoker | null {
+  if (depth > 6) return null;
+  const joker = jokers[index];
+  if (!joker || joker.debuffed) return null;
+  if (joker.catalogId === 'blueprint') {
+    return index + 1 < jokers.length ? resolveCopiedJoker(jokers, index + 1, depth + 1) : null;
+  }
+  if (joker.catalogId === 'brainstorm') {
+    return index > 0 ? resolveCopiedJoker(jokers, 0, depth + 1) : null;
+  }
+  return joker;
+}
+
+function toCatalogCards(input: RoundInput, indices: readonly number[]): CatalogCard[] {
+  const out: CatalogCard[] = [];
+  for (const idx of indices) {
+    const hc = input.hand[idx];
+    if (!hc || hc.visibility !== 'visible') continue;
+    out.push({
+      instanceId: String(idx),
+      rank: hc.card.rank,
+      suit: hc.card.suit,
+      edition: hc.card.edition ?? 'base',
+      enhancement: hc.card.enhancement ?? 'none',
+      seal: hc.card.seal ?? 'none',
+      extraChips: hc.card.extraChips ?? 0,
+      debuff: hc.debuffed,
+    });
+  }
+  return out;
+}
+
+function scoreWithVisibleFallback(
+  input: RoundInput,
+  playedIndices: readonly number[],
+  heldVisibleIndices: readonly number[],
+  hasHiddenInHand: boolean,
+  forceNoHeldBonus: boolean,
+): {
+  readonly handId: HandId;
+  readonly scoringIndices: readonly number[];
+  readonly chips: number;
+  readonly mult: number;
+  readonly score: number;
+  readonly moneyDelta: number;
+  readonly allowed: boolean;
+  readonly engine: ScoreEngineKind;
+} | null {
+  const visibleJokers = input.jokers.filter((j): j is VisibleJoker => j !== null);
+  const activeJokers = visibleJokers.filter(j => !j.debuffed);
+  const activeIds = new Set(activeJokers.map(j => j.catalogId));
+  const classifyRoster = [...activeIds];
+
+  const playedCatalog = toCatalogCards(input, playedIndices);
+  if (playedCatalog.length === 0) return null;
+  const classified = classifyHand(playedCatalog, classifyRoster);
+  const handId = classified.hand;
+  const scoringIndices = activeIds.has('splash')
+    ? [...playedIndices]
+    : classified.scoring.map(c => Number(c.instanceId)).sort((a, b) => a - b);
+
+  const allowed = isHandCategoryAllowed(input, handId)
+    && !(input.blind.bossId === 'the_psychic' && playedIndices.length !== 5);
+  if (!allowed) {
+    return {
+      handId,
+      scoringIndices,
+      chips: 0,
+      mult: 0,
+      score: 0,
+      moneyDelta: 0,
+      allowed: false,
+      engine: 'boss-disallowed',
+    };
+  }
+
+  const stat = input.hands[handId];
+  let chips = stat.chips;
+  let mult = stat.mult;
+  if (input.blind.bossId === 'the_arm' && stat.level > 1) {
+    const [dC, dM] = HAND_LEVEL_DELTAS[handId];
+    chips = Math.max(0, chips - dC);
+    mult = Math.max(1, mult - dM);
+  }
+  if (input.blind.bossId === 'the_flint') {
+    chips = Math.round(chips / 2);
+    mult = Math.max(1, Math.round(mult / 2));
+  }
+
+  let moneyDelta = input.blind.bossId === 'the_tooth' ? -playedIndices.length : 0;
+  const hasPareidolia = activeIds.has('pareidolia');
+  const hasSmeared = activeIds.has('smeared');
+
+  const effectiveSlots = input.jokers.map((joker, idx) => ({
+    own: joker,
+    debuffed: !joker || joker.debuffed,
+    effect: resolveCopiedJoker(input.jokers, idx),
+  }));
+  const countEffect = (id: string) => effectiveSlots.filter(s => !s.debuffed && s.effect?.catalogId === id).length;
+  const chadCount = countEffect('hanging_chad');
+  const sockCount = countEffect('sock_and_buskin');
+  const hackCount = countEffect('hack');
+  const seltzerCount = countEffect('selzer');
+  const duskCount = input.handsLeft === 1 ? countEffect('dusk') : 0;
+  const mimeCount = countEffect('mime');
+  const baseballCount = countEffect('baseball');
+
+  // 1. Played scoring cards + per-card triggers.
+  let firstFaceIndex: number | null = null;
+  for (let pos = 0; pos < scoringIndices.length; pos++) {
+    const idx = scoringIndices[pos];
+    if (idx === undefined) continue;
+    const hc = input.hand[idx];
+    if (!hc || hc.visibility !== 'visible' || hc.debuffed) continue;
+    const card = hc.card;
+    const face = isFaceCard(card, hasPareidolia);
+    if (face && firstFaceIndex === null) firstFaceIndex = idx;
+    let triggers = 1;
+    if (card.seal === 'red') triggers += 1;
+    if (pos === 0 && chadCount > 0) triggers += 2 * chadCount;
+    if (face && sockCount > 0) triggers += sockCount;
+    if ((card.rank === '2' || card.rank === '3' || card.rank === '4' || card.rank === '5') && hackCount > 0) {
+      triggers += hackCount;
+    }
+    if (seltzerCount > 0) triggers += seltzerCount;
+    if (duskCount > 0) triggers += duskCount;
+
+    for (let t = 0; t < triggers; t++) {
+      chips += cardBaseChips(card);
+      if (card.enhancement === 'mult') mult += 4;
+      if (card.enhancement === 'glass') mult *= 2;
+      if (card.edition === 'foil') chips += 50;
+      if (card.edition === 'holographic') mult += 10;
+      if (card.edition === 'polychrome') mult *= 1.5;
+      if (card.seal === 'gold') moneyDelta += 3;
+
+      for (const slot of effectiveSlots) {
+        if (slot.debuffed || !slot.effect) continue;
+        const k = slot.effect.catalogId;
+        if (k === 'photograph' && idx === firstFaceIndex) mult *= 2;
+        else if (k === 'scary_face' && face) chips += 30;
+        else if (k === 'smiley' && face) mult += 5;
+        else if (k === 'scholar' && card.rank === 'A') { chips += 20; mult += 4; }
+        else if (k === 'fibonacci' && (card.rank === 'A' || card.rank === '2' || card.rank === '3' || card.rank === '5' || card.rank === '8')) mult += 8;
+        else if (k === 'even_steven' && (card.rank === '2' || card.rank === '4' || card.rank === '6' || card.rank === '8' || card.rank === '10')) mult += 4;
+        else if (k === 'odd_todd' && (card.rank === 'A' || card.rank === '3' || card.rank === '5' || card.rank === '7' || card.rank === '9')) chips += 31;
+        else if (k === 'walkie_talkie' && (card.rank === '10' || card.rank === '4')) { chips += 10; mult += 4; }
+        else if (k === 'greedy_joker' && matchesSuit(card, 'D', hasSmeared)) mult += 3;
+        else if (k === 'lusty_joker' && matchesSuit(card, 'H', hasSmeared)) mult += 3;
+        else if (k === 'wrathful_joker' && matchesSuit(card, 'S', hasSmeared)) mult += 3;
+        else if (k === 'gluttenous_joker' && matchesSuit(card, 'C', hasSmeared)) mult += 3;
+        else if (k === 'arrowhead' && matchesSuit(card, 'S', hasSmeared)) chips += 50;
+        else if (k === 'onyx_agate' && matchesSuit(card, 'C', hasSmeared)) mult += 7;
+        else if (k === 'triboulet' && (card.rank === 'K' || card.rank === 'Q')) mult *= 2;
+        else if (k === 'ancient' && slot.effect.targetSuit !== null && matchesSuit(card, slot.effect.targetSuit, hasSmeared)) mult *= 1.5;
+        else if (k === 'idol' && slot.effect.targetRank !== null && slot.effect.targetSuit !== null && card.rank === slot.effect.targetRank && matchesSuit(card, slot.effect.targetSuit, hasSmeared)) mult *= 2;
+        else if (k === 'hiker') chips += 5;
+      }
+    }
+  }
+
+  // 2. Held-in-hand triggers (conservative when hidden cards exist or forced off).
+  if (!forceNoHeldBonus) {
+    const activeHeld: { idx: number; card: CardSpec }[] = [];
+    for (const idx of heldVisibleIndices) {
+      const hc = input.hand[idx];
+      if (!hc || hc.visibility !== 'visible' || hc.debuffed) continue;
+      activeHeld.push({ idx, card: hc.card });
+    }
+    let lowestHeld: { idx: number; card: CardSpec } | null = null;
+    for (const item of activeHeld) {
+      if (item.card.enhancement === 'stone') continue;
+      if (!lowestHeld || rankNumericValue(item.card.rank) <= rankNumericValue(lowestHeld.card.rank)) {
+        lowestHeld = item;
+      }
+    }
+    for (const item of activeHeld) {
+      const triggers = 1 + (item.card.seal === 'red' ? 1 : 0) + mimeCount;
+      for (let t = 0; t < triggers; t++) {
+        if (item.card.enhancement === 'steel') mult *= 1.5;
+        for (const slot of effectiveSlots) {
+          if (slot.debuffed || !slot.effect) continue;
+          const k = slot.effect.catalogId;
+          if (k === 'baron' && item.card.rank === 'K') mult *= 1.5;
+          else if (k === 'shoot_the_moon' && item.card.rank === 'Q') mult += 13;
+          else if (k === 'raised_fist' && !hasHiddenInHand && lowestHeld && item.idx === lowestHeld.idx) {
+            mult += 2 * rankNumericValue(item.card.rank);
+          }
+        }
+      }
+    }
+  }
+
+  // 3. Joker-slot scoring left-to-right.
+  const scoringSuits = new Set<Suit>();
+  let hasWildScoring = false;
+  let hasClubScoring = false;
+  let hasOtherThanClubScoring = false;
+  let scoringFaces = false;
+  for (const idx of scoringIndices) {
+    const hc = input.hand[idx];
+    if (!hc || hc.visibility !== 'visible' || hc.debuffed) continue;
+    if (isFaceCard(hc.card, hasPareidolia)) scoringFaces = true;
+    if (hc.card.enhancement === 'stone') continue;
+    if (hc.card.enhancement === 'wild') hasWildScoring = true;
+    else scoringSuits.add(hc.card.suit);
+    if (matchesSuit(hc.card, 'C', hasSmeared)) hasClubScoring = true;
+    if (hc.card.enhancement === 'wild' || !matchesSuit(hc.card, 'C', hasSmeared)) hasOtherThanClubScoring = true;
+  }
+  const stencilCount = visibleJokers.filter(j => j.catalogId === 'stencil').length;
+  const emptyJokerSlots = Math.max(0, input.jokerSlots - input.jokers.length);
+  const effectiveMoney = input.money + moneyDelta;
+
+  for (const slot of effectiveSlots) {
+    if (slot.debuffed || !slot.own) continue;
+    const ed = slot.own.edition ?? 'base';
+    if (ed === 'foil') chips += 50;
+    else if (ed === 'holographic') mult += 10;
+
+    const eff = slot.effect;
+    if (eff) {
+      const k = eff.catalogId;
+      const ht = HAND_TYPE_JOKERS[k];
+      if (ht) {
+        if (CONTAINED_HANDS[ht.need]?.has(handId)) {
+          if (ht.chips) chips += ht.chips;
+          if (ht.mult) mult += ht.mult;
+          if (ht.xmult) mult *= ht.xmult;
+        }
+      } else if (k === 'joker') mult += 4;
+      else if (k === 'gros_michel') mult += 15;
+      else if (k === 'cavendish') mult *= 3;
+      else if (k === 'stuntman') chips += 250;
+      else if (k === 'half_joker') { if (playedIndices.length <= 3) mult += 20; }
+      else if (k === 'supernova') mult += stat.playedRun + 1;
+      else if (k === 'blackboard') {
+        if (!hasHiddenInHand && !forceNoHeldBonus) {
+          const allBlack = heldVisibleIndices.every(i => {
+            const hc = input.hand[i];
+            if (!hc || hc.visibility !== 'visible') return false;
+            return hc.card.enhancement === 'wild' || hc.card.suit === 'S' || hc.card.suit === 'C';
+          });
+          if (allBlack) mult *= 3;
+        }
+      } else if (k === 'banner') chips += 30 * input.discardsLeft;
+      else if (k === 'mystic_summit') { if (input.discardsLeft === 0) mult += 15; }
+      else if (k === 'acrobat') { if (input.handsLeft === 1) mult *= 3; }
+      else if (k === 'card_sharp') { if (stat.playedRound > 0) mult *= 3; }
+      else if (k === 'abstract_joker') mult += 3 * input.jokers.length;
+      else if (k === 'stencil') mult *= Math.max(1, emptyJokerSlots + stencilCount);
+      else if (k === 'flower_pot') {
+        if (scoringSuits.size + (hasWildScoring ? 1 : 0) >= 4) mult *= 3;
+      } else if (k === 'seeing_double') {
+        if (hasClubScoring && hasOtherThanClubScoring) mult *= 2;
+      } else if (k === 'todo_list') {
+        if (eff.targetHand === handId) moneyDelta += 4;
+      } else if (k === 'drivers_license') {
+        const enh = getCounter(eff, 'enhanced');
+        if (enh !== null && enh >= 16) mult *= 3;
+      } else if (k === 'ride_the_bus') {
+        if (!scoringFaces) {
+          const m = getCounter(eff, 'mult');
+          if (m !== null) mult += m + 1;
+        }
+      } else if (k === 'green_joker') {
+        const m = getCounter(eff, 'mult', 'greenMult');
+        if (m !== null) mult += m + 1;
+      } else if (k === 'bull') {
+        chips += 2 * Math.max(0, effectiveMoney);
+      } else if (k === 'bootstraps') {
+        mult += 2 * Math.floor(Math.max(0, effectiveMoney) / 5);
+      } else if (k === 'swashbuckler') {
+        let sumSell = 0;
+        for (const other of input.jokers) {
+          if (other && other !== slot.own && other.sellValue !== null) sumSell += other.sellValue;
+        }
+        mult += sumSell;
+      } else if (k === 'square') {
+        const c = getCounter(eff, 'chips');
+        if (c !== null) chips += c + (playedIndices.length === 4 ? 4 : 0);
+      } else if (k === 'runner') {
+        const c = getCounter(eff, 'chips');
+        if (c !== null) chips += c + (CONTAINED_HANDS.straight?.has(handId) ? 15 : 0);
+      } else if (k === 'trousers') {
+        const m = getCounter(eff, 'mult');
+        if (m !== null) mult += m + (CONTAINED_HANDS.two_pair?.has(handId) ? 2 : 0);
+      } else if (k === 'loyalty_card') {
+        const rem = getCounter(eff, 'remaining', 'hands');
+        if (rem === 0) mult *= 4;
+      } else {
+        const c = getCounter(eff, 'chips');
+        const m = getCounter(eff, 'mult');
+        const x100 = getCounter(eff, 'x100');
+        if (c !== null) chips += c;
+        if (m !== null) mult += m;
+        if (x100 !== null && x100 > 100) mult *= x100 / 100;
+      }
+    }
+
+    if (ed === 'polychrome') mult *= 1.5;
+
+    // Baseball Card triggers X1.5 on each Uncommon joker in slot order.
+    if (baseballCount > 0) {
+      const rarity = ALL_JOKER_FACTS[slot.own.catalogId]?.rarity ?? 0;
+      if (rarity === 2) {
+        for (let b = 0; b < baseballCount; b++) mult *= 1.5;
+      }
+    }
+  }
+
+  // Observatory held planets (X1.5 each matching handId).
+  if (input.vouchers.includes('v_observatory')) {
+    const pCount = input.heldPlanets[handId] ?? 0;
+    for (let i = 0; i < pCount; i++) mult *= 1.5;
+  }
+
+  if (input.deckId === 'plasma') {
+    chips = mult = Math.floor((chips + mult) / 2);
+  }
+  const rawScore = chips * mult;
+  const normalized = rawScore > 0 && rawScore < 1e15 ? Number(rawScore.toPrecision(12)) : rawScore;
+  const score = normalized < 1 ? 0 : Math.floor(normalized);
+
+  return {
+    handId,
+    scoringIndices,
+    chips: Math.round(chips),
+    mult: Math.round(mult * 100) / 100,
+    score,
+    moneyDelta,
+    allowed: true,
+    engine: 'visible-fallback',
+  };
+}
+
+/** Compile a reusable per-context scorer (compiles EFHIII jokers ONCE, with local cash-delta cache). */
+export function createRoundScorer(
+  input: RoundInput,
+  options: { readonly allowEfhiii?: boolean } = {},
+): CompiledScorer {
+  const limitations: string[] = [];
+  const hasHiddenInHand = input.hand.some(c => c.visibility === 'hidden');
+  const hasHiddenJoker = input.jokers.some(j => j === null);
+  const visibleJokers = input.jokers.filter((j): j is VisibleJoker => j !== null);
+  const activeJokers = visibleJokers.filter(j => !j.debuffed);
+  const activeIds = new Set(activeJokers.map(j => j.catalogId));
+  const hasPareidolia = activeIds.has('pareidolia');
+  const hasHalf = activeIds.has('half_joker');
+  const hasSquare = activeIds.has('square');
+  const hasBaron = activeIds.has('baron');
+  const hasMoon = activeIds.has('shoot_the_moon');
+  const hasOops = activeIds.has('oops');
+  const hasRandomFloorJoker = [...activeIds].some(id => RANDOM_FLOOR_JOKER_IDS.has(id));
+  const hasHeldSensitive = [...activeIds].some(id => HELD_SENSITIVE_IDS.has(id))
+    || input.hand.some(c => c.visibility === 'visible' && !c.debuffed && c.card.enhancement === 'steel');
+  const isHookWithHeldSensitive = input.blind.bossId === 'the_hook' && hasHeldSensitive;
+  const isFlint = input.blind.bossId === 'the_flint';
+  const isTooth = input.blind.bossId === 'the_tooth';
+  const cashSensitive = activeIds.has('bull') || activeIds.has('bootstraps');
+
+  if (isFlint) {
+    limitations.push('El Pedernal usa el evaluador visible por discrepancia conocida de redondeo en efhiii.');
+  }
+  if (hasHiddenInHand) {
+    limitations.push('Hay cartas boca abajo en mano; la puntuación visible excluye efectos sobre identidades ocultas.');
+  }
+  if (hasHiddenJoker) {
+    limitations.push('Hay comodines ocultos; no se reconstruye su identidad ni orden.');
+  }
+  if (isHookWithHeldSensitive) {
+    limitations.push('El Garfio puede descartar hasta 2 cartas retenidas al azar antes de puntuar.');
+  }
+
+  let baseModel: EfhiiiHandRuntime | null = null;
+  let handsPack: { hands: number[][]; hasObservatory: boolean } | null = null;
+  const deltaModels = new Map<number, EfhiiiHandRuntime>();
+  const plasmaDeck = input.deckId === 'plasma';
+  const theEye = input.blind.bossId === 'the_eye';
+
+  const tryCompileEfhiii =
+    (options.allowEfhiii ?? true) && !isFlint && !hasHiddenInHand && !hasHiddenJoker;
+
+  if (tryCompileEfhiii) {
+    handsPack = buildEfhiiiHandsTable(input);
+    if (handsPack) {
+      const compiledJokers: number[][] = [];
+      let allEncoded = true;
+      for (const j of visibleJokers) {
+        const tuple = encodeJokerTuple(j, input, input.money, activeIds, hasOops);
+        if (!tuple) {
+          allEncoded = false;
+          break;
+        }
+        compiledJokers.push(tuple);
+      }
+      if (allEncoded) {
+        const makeModel = (jArr: number[][]): EfhiiiHandRuntime => {
+          const m = new Hand({
+            cards: [],
+            cardsInHand: [],
+            jokers: jArr.map(j => j.slice()),
+            hands: handsPack!.hands.map(h => h.slice()),
+            TheFlint: false,
+            TheEye: theEye,
+            PlasmaDeck: plasmaDeck,
+            Observatory: handsPack!.hasObservatory,
+          }) as unknown as EfhiiiHandRuntime;
+          m.randomMode = 1;
+          m.compileJokers();
+          m.compileJokerOrder();
+          return m;
+        };
+        baseModel = makeModel(compiledJokers);
+        deltaModels.set(0, baseModel);
+      }
+    }
+  }
+
+  const getDeltaModel = (moneyDeltaBeforeJokers: number): EfhiiiHandRuntime | null => {
+    if (!baseModel || !handsPack) return null;
+    if (!cashSensitive || moneyDeltaBeforeJokers === 0) return baseModel;
+    const cached = deltaModels.get(moneyDeltaBeforeJokers);
+    if (cached) return cached;
+    const adjJokers: number[][] = [];
+    for (const j of visibleJokers) {
+      const tuple = encodeJokerTuple(j, input, input.money + moneyDeltaBeforeJokers, activeIds, hasOops);
+      if (!tuple) return null;
+      adjJokers.push(tuple);
+    }
+    const m = new Hand({
+      cards: [],
+      cardsInHand: [],
+      jokers: adjJokers.map(j => j.slice()),
+      hands: handsPack.hands.map(h => h.slice()),
+      TheFlint: false,
+      TheEye: theEye,
+      PlasmaDeck: plasmaDeck,
+      Observatory: handsPack.hasObservatory,
+    }) as unknown as EfhiiiHandRuntime;
+    m.randomMode = 1;
+    m.compileJokers();
+    m.compileJokerOrder();
+    deltaModels.set(moneyDeltaBeforeJokers, m);
+    return m;
+  };
+
+  // Pre-encode visible hand card tuples once.
+  const preEncodedTuples: (number[] | null)[] = input.hand.map(hc =>
+    hc.visibility === 'visible' ? encodeCardTuple(hc.card, hc.debuffed) : null,
+  );
+  const allVisibleIndices: number[] = [];
+  for (let i = 0; i < input.hand.length; i++) {
+    if (input.hand[i]?.visibility === 'visible') allVisibleIndices.push(i);
+  }
+
+  const evaluateSelection = (
+    indices: readonly number[],
+    rowIndex: number,
+    evalOpts: { readonly hiddenHeldPad?: number; readonly forceNoHeldBonus?: boolean } = {},
+  ): ScoredPlayRow | null => {
+    if (indices.length === 0 || indices.length > 5) return null;
+    const playedSet = new Set<number>(indices);
+    const heldVisibleIndices: number[] = [];
+    for (const idx of allVisibleIndices) {
+      if (!playedSet.has(idx)) heldVisibleIndices.push(idx);
+    }
+
+    const effectiveHiddenHeld = hasHiddenInHand || (evalOpts.hiddenHeldPad ?? 0) > 0;
+    const useEfhiii = baseModel !== null && !effectiveHiddenHeld && !evalOpts.forceNoHeldBonus
+      && !(activeIds.has('vampire') && indices.some(i => {
+        const hc = input.hand[i];
+        return hc?.visibility === 'visible' && hc.debuffed && hc.card.enhancement !== null && hc.card.enhancement !== 'none';
+      }));
+
+    let handId: HandId | null = null;
+    let scoringIndices: readonly number[] = [];
+    let chips = 0;
+    let mult = 0;
+    let score = 0;
+    let moneyDelta = 0;
+    let allowed = true;
+    let engine: ScoreEngineKind = 'visible-fallback';
+    let scoreKind: ScoreKind = 'estimate';
+
+    if (useEfhiii) {
+      const playedTuples: number[][] = [];
+      let tuplesOk = true;
+      for (const i of indices) {
+        const t = preEncodedTuples[i];
+        if (!t) { tuplesOk = false; break; }
+        playedTuples.push(t.slice());
+      }
+      const heldTuples: number[][] = [];
+      if (tuplesOk) {
+        for (const i of heldVisibleIndices) {
+          const t = preEncodedTuples[i];
+          if (!t) { tuplesOk = false; break; }
+          heldTuples.push(t.slice());
+        }
+      }
+      const preDelta = isTooth ? -indices.length : 0;
+      let model = tuplesOk ? getDeltaModel(preDelta) : null;
+      if (model && tuplesOk) {
+        model.actualCardsInHand = [];
+        model.cards = playedTuples;
+        model.cardsInHand = heldTuples;
+        model.compileCards();
+
+        const cat = EFHIII_CATEGORIES[model.typeOfHand];
+        if (cat) {
+          handId = cat;
+          const sc: number[] = [];
+          let goldSealMoney = 0;
+          for (let p = 0; p < playedTuples.length; p++) {
+            const tup = playedTuples[p];
+            const origIdx = indices[p];
+            if (!tup || origIdx === undefined) continue;
+            if (tup[3] === EFHIII_ENHANCEMENTS.stone || model.involvedCards.includes(tup)) {
+              sc.push(origIdx);
+              const hc = input.hand[origIdx];
+              if (hc?.visibility === 'visible' && !hc.debuffed && hc.card.seal === 'gold') {
+                goldSealMoney += 3;
+              }
+            }
+          }
+          scoringIndices = sc;
+
+          if (cashSensitive && goldSealMoney > 0) {
+            const adj = getDeltaModel(preDelta + goldSealMoney);
+            if (adj) {
+              model = adj;
+              model.actualCardsInHand = [];
+              model.cards = indices.map(i => preEncodedTuples[i]!.slice());
+              model.cardsInHand = heldVisibleIndices.map(i => preEncodedTuples[i]!.slice());
+              model.compileCards();
+            }
+          }
+
+          allowed = isHandCategoryAllowed(input, handId)
+            && !(input.blind.bossId === 'the_psychic' && indices.length !== 5);
+          if (!allowed) {
+            chips = 0;
+            mult = 0;
+            score = 0;
+            moneyDelta = 0;
+            engine = 'boss-disallowed';
+            scoreKind = 'exact';
+          } else {
+            const result = model.simulate();
+            const r0 = Number(result[0]);
+            const r1 = Number(result[1]);
+            const scoreFloat = r0 * 10 ** r1;
+            const r2 = result[2];
+            const r3 = result[3];
+            const chipsRaw = Array.isArray(r2) ? Number(r2[0]) * 10 ** Number(r2[1]) : Number(r2);
+            const multRaw = Array.isArray(r3) ? Number(r3[0]) * 10 ** Number(r3[1]) : Number(r3);
+            if (Number.isFinite(scoreFloat) && scoreFloat >= 0 && Number.isFinite(chipsRaw) && Number.isFinite(multRaw)) {
+              const normalizedScore = scoreFloat > 0 && scoreFloat < 1e15 ? Number(scoreFloat.toPrecision(12)) : scoreFloat;
+              score = normalizedScore < 1 ? 0 : Math.floor(normalizedScore);
+              chips = Math.round(chipsRaw);
+              mult = Math.round(multRaw * 100) / 100;
+              moneyDelta = (model.earnedMoney || 0) + goldSealMoney + preDelta;
+              engine = 'efhiii';
+              const hasLuckyScoring = scoringIndices.some(i => {
+                const hc = input.hand[i];
+                return hc?.visibility === 'visible' && !hc.debuffed && hc.card.enhancement === 'lucky';
+              });
+              if (isHookWithHeldSensitive && heldVisibleIndices.length > 0) {
+                scoreKind = 'estimate';
+              } else if (hasRandomFloorJoker || hasLuckyScoring) {
+                scoreKind = 'floor';
+              } else {
+                scoreKind = 'exact';
+              }
+            } else {
+              handId = null;
+            }
+          }
+        }
+      }
+    }
+
+    if (handId === null) {
+      const fb = scoreWithVisibleFallback(
+        input,
+        indices,
+        heldVisibleIndices,
+        effectiveHiddenHeld,
+        Boolean(evalOpts.forceNoHeldBonus),
+      );
+      if (!fb) return null;
+      handId = fb.handId;
+      scoringIndices = fb.scoringIndices;
+      chips = fb.chips;
+      mult = fb.mult;
+      score = fb.score;
+      moneyDelta = fb.moneyDelta;
+      allowed = fb.allowed;
+      engine = fb.engine;
+      scoreKind = fb.allowed ? 'estimate' : 'exact';
+    }
+
+    const scoringSet = new Set<number>(scoringIndices);
+    const fillerIndices = indices.filter(i => !scoringSet.has(i));
+    let playedGlass = 0;
+    let triggersFace = false;
+    for (const i of indices) {
+      const hc = input.hand[i];
+      if (!hc || hc.visibility !== 'visible') continue;
+      if (hc.card.enhancement === 'glass') playedGlass++;
+      if (scoringSet.has(i) && !hc.debuffed && isFaceCard(hc.card, hasPareidolia)) triggersFace = true;
+    }
+
+    let heldBlueSeals = 0;
+    let heldGoldCards = 0;
+    let heldSteelCount = 0;
+    let heldBaronKings = 0;
+    let heldMoonQueens = 0;
+    for (const i of heldVisibleIndices) {
+      const hc = input.hand[i];
+      if (!hc || hc.visibility !== 'visible' || hc.debuffed) continue;
+      if (hc.card.seal === 'blue') heldBlueSeals++;
+      if (hc.card.enhancement === 'gold') heldGoldCards++;
+      if (hc.card.enhancement === 'steel') heldSteelCount++;
+      if (hasBaron && hc.card.rank === 'K') heldBaronKings++;
+      if (hasMoon && hc.card.rank === 'Q') heldMoonQueens++;
+    }
+
+    return {
+      rowIndex,
+      indices,
+      scoringIndices,
+      fillerIndices,
+      heldVisibleIndices,
+      handId,
+      allowed,
+      chips,
+      mult,
+      score,
+      moneyDelta,
+      scoreKind,
+      engine,
+      breaksHalf: hasHalf && indices.length > 3,
+      triggersSquare: hasSquare && indices.length === 4,
+      triggersFace,
+      playedGlass,
+      heldBlueSeals,
+      heldGoldCards,
+      heldSteelCount,
+      heldBaronKings,
+      heldMoonQueens,
+      playedKey: indices.join(','),
+    };
+  };
+
+  return {
+    hasEfhiii: baseModel !== null,
+    limitations,
+    evaluateSelection,
+  };
+}
+
+export function estimateTargetHandScore(input: RoundInput, handId: HandId): number {
+  const stat = input.hands[handId];
+  let chips = stat.chips + 30;
+  let mult = stat.mult;
+  let xmult = 1;
+  for (const j of input.jokers) {
+    if (!j || j.debuffed) continue;
+    const ht = HAND_TYPE_JOKERS[j.catalogId];
+    if (ht && CONTAINED_HANDS[ht.need]?.has(handId)) {
+      if (ht.chips) chips += ht.chips;
+      if (ht.mult) mult += ht.mult;
+      if (ht.xmult) xmult *= ht.xmult;
+    } else if (j.catalogId === 'supernova') {
+      mult += stat.playedRun + 1;
+    } else if (j.catalogId === 'card_sharp' && stat.playedRound > 0) {
+      xmult *= 3;
+    } else if (j.catalogId === 'abstract_joker') {
+      mult += 3 * input.jokers.length;
+    } else if (j.catalogId === 'banner') {
+      chips += 30 * input.discardsLeft;
+    } else if (j.catalogId === 'bull') {
+      chips += 2 * Math.max(0, input.money);
+    } else {
+      const c = getCounter(j, 'chips');
+      const m = getCounter(j, 'mult', 'greenMult');
+      const x100 = getCounter(j, 'x100');
+      if (c !== null) chips += c;
+      if (m !== null) mult += m;
+      if (x100 !== null && x100 > 100) xmult *= x100 / 100;
+    }
+  }
+  return Math.floor(chips * mult * xmult);
+}
+
+export const ALL_HAND_IDS_ORDERED: readonly HandId[] = ALL_HAND_IDS;
