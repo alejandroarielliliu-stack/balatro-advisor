@@ -1,0 +1,192 @@
+import type { CandidateAction } from '../decision-contract.js';
+
+/** Strict Fase A experimental arms (all share utility-2.1-mc weights, P1 pilot, epsilon=0).
+ * - A0 (Control): exact 7f41dd1 behavior (no recovered counters, legacy swap path).
+ * - A1 (Observability): public counter recovery + canonical ID/unknown-counter fidelity, legacy swaps.
+ * - A2 (Full Fase A): public counter recovery + structured executable swaps with pre/post validation. */
+export type PhaseAArm = 'A0' | 'A1' | 'A2';
+
+export interface PhaseAOptions {
+  arm?: PhaseAArm | undefined;
+  recoverCounters?: boolean | undefined;
+  structuredSwaps?: boolean | undefined;
+}
+
+export interface ResolvedPhaseAConfig {
+  readonly arm: PhaseAArm;
+  readonly recoverCounters: boolean;
+  readonly structuredSwaps: boolean;
+}
+
+const ARM_DEFAULTS: Readonly<Record<PhaseAArm, ResolvedPhaseAConfig>> = Object.freeze({
+  A0: Object.freeze({ arm: 'A0', recoverCounters: false, structuredSwaps: false }),
+  A1: Object.freeze({ arm: 'A1', recoverCounters: true, structuredSwaps: false }),
+  A2: Object.freeze({ arm: 'A2', recoverCounters: true, structuredSwaps: true }),
+});
+
+/** Resolve Fase A experimental isolation flags. Rejects unknown arm names explicitly.
+ * Defaults to A0 (Control) so production and existing callers preserve exact 7f41dd1 parity. */
+export function resolvePhaseAConfig(input?: PhaseAOptions | PhaseAArm | null): ResolvedPhaseAConfig {
+  if (input === undefined || input === null) return ARM_DEFAULTS.A0;
+  if (typeof input === 'string') {
+    const key = input.trim().toUpperCase() as PhaseAArm;
+    if (!Object.hasOwn(ARM_DEFAULTS, key)) {
+      throw new Error(`Brazo experimental de Fase A desconocido: "${input}". Usa A0, A1 o A2.`);
+    }
+    return ARM_DEFAULTS[key];
+  }
+  const base = input.arm !== undefined ? resolvePhaseAConfig(input.arm) : ARM_DEFAULTS.A0;
+  const recoverCounters = input.recoverCounters ?? base.recoverCounters;
+  const structuredSwaps = input.structuredSwaps ?? base.structuredSwaps;
+  if (!recoverCounters && !structuredSwaps) return ARM_DEFAULTS.A0;
+  if (recoverCounters && !structuredSwaps) return ARM_DEFAULTS.A1;
+  if (recoverCounters && structuredSwaps) return ARM_DEFAULTS.A2;
+  // Allow explicit custom flag combination while keeping arm metadata transparent.
+  return Object.freeze({ arm: base.arm, recoverCounters, structuredSwaps });
+}
+
+/** Canonical joker ID aliases discovered between Balatro 1.0.1o catalog IDs and advisor/sim strings. */
+export const JOKER_CATALOG_ID_ALIASES: Readonly<Record<string, string>> = Object.freeze({
+  spare_trousers: 'trousers',
+  canio: 'caino',
+  seltzer: 'selzer',
+  half_joker: 'half',
+  abstract_joker: 'abstract',
+  golden_joker: 'golden',
+  gluttonous_joker: 'gluttenous_joker',
+});
+
+/** Normalize a joker identifier to its canonical ALL_JOKER_FACTS catalog key. */
+export function normalizeCanonicalJokerId(id: string): string {
+  const clean = String(id ?? '').trim();
+  const stripped = clean.startsWith('j_') ? clean.slice(2) : clean;
+  return JOKER_CATALOG_ID_ALIASES[stripped] ?? stripped;
+}
+
+export type CounterProvenance = 'confirmed_manual' | 'confirmed_tracker' | 'public_tooltip';
+
+export type CounterUnit =
+  | 'chips'
+  | 'mult'
+  | 'x100'
+  | 'suit_index'
+  | 'rank_value'
+  | 'hands'
+  | 'rounds'
+  | 'dollars'
+  | 'hand_size'
+  | 'hand_index'
+  | 'cards_remaining';
+
+export interface CounterMetadata {
+  readonly unit: CounterUnit;
+  readonly min: number;
+  readonly max: number | null;
+  readonly initial: number;
+}
+
+/** Canonical, source-agnostic public counter observation (reusable from frontend or BalatroBot adapter). */
+export interface PublicCounterObservation {
+  readonly instanceId: string;
+  readonly catalogId: string;
+  readonly counterKey: string;
+  readonly value: number;
+  readonly unit: CounterUnit;
+  readonly min: number;
+  readonly max: number | null;
+  readonly provenance: CounterProvenance;
+}
+
+export interface CounterConflictRecord {
+  readonly instanceId: string;
+  readonly catalogId: string;
+  readonly counterKey: string;
+  readonly existingValue: number;
+  readonly existingSource: string;
+  readonly observedValue: number;
+  readonly observedProvenance: CounterProvenance;
+  readonly resolution: 'preserved_confirmed' | 'kept_unknown_ambiguous';
+}
+
+export interface CounterRejectionRecord {
+  readonly instanceId: string;
+  readonly catalogId: string;
+  readonly counterKey: string;
+  readonly rawValue: unknown;
+  readonly reason: string;
+}
+
+export interface PublicCounterRecoveryReport {
+  readonly recovered: readonly PublicCounterObservation[];
+  readonly preservedConfirmed: readonly PublicCounterObservation[];
+  readonly conflicts: readonly CounterConflictRecord[];
+  readonly rejected: readonly CounterRejectionRecord[];
+  readonly stillUnknown: readonly string[];
+  readonly handSizeReconciled: boolean;
+}
+
+/** Structured, title-independent shop plan contract (never depends on Spanish labels or joker names). */
+export type StructuredShopStep =
+  | { readonly kind: 'hold' }
+  | { readonly kind: 'reroll' }
+  | { readonly kind: 'sell_joker'; readonly sellInstanceId: string; readonly catalogId?: string }
+  | { readonly kind: 'buy_joker'; readonly offerId: string; readonly catalogId?: string }
+  | { readonly kind: 'buy_voucher'; readonly offerId: string; readonly catalogId?: string }
+  | { readonly kind: 'buy_playing_card'; readonly offerId: string; readonly catalogId?: string }
+  | { readonly kind: 'buy_use_consumable'; readonly offerId: string; readonly catalogId?: string }
+  | { readonly kind: 'buy_consumable'; readonly offerId: string; readonly catalogId?: string }
+  | { readonly kind: 'open_pack'; readonly offerId: string; readonly catalogId?: string };
+
+export interface StructuredShopPlan {
+  readonly actionId: string;
+  readonly actionKind: CandidateAction['kind'];
+  readonly steps: readonly StructuredShopStep[];
+  readonly sellInstanceId?: string | undefined;
+  readonly offerId?: string | undefined;
+  readonly soldCatalogId?: string | undefined;
+  readonly boughtCatalogId?: string | undefined;
+  readonly expectedMoneyAfter: number | null;
+}
+
+export interface ExecutorCapabilities {
+  /** BalatroBot v1.5.2 buy.lua:134 rejects buying NEGATIVE jokers when joker count >= joker limit. */
+  readonly rejectNegativeBuyWhenFull?: boolean | undefined;
+  /** Remaining shop action budget for the current visit (a swap requires >= 2 steps). */
+  readonly remainingShopSteps?: number | undefined;
+  /** Whether the executor allows spending into debt covered by Credit Card. Defaults to true (Balatro rule). */
+  readonly allowCreditCardDebt?: boolean | undefined;
+}
+
+export type SwapValidationIssueCode =
+  | 'not_in_shop'
+  | 'hidden_inventory'
+  | 'missing_sell_joker'
+  | 'eternal_joker'
+  | 'unknown_sell_value'
+  | 'missing_offer'
+  | 'unsupported_offer'
+  | 'unknown_price'
+  | 'insufficient_money_after_sell'
+  | 'no_slots_after_sell'
+  | 'executor_negative_full_slot'
+  | 'insufficient_step_budget'
+  | 'catalog_mismatch'
+  | 'h2_rule_rejected';
+
+export interface SwapValidationResult {
+  readonly ok: boolean;
+  readonly code?: SwapValidationIssueCode | undefined;
+  readonly reason?: string | undefined;
+  readonly sellInstanceId?: string | undefined;
+  readonly offerId?: string | undefined;
+  readonly sellIndex?: number | undefined;
+  readonly offerIndex?: number | undefined;
+  readonly sellValue?: number | undefined;
+  readonly buyPrice?: number | undefined;
+  readonly moneyAfterSell?: number | undefined;
+  readonly moneyAfterBuy?: number | undefined;
+  readonly creditLimitAfterSell?: number | undefined;
+  readonly slotsAfterSell?: number | undefined;
+  readonly occupiedAfterSell?: number | undefined;
+  readonly h2Verified?: boolean | undefined;
+}

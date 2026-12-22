@@ -29,6 +29,8 @@ export interface SelectiveSimOptions {
  budgetMs?:number|undefined;
  maxCandidates?:number|undefined;
  samples?:8|16|32|64|128|undefined;
+ /** Fase A (A1/A2): forward strictObservedCounters to fast-mc. Defaults to false (A0 control parity). */
+ strictObservedCounters?:boolean|undefined;
 }
 
 export interface SelectiveSimResult {
@@ -85,7 +87,11 @@ export function runSelectiveShopSimulation(
  let baseRates:{winRate:number;spareHandRate:number};
  const evaluateOne=(candState:GameStateV02):{winRate:number;spareHandRate:number}|null=>{
   if(isFastMc&&!options.estimate){
-   const est=estimateFastBlindMc(candState,{samples,deadlineMs});
+   const est=estimateFastBlindMc(candState,{
+    samples,
+    deadlineMs,
+    ...(options.strictObservedCounters?{strictObservedCounters:true}:{}),
+   });
    if(est.status!=='estimated')return null;
    return {winRate:est.winProb,spareHandRate:est.spareHandRate};
   }
@@ -188,7 +194,12 @@ export function assessShopWithSelectiveSim(
   };
  }
 
- const selectiveSim=runSelectiveShopSimulation(state,initial,options.selectiveSim);
+ const selectiveSim=runSelectiveShopSimulation(state,initial,{
+  ...options.selectiveSim,
+  ...(options.strictObservedCounters&&options.selectiveSim?.strictObservedCounters===undefined
+   ?{strictObservedCounters:true}
+   :{}),
+ });
  if(!selectiveSim.simByActionId){
   return {
    ...initial,

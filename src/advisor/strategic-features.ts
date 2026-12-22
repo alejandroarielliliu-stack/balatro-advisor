@@ -12,6 +12,7 @@ import {
  effectiveInterestReserve,isFinalBossShop,ownsCashScalingJoker,projectEconomicHorizon,shopAnte,
 } from './shop-fallback.js';
 import {inferPrimaryHand} from './skip-tag-strategy.js';
+import {normalizeCanonicalJokerId} from './shadow22/contract.js';
 import {predictStateValue} from './value-estimator.js';
 import type {StateValuePrediction,ValueEstimatorArtifact} from './value-estimator.js';
 
@@ -43,6 +44,9 @@ export interface FeatureExtractionContext {
  /** Use calibrated MC winProb cutoff (`< 0.65`) for regime detection when `baseSimWinRate` is known (`shadow-2.1-mc`).
   * Defaults to `false` (exact parity with production `utility-2.1-bt`). */
  mcRegime?:boolean|undefined;
+ /** Fase A (A1/A2): canonical joker ID parity + no invented unknown counters in proxy/features.
+  * Defaults to `false` for bit-for-bit A0 control parity. */
+ strictObservedCounters?:boolean|undefined;
 }
 
 function topHandsByLevel(state:GameStateV02):{primary:HandId|null;tiedTop:Set<HandId>;mostPlayed:HandId|null} {
@@ -118,10 +122,23 @@ export function extractStrategicFeatures(
 ):StrategicFeatureVector {
  const calibrated=Boolean(context.calibrated);
  const mcRegime=Boolean(context.mcRegime);
- const proxyOpts=calibrated?{calibrated:true}:undefined;
+ const strictObservedCounters=Boolean(context.strictObservedCounters);
+ const proxyOpts=(calibrated||strictObservedCounters)
+  ?{...(calibrated?{calibrated:true}:{}),...(strictObservedCounters?{strictObservedCounters:true}:{})}
+  :undefined;
  const baseProxy=context.baseProxy??estimatePartialRunScore(state,proxyOpts);
  const afterProxy=candidate.action.kind==='hold'?baseProxy:estimatePartialRunScore(candidate.projectedState,proxyOpts);
  const sim=context.simByActionId?.get(candidate.action.actionId);
+ const inSet=(id:string|undefined,set:ReadonlySet<string>):boolean=>{
+  if(!id)return false;
+  if(set.has(id))return true;
+  if(!strictObservedCounters)return false;
+  const norm=normalizeCanonicalJokerId(id);
+  if(set.has(norm))return true;
+  if(norm==='trousers'&&set.has('spare_trousers'))return true;
+  if(norm==='caino'&&set.has('canio'))return true;
+  return false;
+ };
 
  const ante=shopAnte(state)??1;
  const moneyBefore=value(state.observed.money)??0;
@@ -190,25 +207,25 @@ export function extractStrategicFeatures(
   &&!Object.values(soldJokerInstance.counters).some(f=>f.status==='known');
 
  const boughtIsRental=candidate.boughtJokerStickers?.includes('rental')??false;
- const boughtIsUniversalXMult=!!boughtId&&UNIVERSAL_SCALING_XMULT.has(boughtId);
+ const boughtIsUniversalXMult=inSet(boughtId,UNIVERSAL_SCALING_XMULT);
  const boughtScalingVal=isBuyOrSwap&&!!boughtId&&!boughtIsRental
-  ?(boughtIsUniversalXMult?1.2:(TIER2_SCALING_JOKERS.has(boughtId)||TIER3_XMULT_JOKERS.has(boughtId)?0.8:0))
+  ?(boughtIsUniversalXMult?1.2:(inSet(boughtId,TIER2_SCALING_JOKERS)||inSet(boughtId,TIER3_XMULT_JOKERS)?0.8:0))
   :0;
  const soldScalingVal=isSellOrSwap&&!!soldId
-  ?(UNIVERSAL_SCALING_XMULT.has(soldId)?1.2:(TIER2_SCALING_JOKERS.has(soldId)||TIER3_XMULT_JOKERS.has(soldId)?0.8:0))
+  ?(inSet(soldId,UNIVERSAL_SCALING_XMULT)?1.2:(inSet(soldId,TIER2_SCALING_JOKERS)||inSet(soldId,TIER3_XMULT_JOKERS)?0.8:0))
   :0;
  const boughtEconVal=isBuyOrSwap&&!!boughtId&&!boughtIsRental&&!isFinalBossShop(state)
-  &&(ECON_JOKERS.has(boughtId)||UNMODELED_ACTIVE_ECON_JOKERS.has(boughtId))
+  &&(inSet(boughtId,ECON_JOKERS)||inSet(boughtId,UNMODELED_ACTIVE_ECON_JOKERS))
   ?(ante<=3?1.1:0.6)
   :0;
  const soldEconVal=isSellOrSwap&&!!soldId&&!isFinalBossShop(state)
-  &&(ECON_JOKERS.has(soldId)||UNMODELED_ACTIVE_ECON_JOKERS.has(soldId))
+  &&(inSet(soldId,ECON_JOKERS)||inSet(soldId,UNMODELED_ACTIVE_ECON_JOKERS))
   ?(ante<=3?1.1:0.6)
   :0;
 
  const boughtIsDecayingLate=!!boughtId&&DECAYING_LATE_JOKERS.has(boughtId)&&ante>=4;
  const boughtIsPureUtility=!!boughtId&&TIER0_UTILITY_JOKERS.has(boughtId)&&!ECON_JOKERS.has(boughtId)&&!UNMODELED_ACTIVE_ECON_JOKERS.has(boughtId);
- const isDormantXMultBought=isBuyOrSwap&&!!boughtId&&TIER3_XMULT_JOKERS.has(boughtId)&&deltaXMult<=0.05&&deltaFlatMult<=0;
+ const isDormantXMultBought=isBuyOrSwap&&inSet(boughtId,TIER3_XMULT_JOKERS)&&deltaXMult<=0.05&&deltaFlatMult<=0;
  const sellsUnknownCounterScaler=isSellOrSwap&&soldHasUnknownCounter&&(soldScalingVal>0||soldEconVal>0)?1:0;
 
  const ownsStencil=owned.some(j=>j.catalogId==='stencil');

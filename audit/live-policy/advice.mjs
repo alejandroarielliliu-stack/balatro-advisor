@@ -3,8 +3,12 @@ import { createHash } from 'node:crypto';
 import { isMainThread, parentPort, Worker } from 'node:worker_threads';
 import { ALL_JOKER_FACTS } from '../../dist/src/catalog/all-joker-facts.js';
 import { validateCurrentState } from '../../dist/src/state/validation.js';
+import { resolvePhaseAConfig } from '../../dist/src/advisor/shadow22/contract.js';
+import { reconcilePublicCounters } from '../../dist/src/advisor/shadow22/public-state.js';
+import { buildStructuredShopPlan } from '../../dist/src/advisor/shadow22/actions.js';
 import { adaptVisibleState, projectBetweenRoundDeckMultiset } from '../../tools/playtest-visible-state.mjs';
 import { matchHandToDeckInstanceIds } from './deck-tracker.mjs';
+import { extractBalatroBotPublicCounters } from './public-counters-adapter.mjs';
 
 const value = fact => fact?.status === 'known' ? fact.value : undefined;
 const known = value => ({ status:'known', source:'manual', value });
@@ -33,7 +37,8 @@ function currentBlind(visible) {
   return blindKinds.find(kind => ['SELECT','CURRENT'].includes(visible.blinds?.[kind]?.status));
 }
 
-export function adaptLiveState(input, tracker) {
+export function adaptLiveState(input, tracker, options = {}) {
+  const phaseA = resolvePhaseAConfig(options.phaseA ?? (options.recoverCounters !== undefined || options.structuredSwaps !== undefined ? options : undefined));
   const visible = visibleState(input);
   let ante = visible.ante_num;
   let blindKind = currentBlind(visible);
@@ -105,24 +110,35 @@ export function adaptLiveState(input, tracker) {
     for (const [key, counter] of Object.entries(tracker.jokerCounters?.[cardId] ?? {})) {
       if (Number.isSafeInteger(counter) && Object.hasOwn(joker.counters,key)) joker.counters[key] = known(counter);
     }
-    const rawCard = rawJokersById.get(cardId);
-    const eff = String(rawCard?.value?.effect ?? '');
-    if (eff) {
-      if (joker.catalogId === 'ramen' && joker.counters.x100?.status !== 'known') {
-        const m = /^X(\d+(?:\.\d+)?)\s+Mult\b/i.exec(eff) ?? /Currently\s+X(\d+(?:\.\d+)?)\s+Mult/i.exec(eff);
-        if (m) {
-          const x100 = Math.round(Number(m[1]) * 100);
-          if (Number.isSafeInteger(x100) && x100 >= 101 && x100 <= 200) joker.counters.x100 = known(x100);
+    if (!phaseA.recoverCounters) {
+      // Exact 7f41dd1 A0 control behavior: only Ramen + Ancient public tooltip conciliation.
+      const rawCard = rawJokersById.get(cardId);
+      const eff = String(rawCard?.value?.effect ?? '');
+      if (eff) {
+        if (joker.catalogId === 'ramen' && joker.counters.x100?.status !== 'known') {
+          const m = /^X(\d+(?:\.\d+)?)\s+Mult\b/i.exec(eff) ?? /Currently\s+X(\d+(?:\.\d+)?)\s+Mult/i.exec(eff);
+          if (m) {
+            const x100 = Math.round(Number(m[1]) * 100);
+            if (Number.isSafeInteger(x100) && x100 >= 101 && x100 <= 200) joker.counters.x100 = known(x100);
+          }
+        } else if (joker.catalogId === 'ancient' && joker.counters.suit?.status !== 'known') {
+          const suitIdx = /\bSpades?\b/i.test(eff) ? 0 : /\bHearts?\b/i.test(eff) ? 1 : /\bDiamonds?\b/i.test(eff) ? 2 : /\bClubs?\b/i.test(eff) ? 3 : -1;
+          if (suitIdx >= 0) joker.counters.suit = known(suitIdx);
         }
-      } else if (joker.catalogId === 'ancient' && joker.counters.suit?.status !== 'known') {
-        const suitIdx = /\bSpades?\b/i.test(eff) ? 0 : /\bHearts?\b/i.test(eff) ? 1 : /\bDiamonds?\b/i.test(eff) ? 2 : /\bClubs?\b/i.test(eff) ? 3 : -1;
-        if (suitIdx >= 0) joker.counters.suit = known(suitIdx);
       }
     }
   }
-  const validated = validateCurrentState(state);
+  let finalState = state;
+  let counterRecovery = null;
+  if (phaseA.recoverCounters) {
+    const publicObs = extractBalatroBotPublicCounters(visible, roster);
+    const reconciled = reconcilePublicCounters(state, publicObs);
+    finalState = reconciled.state;
+    counterRecovery = reconciled.report;
+  }
+  const validated = validateCurrentState(finalState);
   if (!validated.ok) throw new Error('Proyección inválida: '+JSON.stringify(validated.errors));
-  return {...projection,state:validated.value};
+  return {...projection,state:validated.value,phaseA,counterRecovery};
 }
 
 function sourceChoice(offerId) {
@@ -130,7 +146,37 @@ function sourceChoice(offerId) {
   return match ? { offerId, area:match[1], id:Number(match[2]) } : {};
 }
 
-function shopAction(state, shop) {
+function shopAction(state, shop, structuredPlan = null) {
+  if (structuredPlan) {
+    if (structuredPlan.actionKind === 'hold') return { kind: 'hold', method: 'next_round', plan: structuredPlan };
+    if (structuredPlan.actionKind === 'reroll') return { kind: 'reroll', method: 'reroll', plan: structuredPlan };
+    if (structuredPlan.actionKind === 'swap_joker' && structuredPlan.sellInstanceId && structuredPlan.offerId) {
+      return {
+        kind: 'swap_joker',
+        method: 'swap',
+        sell: { ...sourceChoice(structuredPlan.sellInstanceId), ...(structuredPlan.soldCatalogId ? { catalogId: structuredPlan.soldCatalogId } : {}) },
+        buy: { ...sourceChoice(structuredPlan.offerId), ...(structuredPlan.boughtCatalogId ? { catalogId: structuredPlan.boughtCatalogId } : {}) },
+        plan: structuredPlan,
+      };
+    }
+    if (structuredPlan.actionKind === 'sell_joker' && structuredPlan.sellInstanceId) {
+      return {
+        kind: 'sell_joker',
+        method: 'sell',
+        ...sourceChoice(structuredPlan.sellInstanceId),
+        plan: structuredPlan,
+      };
+    }
+    if (structuredPlan.actionKind === 'open_pack' && structuredPlan.offerId) {
+      return { kind: 'pack', method: 'buy', ...sourceChoice(structuredPlan.offerId), plan: structuredPlan };
+    }
+    if ((structuredPlan.actionKind === 'buy_use_planet' || structuredPlan.actionKind === 'buy_use_tarot') && structuredPlan.offerId) {
+      return { kind: 'buy_use', method: 'buy', ...sourceChoice(structuredPlan.offerId), plan: structuredPlan };
+    }
+    if ((structuredPlan.actionKind === 'buy_joker' || structuredPlan.actionKind === 'buy_voucher' || structuredPlan.actionKind === 'buy_playing_card' || structuredPlan.actionKind === 'buy_consumable') && structuredPlan.offerId) {
+      return { kind: structuredPlan.actionKind, method: 'buy', ...sourceChoice(structuredPlan.offerId), plan: structuredPlan };
+    }
+  }
   if (!shop) return { kind:'unavailable',method:null };
   if (shop.kind==='hold') return { kind:'hold',method:'next_round' };
   if (shop.kind==='reroll') return { kind:'reroll',method:'reroll' };
@@ -193,18 +239,21 @@ async function workerLoop() {
   const { estimateBlindSurvival } = await import('../../dist/src/advisor/next-blind-survival.js');
   const shopEstimate = cachedRunEstimator();
   let shopCallSeq = 0;
-  parentPort.on('message',({state,watchdogMs,policyMode,epsilon})=>{
+  parentPort.on('message',({state,watchdogMs,policyMode,epsilon,phaseA})=>{
     try {
+      const resolvedPhaseA = resolvePhaseAConfig(phaseA);
       if (state.phase==='shop') {
         shopCallSeq++;
         if (policyMode==='utility-2.1-mc' || policyMode==='utility-2.1-bt' || policyMode==='shadow-2.2' || policyMode==='shadow-2.0') {
           const is22 = policyMode==='shadow-2.2';
           const is21Mc = policyMode==='utility-2.1-mc';
           const is21 = policyMode==='utility-2.1-bt' || is21Mc;
+          const strictObservedCounters = resolvedPhaseA.recoverCounters;
           const shadow = assessShopWithSelectiveSim(state, {
             ...(is22 ? { model: UTILITY_MODEL_V2_2, valueModel: VALUE_MODEL_V2_2 } : {}),
             ...(is21 ? { model: UTILITY_MODEL_V2_1_BT } : {}),
             ...(is21Mc ? { calibrated: true, mcRegime: true } : {}),
+            ...(strictObservedCounters ? { strictObservedCounters: true } : {}),
             selectiveSim: is21Mc
               ? {
                   engine: 'fast-mc',
@@ -212,16 +261,21 @@ async function workerLoop() {
                   maxCandidates: FAST_MC_SELECTIVE_MAX_CANDIDATES,
                   uncertaintyThreshold: 0,
                   budgetMs: FAST_MC_SELECTIVE_BUDGET_MS,
+                  ...(strictObservedCounters ? { strictObservedCounters: true } : {}),
                 }
               : (is21 || is22)
               ? { estimate: shopEstimate, budgetMs: SELECTIVE_SIM_BUDGET_MS }
               : false,
           });
           let chosenShop = shadow.shop;
+          let chosenAction = shadow.selectedAction;
+          let chosenEntry = shadow.ranked.find(r => r.candidate.action.actionId === shadow.selectedAction.actionId) ?? null;
           let exploredActionId = null;
           const explored = (is21 || is22) ? pickEpsilonCandidate(shadow, state, Number(epsilon) || 0, shopCallSeq) : null;
           if (explored) {
             const act = explored.candidate.action;
+            chosenAction = act;
+            chosenEntry = explored;
             exploredActionId = act.actionId;
             if (act.kind === 'hold') chosenShop = { kind: 'hold', reason: `ε-exploración: ${act.steps.join(' → ')}` };
             else if (act.kind === 'reroll') chosenShop = { kind: 'reroll', reason: `ε-exploración: ${act.steps.join(' → ')}` };
@@ -235,15 +289,24 @@ async function workerLoop() {
               chosenShop = { kind: 'plan', title: act.steps.join(' → '), moneyAfter: act.moneyAfter, partial: false, reason: `ε-exploración: ${act.steps.join(' → ')}` };
             }
           }
+          const structuredPlan = resolvedPhaseA.structuredSwaps && chosenAction
+            ? buildStructuredShopPlan(chosenAction, {
+                soldCatalogId: chosenEntry?.candidate?.soldJokerCatalogId,
+                boughtCatalogId: chosenEntry?.candidate?.boughtJokerCatalogId,
+              })
+            : null;
           const baseTag = is22 ? 'shadow-utility-2.2' : is21Mc ? ACTIVE_SHOP_POLICY_VERSION : is21 ? LEGACY_UTILITY_SHOP_POLICY_VERSION : SHADOW_POLICY_VERSION;
           const policyTag = (is21 || is22) && Number(epsilon) > 0 ? `${baseTag}-eps${epsilon}` : baseTag;
           const advice = {
             diagnosis: { priority: null, reason: chosenShop.reason, next: null, later: null, limitations: [] },
             shop: chosenShop,
+            ...(structuredPlan ? { structuredPlan } : {}),
             shadow: {
               regime: shadow.regime,
               uncertainty: shadow.uncertainty,
               modelVersion: shadow.modelVersion,
+              phaseA: resolvedPhaseA,
+              selectedActionKind: chosenAction?.kind ?? null,
               exploredActionId,
               selectiveSim: {
                 engine: is21Mc ? 'fast-mc' : 'legacy',
@@ -255,7 +318,7 @@ async function workerLoop() {
               },
             },
           };
-          parentPort.postMessage({status:'ready',policy:policyTag,action:shopAction(state,chosenShop),advice});
+          parentPort.postMessage({status:'ready',policy:policyTag,action:shopAction(state,chosenShop,structuredPlan),advice});
           return;
         }
         const advice = assessRunWithShopPlans(state,shopEstimate,10_000);
@@ -288,13 +351,19 @@ async function workerLoop() {
 export function createLiveAdvisor(options = {}) {
   const policyMode = options.policy ?? 'utility-2.1-mc';
   const epsilon = Number(options.epsilon) || 0;
+  const phaseA = resolvePhaseAConfig(
+    options.phaseA ?? (options.arm !== undefined || options.recoverCounters !== undefined || options.structuredSwaps !== undefined
+      ? { arm: options.arm, recoverCounters: options.recoverCounters, structuredSwaps: options.structuredSwaps }
+      : undefined),
+  );
   let worker;
   return {
+    phaseA,
     async consult(visible,tracker) {
       let projection;
-      try { projection=adaptLiveState(visible,tracker); }
+      try { projection=adaptLiveState(visible,tracker,{phaseA}); }
       catch(error) { return {status:'unavailable',error:String(error),action:null}; }
-      const { state,limitations,compatibilityAssumption } = projection;
+      const { state,limitations,compatibilityAssumption,counterRecovery } = projection;
       if (!['shop','blind_select'].includes(state.phase)) return {status:'not_applicable',action:null,limitations};
       worker ??= new Worker(new URL(import.meta.url),{execArgv:[]});
       const active = worker, watch=15_000;
@@ -314,19 +383,20 @@ export function createLiveAdvisor(options = {}) {
         const timer=setTimeout(()=>failed(new Error('Tiempo de consulta agotado.')),state.phase==='shop'?watch:2*watch+1000);
         active.once('message',finish);
         active.once('error',failed);
-        active.postMessage({state,watchdogMs:watch,policyMode,epsilon});
+        active.postMessage({state,watchdogMs:watch,policyMode,epsilon,phaseA});
       });
       const context=value(state.observed.jokerContext);
       const jokers=value(state.observed.jokers);
       const missingCounters=jokers?.flatMap(joker => Object.entries(joker.counters)
         .filter(([,fact])=>fact.status==='unknown').map(([key])=>joker.catalogId+'.'+key));
-      return {...answer,elapsedMs:Math.round(performance.now()-started),actualModsPresent:true,compatibilityAssumption,limitations,
+      return {...answer,phaseA,elapsedMs:Math.round(performance.now()-started),actualModsPresent:true,compatibilityAssumption,limitations,
         input:{nextBlind:value(state.observed.nextBlind)??null,boss:value(state.observed.visibleBoss)??null,
           deckKnown:state.observed.deck.status==='known',owned:{
             vouchers:value(state.observed.outOfScope)?.vouchers ?? [],
             jokers:jokers?.map(joker=>joker.catalogId) ?? null,
           },
-          pendingTags:value(context?.tags)??null,missingCounters:missingCounters??null,offers:projection.snapshot}};
+          pendingTags:value(context?.tags)??null,missingCounters:missingCounters??null,
+          counterRecovery:counterRecovery ?? null,offers:projection.snapshot}};
     },
     async close() { if (worker) await worker.terminate(); worker=undefined; },
   };

@@ -6,6 +6,7 @@ import {PLANET_HANDS} from '../rules/planet.js';
 import {inspectDeckMaterial} from '../state/deck-material.js';
 import type {Fact,GameStateV02,JokerInstance} from '../state/model.js';
 import {FIT_PROFILES} from './fit-profiles.js';
+import {normalizeCanonicalJokerId} from './shadow22/contract.js';
 import {ECON_JOKERS,TIER2_SCALING_JOKERS,TIER3_XMULT_JOKERS,UNMODELED_ACTIVE_ECON_JOKERS} from './shop-fallback.js';
 
 const value=<T>(fact:Fact<T>|undefined):T|undefined=>fact?.status==='known'?fact.value:undefined;
@@ -42,6 +43,9 @@ export interface PartialScoreProxyOptions {
  /** Enable calibrated H1 repeatability, discard, and boss-modifier discounts (`shadow-2.1-cal`).
   * Defaults to `false` so production `utility-2.1-bt` remains bit-for-bit identical. */
  calibrated?:boolean|undefined;
+ /** Fase A (A1/A2): canonical joker IDs (`trousers`, `caino`, `madness`) + no invented unknown counters.
+  * Defaults to `false` so production and A0 control remain bit-for-bit identical to 7f41dd1. */
+ strictObservedCounters?:boolean|undefined;
 }
 
 const DECAYING_IDS=new Set(['popcorn','ice_cream','selzer','gros_michel']);
@@ -238,6 +242,7 @@ interface JokerHandBonus {
 
 interface CalibratedJokerContext {
  calibrated:boolean;
+ strictObservedCounters:boolean;
  repeatFactor:number;
  debuffedSuit:'S'|'H'|'D'|'C'|undefined;
  debuffedSuitRatio:number;
@@ -264,7 +269,8 @@ function evaluateSingleJokerForHand(
  deckSummary:ReturnType<typeof inspectDeckMaterial>,
  cal?:CalibratedJokerContext,
 ):JokerHandBonus {
- const id=joker.catalogId;
+ const strict=Boolean(cal?.strictObservedCounters);
+ const id=strict?normalizeCanonicalJokerId(joker.catalogId):joker.catalogId;
  const ed=value(joker.edition)??'base';
  let chips=ed==='foil'?50:0;
  let mult=ed==='holographic'?10:0;
@@ -298,8 +304,8 @@ function evaluateSingleJokerForHand(
   case 'half_joker': case 'half': if(cards<=3)mult+=20; break;
   case 'abstract_joker': case 'abstract': mult+=3*jokers.length; break;
   case 'gros_michel': mult+=15; break;
-  case 'popcorn': mult+=cMult!==undefined?Math.max(0,cMult):12; break;
-  case 'ice_cream': chips+=cChips!==undefined?Math.max(0,cChips):60; break;
+  case 'popcorn': mult+=cMult!==undefined?Math.max(0,cMult):(strict?0:12); break;
+  case 'ice_cream': chips+=cChips!==undefined?Math.max(0,cChips):(strict?0:60); break;
   case 'mystic_summit': mult+=isNeedle?10:15; break;
   case 'misprint': mult+=11.5; break;
   case 'raised_fist': mult+=8; break;
@@ -369,6 +375,18 @@ function evaluateSingleJokerForHand(
   // Observed-history & counter-scaling +Mult / +Chips (honest floor if counter unknown!)
   case 'supernova': mult+=Math.max(1,value(ctx?.handCounts?.[hand])??1); break;
   case 'fortune_teller': mult+=value(ctx?.tarotsUsed)??0; break;
+  case 'trousers':
+   if(!strict){
+    const artId=ALL_JOKER_FACTS[id]?.artId;
+    const profile=artId?FIT_PROFILES[artId]:undefined;
+    if(profile){
+     if(profile.roles.includes('mult')&&profile.condition==='always')mult+=6;
+     else if(profile.roles.includes('chips')&&profile.condition==='always')chips+=40;
+    }
+    break;
+   }
+   mult+=cMult!==undefined?Math.max(0,cMult):0;
+   break;
   case 'green_joker': case 'ride_the_bus': case 'red_card': case 'spare_trousers': case 'flash': case 'ceremonial':
    mult+=cMult!==undefined?Math.max(0,cMult):0;
    break;
@@ -422,7 +440,7 @@ function evaluateSingleJokerForHand(
    }
    break;
   }
-  case 'ramen': xmult*=cX100!==undefined?Math.max(1,cX100/100):1.85; break;
+  case 'ramen': xmult*=cX100!==undefined?Math.max(1,cX100/100):(strict?1:1.85); break;
   case 'acrobat': xmult*=(handsPerRound<=1?3:(handsPerRound-1+3)/handsPerRound); break;
   case 'baseball': {
    const uncommons=jokers.filter(j=>ALL_JOKER_FACTS[j.catalogId]?.rarity===2).length;
@@ -463,6 +481,23 @@ function evaluateSingleJokerForHand(
    else isDormantXMult=true;
    break;
   }
+  case 'madness': case 'caino':
+   if(!strict){
+    const artId=ALL_JOKER_FACTS[id]?.artId;
+    const profile=artId?FIT_PROFILES[artId]:undefined;
+    if(profile){
+     if(profile.roles.includes('mult')&&profile.condition==='always')mult+=6;
+     else if(profile.roles.includes('chips')&&profile.condition==='always')chips+=40;
+     else if(profile.roles.includes('xmult')&&xmult<=1)isDormantXMult=true;
+    }
+    break;
+   }
+   {
+    const factor=cX100!==undefined?Math.max(1,cX100/100):1;
+    xmult*=factor;
+    if(factor<=1.01)isDormantXMult=true;
+   }
+   break;
   case 'hologram': case 'vampire': case 'campfire': case 'obelisk': case 'lucky_cat':
   case 'glass': case 'hit_the_road': case 'canio': case 'yorick': {
    const factor=cX100!==undefined?Math.max(1,cX100/100):1;
@@ -494,12 +529,14 @@ function evaluateSingleJokerForHand(
   case 'idol': isDormantXMult=true; break;
   default: {
    // Generic fallback from FIT_PROFILES for lesser-used flat scoring jokers.
-   const artId=ALL_JOKER_FACTS[id]?.artId;
-   const profile=artId?FIT_PROFILES[artId]:undefined;
-   if(profile){
-    if(profile.roles.includes('mult')&&profile.condition==='always')mult+=6;
-    else if(profile.roles.includes('chips')&&profile.condition==='always')chips+=40;
-    else if(profile.roles.includes('xmult')&&xmult<=1)isDormantXMult=true;
+   if(!(strict&&hasUnknownCounter)){
+    const artId=ALL_JOKER_FACTS[id]?.artId;
+    const profile=artId?FIT_PROFILES[artId]:undefined;
+    if(profile){
+     if(profile.roles.includes('mult')&&profile.condition==='always')mult+=6;
+     else if(profile.roles.includes('chips')&&profile.condition==='always')chips+=40;
+     else if(profile.roles.includes('xmult')&&xmult<=1)isDormantXMult=true;
+    }
    }
   }
  }
@@ -516,6 +553,7 @@ export function estimatePartialRunScore(
  options:PartialScoreProxyOptions={},
 ):PartialScoreProxyEstimate {
  const calibrated=Boolean(options.calibrated);
+ const strictObservedCounters=Boolean(options.strictObservedCounters);
  const jokers=value(state.observed.jokers)??[];
  const nextBlind=value(state.observed.nextBlind);
  const visibleBoss=value(state.observed.visibleBoss);
@@ -610,8 +648,8 @@ export function estimatePartialRunScore(
   let bestCopyBonus:JokerHandBonus|null=null;
   let handUnknownCounters=0;
 
-  const calCtx:CalibratedJokerContext|undefined=calibrated
-   ?{calibrated:true,repeatFactor:repeat,debuffedSuit,debuffedSuitRatio,darkSuitRatio}
+  const calCtx:CalibratedJokerContext|undefined=(calibrated||strictObservedCounters)
+   ?{calibrated,strictObservedCounters,repeatFactor:repeat,debuffedSuit,debuffedSuitRatio,darkSuitRatio}
    :undefined;
 
   for(const joker of physicalScoring){

@@ -200,6 +200,9 @@ export interface ShadowShopOptions {
  /** Use calibrated MC winProb cutoff (`< 0.65`) for regime detection and packEv when `simByActionId` is present (`shadow-2.1-mc`).
   * Defaults to `false` so production `utility-2.1-bt` remains bit-for-bit identical. */
  mcRegime?:boolean|undefined;
+ /** Fase A (A1/A2): enforce canonical joker IDs and avoid invented unknown counters in proxy/features/MC.
+  * Defaults to `false` so production and A0 control remain bit-for-bit identical to 7f41dd1. */
+ strictObservedCounters?:boolean|undefined;
  /** Internal optimization: reuse pre-generated candidates when `packCtx` is unchanged (e.g. second pass of `assessShopWithSelectiveSim`). */
  pregeneratedCandidates?:readonly GeneratedShopCandidate[]|undefined;
 }
@@ -228,8 +231,12 @@ export function assessShopShadow(
  const objective=options.objective;
  const calibrated=Boolean(options.calibrated);
  const mcRegime=Boolean(options.mcRegime);
+ const strictObservedCounters=Boolean(options.strictObservedCounters);
  const simSurvivalCutoff=mcRegime?0.65:0.85;
- const baseProxy=estimatePartialRunScore(state,calibrated?{calibrated:true}:undefined);
+ const proxyOpts=(calibrated||strictObservedCounters)
+  ?{...(calibrated?{calibrated:true}:{}),...(strictObservedCounters?{strictObservedCounters:true}:{})}
+  :undefined;
+ const baseProxy=estimatePartialRunScore(state,proxyOpts);
  const moneyNow=state.observed.money.status==='known'?state.observed.money.value:0;
  const baseHorizonCash=projectEconomicHorizon(state,moneyNow,3,false);
  const baseValue=options.valueModel
@@ -260,6 +267,7 @@ export function assessShopShadow(
    baseValue,
    ...(calibrated?{calibrated:true}:{}),
    ...(mcRegime?{mcRegime:true}:{}),
+   ...(strictObservedCounters?{strictObservedCounters:true}:{}),
   });
   const score=scoreFeatureVector(features,model);
   return {candidate,features,score};

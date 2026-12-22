@@ -10,6 +10,8 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { adaptLiveState, createLiveAdvisor, visibleState } from './advice.mjs';
+import { resolvePhaseAConfig, normalizeCanonicalJokerId } from '../../dist/src/advisor/shadow22/contract.js';
+import { validateSwapPreSell, revalidateSwapPostSell } from '../../dist/src/advisor/shadow22/actions.js';
 import { interestCap } from '../../dist/src/catalog/economy-vouchers.js';
 import { chooseHand, observedMouthLock } from './choose_hand.mjs';
 import { planInRoundScoringConsumable, planSafeConsumableUse } from './consumables.mjs';
@@ -88,6 +90,195 @@ const jokersFull = ({ jokers }) =>
   Math.max(jokers?.count ?? 0, jokers?.cards?.length ?? 0) >= (jokers?.limit ?? 5);
 const isNegativeJoker = card =>
   card?.set === 'JOKER' && String(card?.modifier?.edition ?? '').toUpperCase() === 'NEGATIVE';
+const isEternalCard = card => Boolean(
+  card?.modifier?.eternal
+  || card?.state?.eternal
+  || (Array.isArray(card?.state) && card.state.includes('ETERNAL'))
+  || (Array.isArray(card?.stickers) && card.stickers.includes('eternal'))
+  || /\bEternal\b/i.test(String(card?.value?.effect ?? '')),
+);
+const visibleCreditLimit = (jokerCards, excludeIdx = -1) =>
+  (jokerCards ?? []).reduce((sum, c, idx) => sum + (idx !== excludeIdx && c?.key === 'j_credit_card' ? 20 : 0), 0);
+
+/** Validate full pre-sell swap legality against live visible BalatroBot state + executor caps. */
+export function validateVisibleSwapPreSell(visible, sellId, buyId, options = {}) {
+  const remainingShopSteps = options.remainingShopSteps;
+  const rejectNegativeBuyWhenFull = options.rejectNegativeBuyWhenFull !== false;
+  const allowCreditCardDebt = options.allowCreditCardDebt !== false;
+  if (visible?.state !== 'SHOP') {
+    return { ok: false, code: 'not_in_shop', reason: 'Un reemplazo solo puede ejecutarse en SHOP.' };
+  }
+  if (remainingShopSteps !== undefined && remainingShopSteps < 2) {
+    return { ok: false, code: 'insufficient_step_budget', reason: `Presupuesto de tienda insuficiente para venta+compra (restan ${remainingShopSteps}).` };
+  }
+  const jokers = visible.jokers?.cards ?? [];
+  const sellIdx = jokers.findIndex(c => c.id === sellId);
+  if (sellIdx < 0) return { ok: false, code: 'missing_sell_joker', reason: `Comodín a vender no encontrado (id=${sellId}).` };
+  const sellCard = jokers[sellIdx];
+  if (sellCard.state?.hidden) return { ok: false, code: 'hidden_inventory', reason: 'No se puede vender un comodín oculto.' };
+  if (isEternalCard(sellCard)) return { ok: false, code: 'eternal_joker', reason: `Comodín Eternal no vendible (${sellCard.key}).` };
+
+  const shopCards = visible.shop?.cards ?? [];
+  const buyIdx = shopCards.findIndex(c => c.id === buyId);
+  if (buyIdx < 0) return { ok: false, code: 'missing_offer', reason: `Oferta destino no encontrada en tienda (id=${buyId}).` };
+  const buyCard = shopCards[buyIdx];
+  if (buyCard.state?.hidden || buyCard.set !== 'JOKER') {
+    return { ok: false, code: 'unsupported_offer', reason: `Oferta destino no es un comodín visible (${buyCard.set ?? '?'}).` };
+  }
+
+  const slotsNow = visible.jokers?.limit ?? 5;
+  const sellIsNegative = isNegativeJoker(sellCard);
+  const buyIsNegative = isNegativeJoker(buyCard);
+  const slotsAfterSell = slotsNow - (sellIsNegative ? 1 : 0);
+  const occupiedAfterSell = jokers.length - 1;
+  if (buyIsNegative && rejectNegativeBuyWhenFull && occupiedAfterSell >= slotsAfterSell) {
+    return { ok: false, code: 'executor_negative_full_slot', reason: `BalatroBot buy.lua:134 bloquea Negativo tras vender (${occupiedAfterSell}/${slotsAfterSell}).` };
+  }
+  if (!buyIsNegative && occupiedAfterSell >= slotsAfterSell) {
+    return { ok: false, code: 'no_slots_after_sell', reason: `Sin hueco tras vender ${sellCard.key} (${sellIsNegative ? 'NEGATIVE' : 'normal'}): ${occupiedAfterSell}/${slotsAfterSell}.` };
+  }
+
+  const moneyNow = Number(visible.money ?? 0);
+  const sellValue = Number(sellCard.cost?.sell ?? 0);
+  const buyPrice = Number(buyCard.cost?.buy ?? 0);
+  const creditAfterSell = allowCreditCardDebt ? visibleCreditLimit(jokers, sellIdx) : 0;
+  const moneyAfterSell = moneyNow + sellValue;
+  const moneyAfterBuy = moneyAfterSell - buyPrice;
+  if (moneyAfterBuy < -creditAfterSell) {
+    return {
+      ok: false,
+      code: 'insufficient_money_after_sell',
+      reason: `Saldo insuficiente tras vender ($${moneyAfterSell} - $${buyPrice} = $${moneyAfterBuy} < límite -$${creditAfterSell}).`,
+    };
+  }
+
+  if (options.adaptedState && options.sellOfferId && options.buyOfferId) {
+    const h2Check = validateSwapPreSell(options.adaptedState, options.sellOfferId, options.buyOfferId, {
+      rejectNegativeBuyWhenFull,
+      remainingShopSteps,
+      allowCreditCardDebt,
+    });
+    if (!h2Check.ok) return h2Check;
+  }
+
+  return {
+    ok: true,
+    sellIdx,
+    buyIdx,
+    sellValue,
+    buyPrice,
+    moneyAfterSell,
+    moneyAfterBuy,
+    creditAfterSell,
+    slotsAfterSell,
+    occupiedAfterSell,
+  };
+}
+
+/** Revalidate the committed buy leg of a swap against the refreshed post-sell visible state. */
+export function revalidateVisibleSwapPostSell(visibleAfterSell, buyId, expectedCatalogId, options = {}) {
+  const rejectNegativeBuyWhenFull = options.rejectNegativeBuyWhenFull !== false;
+  const allowCreditCardDebt = options.allowCreditCardDebt !== false;
+  if (visibleAfterSell?.state !== 'SHOP') {
+    return { ok: false, code: 'not_in_shop', reason: `Fase tras venta es ${visibleAfterSell?.state ?? '?'}, no SHOP.` };
+  }
+  const shopCards = visibleAfterSell.shop?.cards ?? [];
+  const buyIdx = shopCards.findIndex(c => c.id === buyId);
+  if (buyIdx < 0) {
+    return { ok: false, code: 'missing_offer', reason: `Oferta comprometida (id=${buyId}) desapareció tras la venta.` };
+  }
+  const buyCard = shopCards[buyIdx];
+  if (buyCard.state?.hidden || buyCard.set !== 'JOKER') {
+    return { ok: false, code: 'unsupported_offer', reason: `Oferta ${buyId} ya no es un comodín visible.` };
+  }
+  if (expectedCatalogId && normalizeCanonicalJokerId(buyCard.key) !== normalizeCanonicalJokerId(expectedCatalogId)) {
+    return { ok: false, code: 'catalog_mismatch', reason: `Identidad divergente en oferta ${buyId}: esperado ${expectedCatalogId}, visto ${buyCard.key}.` };
+  }
+  const jokers = visibleAfterSell.jokers?.cards ?? [];
+  const slots = visibleAfterSell.jokers?.limit ?? 5;
+  const buyIsNegative = isNegativeJoker(buyCard);
+  if (buyIsNegative && rejectNegativeBuyWhenFull && jokers.length >= slots) {
+    return { ok: false, code: 'executor_negative_full_slot', reason: `BalatroBot bloquea Negativo tras venta (${jokers.length}/${slots}).` };
+  }
+  if (!buyIsNegative && jokers.length >= slots) {
+    return { ok: false, code: 'no_slots_after_sell', reason: `Sin hueco disponible tras venta (${jokers.length}/${slots}).` };
+  }
+  const moneyAfterSell = Number(visibleAfterSell.money ?? 0);
+  const buyPrice = Number(buyCard.cost?.buy ?? 0);
+  const creditAfterSell = allowCreditCardDebt ? visibleCreditLimit(jokers) : 0;
+  if (moneyAfterSell - buyPrice < -creditAfterSell) {
+    return { ok: false, code: 'insufficient_money_after_sell', reason: `Saldo real tras venta insuficiente ($${moneyAfterSell} < $${buyPrice}, crédito -$${creditAfterSell}).` };
+  }
+  if (options.adaptedStateAfterSell && options.buyOfferId) {
+    const h2Post = revalidateSwapPostSell(options.adaptedStateAfterSell, options.buyOfferId, expectedCatalogId, {
+      rejectNegativeBuyWhenFull,
+      allowCreditCardDebt,
+    });
+    if (!h2Post.ok) return h2Post;
+  }
+  return { ok: true, buyIdx, buyPrice, moneyAfterSell, moneyAfterBuy: moneyAfterSell - buyPrice };
+}
+
+/** Execute a verified 2-step structured swap (sell -> revalidate -> buy), logging explicit divergence on failure. */
+export async function executeStructuredSwap({ mapped, title, execStep, getVisible, getTracker, phaseA, writeRow, anomalies, step, swaps }) {
+  await execStep(
+    { method: 'sell', params: { joker: mapped.sell.joker }, reason: `Sweep Swap (1/2 venta): ${title || mapped.sell.catalogId || mapped.sell.id}.` },
+    'swap_sell',
+  );
+  const afterSellVis = getVisible();
+  let adaptedAfterSell = null;
+  try {
+    if (afterSellVis?.state === 'SHOP' && getTracker) {
+      adaptedAfterSell = adaptLiveState(afterSellVis, getTracker(), { phaseA }).state;
+    }
+  } catch { /* fallback cleanly to direct visible revalidation */ }
+  const postCheck = revalidateVisibleSwapPostSell(afterSellVis, mapped.buy.id, mapped.buy.catalogId, {
+    adaptedStateAfterSell: adaptedAfterSell,
+    buyOfferId: mapped.buy.offerId,
+  });
+  if (!postCheck.ok) {
+    if (swaps) {
+      swaps.orphanSells++;
+      swaps.divergences++;
+    }
+    if (anomalies) {
+      anomalies.push({
+        kind: 'orphan_sell',
+        step,
+        ante: afterSellVis?.ante_num ?? 0,
+        money: afterSellVis?.money ?? 0,
+        detail: `Divergencia post-venta (${postCheck.code}): ${postCheck.reason}`,
+      });
+    }
+    if (writeRow) {
+      writeRow({
+        type: 'swap_divergence',
+        step,
+        sell: mapped.sell,
+        buy: mapped.buy,
+        code: postCheck.code,
+        reason: postCheck.reason,
+        moneyAfterSell: afterSellVis?.money ?? null,
+      });
+    }
+    return { completed: false, orphanSell: true, postCheck };
+  }
+  await execStep(
+    { method: 'buy', params: { card: postCheck.buyIdx }, reason: `Sweep Swap (2/2 compra): ${title || mapped.buy.catalogId || mapped.buy.id}.` },
+    'swap_buy',
+  );
+  if (swaps) swaps.completed++;
+  if (writeRow) {
+    writeRow({
+      type: 'swap_confirmed',
+      step,
+      sell: mapped.sell,
+      buy: { ...mapped.buy, card: postCheck.buyIdx },
+      moneyAfter: getVisible()?.money ?? null,
+    });
+  }
+  return { completed: true, orphanSell: false, postCheck };
+}
 
 /** BalatroBot only supports buy then use (rejecting buy_use on full tray) and its
  * v1.5.2 buy.lua:134 also rejects legal NEGATIVE jokers when joker slots are full.
@@ -96,7 +287,19 @@ const isNegativeJoker = card =>
 export async function consultSweepShop(advisor, visible, tracker) {
   const advice = await advisor.consult(visible, tracker);
   const action = advice.action;
-  if (advice.status !== 'ready' || action?.method !== 'buy' || action.area !== 'card') {
+  if (advice.status !== 'ready') {
+    return { advice, blocked: null, blockedBy: null };
+  }
+  if (action?.method === 'swap' && action.sell && action.buy) {
+    const pre = validateVisibleSwapPreSell(visible, action.sell.id, action.buy.id);
+    if (!pre.ok && pre.code === 'executor_negative_full_slot') {
+      const cards = (visible.shop?.cards ?? []).filter(c => !isNegativeJoker(c));
+      const filtered = { ...visible, shop: { ...visible.shop, cards, count: cards.length } };
+      return { advice: await advisor.consult(filtered, tracker), blocked: advice, blockedBy: 'api_negative_full_slot' };
+    }
+    return { advice, blocked: null, blockedBy: null };
+  }
+  if (action?.method !== 'buy' || action.area !== 'card') {
     return { advice, blocked: null, blockedBy: null };
   }
   const target = visible.shop?.cards?.find(c => c.id === action.id);
@@ -114,14 +317,34 @@ export async function consultSweepShop(advisor, visible, tracker) {
 }
 
 /** Map an Advisor shop response to a concrete BalatroBot RPC action (or null if compare/unavailable/unmapped). */
-export function mapAdvisorShopAction(advice, visible) {
+export function mapAdvisorShopAction(advice, visible, options = {}) {
   if (!advice || advice.status !== 'ready' || !advice.action?.method) return null;
   const { method, area, id, kind } = advice.action;
   if (method === 'next_round') return { method: 'next_round', params: {}, followUpUse: false };
   if (method === 'reroll') {
     const cost = visible.round?.reroll_cost ?? 5;
-    if ((visible.money ?? 0) < cost) return null;
+    const credit = visibleCreditLimit(visible.jokers?.cards);
+    if ((visible.money ?? 0) - cost < -credit) return null;
     return { method: 'reroll', params: {}, followUpUse: false };
+  }
+  if (method === 'swap') {
+    const sellRef = advice.action.sell;
+    const buyRef = advice.action.buy;
+    if (!sellRef || !buyRef || !Number.isSafeInteger(sellRef.id) || !Number.isSafeInteger(buyRef.id)) return null;
+    const validation = validateVisibleSwapPreSell(visible, sellRef.id, buyRef.id, {
+      remainingShopSteps: options.remainingShopSteps,
+      adaptedState: options.adaptedState,
+      sellOfferId: sellRef.offerId,
+      buyOfferId: buyRef.offerId,
+    });
+    if (!validation.ok) return null;
+    return {
+      method: 'swap',
+      sell: { joker: validation.sellIdx, id: sellRef.id, offerId: sellRef.offerId, catalogId: sellRef.catalogId },
+      buy: { card: validation.buyIdx, id: buyRef.id, offerId: buyRef.offerId, catalogId: buyRef.catalogId },
+      followUpUse: false,
+      validation,
+    };
   }
   if (method === 'buy') {
     const map = { card: 'shop', voucher: 'vouchers', pack: 'packs' };
@@ -131,7 +354,8 @@ export function mapAdvisorShopAction(advice, visible) {
     const idx = cards.findIndex(c => c.id === id);
     if (idx < 0) return null;
     const price = cards[idx]?.cost?.buy ?? 0;
-    if ((visible.money ?? 0) < price) return null;
+    const credit = visibleCreditLimit(visible.jokers?.cards);
+    if ((visible.money ?? 0) - price < -credit) return null;
     if (area === 'card' && isConsumable(cards[idx]) && trayFull(visible)) return null;
     if (area === 'card' && isNegativeJoker(cards[idx]) && jokersFull(visible)) return null;
     return { method: 'buy', params: { [area]: idx }, followUpUse: kind === 'buy_use' };
@@ -143,6 +367,7 @@ export function mapAdvisorShopAction(advice, visible) {
     const cards = visible[areaKey]?.cards ?? [];
     const idx = cards.findIndex(c => c.id === id);
     if (idx < 0) return null;
+    if (area === 'joker' && isEternalCard(cards[idx])) return null;
     return { method: 'sell', params: { [area]: idx }, followUpUse: false };
   }
   return null;
@@ -359,6 +584,8 @@ export function summarizeSweepRun(telemetry) {
     handsAuto: hands.total,
     handsEfhiii: hands.efhiii,
     handsHeuristic: hands.heuristic,
+    ...(telemetry.phaseA ? { phaseA: telemetry.phaseA } : {}),
+    ...(telemetry.swaps ? { swaps: telemetry.swaps } : {}),
     anomalyCounts,
     anomalies,
   };
@@ -443,6 +670,7 @@ async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stake, outD
   const decisions = [];
   const anomalies = [];
   const hands = { total: 0, efhiii: 0, heuristic: 0, reorders: 0 };
+  const swaps = { recommended: 0, executable: 0, completed: 0, rejectedPreSell: 0, orphanSells: 0, divergences: 0 };
   let shopSteps = 0;
   let shopConsUses = 0;
   let roundConsUses = 0;
@@ -624,7 +852,9 @@ async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stake, outD
       decisions.push({ step, phase: 'SHOP', ante: vis.ante_num, action: advice.action, status: advice.status, money: vis.money });
       const title = advice.advice?.shop?.title ?? '';
       const reason = advice.advice?.shop?.reason ?? '';
-      const sig = `${advice.status}:${advice.action?.kind ?? ''}:${advice.action?.area ?? ''}:${advice.action?.id ?? ''}`;
+      const sig = advice.action?.method === 'swap'
+        ? `${advice.status}:swap:${advice.action.sell?.id ?? ''}:${advice.action.buy?.id ?? ''}`
+        : `${advice.status}:${advice.action?.kind ?? ''}:${advice.action?.area ?? ''}:${advice.action?.id ?? ''}`;
 
       if (advice.status !== 'ready') {
         anomalies.push({ kind: 'shop_unavailable', step, ante: vis.ante_num, money: vis.money, detail: advice.error ?? advice.status });
@@ -643,7 +873,17 @@ async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stake, outD
         }
       }
 
-      let mapped = mapAdvisorShopAction(advice, vis);
+      const remainingShopSteps = Math.max(0, 10 - shopSteps);
+      let adaptedForSwap = null;
+      if (advice.action?.method === 'swap') {
+        swaps.recommended++;
+        try { adaptedForSwap = adaptLiveState(vis, tracker, { phaseA: advisor.phaseA }).state; } catch { /* ignore */ }
+      }
+      let mapped = mapAdvisorShopAction(advice, vis, { remainingShopSteps, adaptedState: adaptedForSwap });
+      if (advice.action?.method === 'swap') {
+        if (mapped) swaps.executable++;
+        else swaps.rejectedPreSell++;
+      }
       let resolvedViaSurplus = null;
       if (!mapped && advice.action?.kind === 'compare' && advice.policy === 'run-diagnosis-1.5') {
         const surplusPick = resolveSurplusCompareFallback(advice, vis);
@@ -658,6 +898,8 @@ async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stake, outD
       writeRow({ type:'shop_advice', step, id:idSeq, policy:advice.policy, status:advice.status, action:advice.action,
         title, reason, mapped, resolvedViaSurplus, elapsedMs:advice.elapsedMs,
         deckKnown:Boolean(advice.input?.deckKnown),
+        ...(advice.phaseA ? { phaseA: advice.phaseA } : {}),
+        ...(advice.input?.counterRecovery ? { counterRecoveryCount: advice.input.counterRecovery.recovered?.length ?? 0 } : {}),
         ...(advice.advice?.shadow ? { shadow: advice.advice.shadow } : {}),
         ...(blocked && { retry: blockedBy === 'api_negative_full_slot' ? 'without_negative_joker_offers' : 'without_consumable_offers' }) });
       if (!mapped && advice.action?.method) anomalies.push({ kind:'unmapped_action', step, ante:vis.ante_num, money:vis.money, detail:advice.action.kind });
@@ -670,6 +912,22 @@ async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stake, outD
       seenShopAdvice.add(loopKey);
       if (mapped.method === 'next_round') {
         await exitShopToBlind(`Sweep Advisor: ${title || advice.action?.kind}.`);
+        continue;
+      }
+      if (mapped.method === 'swap') {
+        await executeStructuredSwap({
+          mapped,
+          title,
+          execStep,
+          getVisible: () => vis,
+          getTracker: () => tracker,
+          phaseA: advisor.phaseA,
+          writeRow,
+          anomalies,
+          step,
+          swaps,
+        });
+        shopSteps++;
         continue;
       }
       const beforeConsIds = new Set((vis.consumables?.cards ?? []).map(c => c.id));
@@ -707,7 +965,7 @@ async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stake, outD
     rawVisibleWon, finalState, finalChips, finalTarget,
     finalAnte: vis.ante_num, finalRound: vis.round_num, finalMoney: vis.money,
     finalJokers: (vis.jokers?.cards ?? []).map(j => j.key),
-    decisions, hands, anomalies,
+    decisions, hands, swaps, phaseA: advisor.phaseA, anomalies,
     elapsedSec: Math.round((Date.now() - startedAt) / 100) / 10,
   });
   writeFileSync(resolve(runDir, 'sweep-summary.json'), JSON.stringify(summary, null, 2) + '\n');
@@ -726,18 +984,26 @@ export function parseSweepArgs(args = process.argv.slice(2)) {
       port: { type: 'string' },
       policy: { type: 'string' },
       epsilon: { type: 'string' },
+      'phase-a': { type: 'string' },
+      'recover-counters': { type: 'boolean' },
+      'structured-swaps': { type: 'boolean' },
       'max-actions': { type: 'string' },
       resume: { type: 'boolean' },
     },
   });
   if (!values.output || (!values.lote && !values.seeds)) {
-    throw new Error('Uso: node audit/live-policy/sweep.mjs --output <dir> (--lote <lote.json> | --seeds S1,S2,...) [--port 12346] [--policy utility-2.1-mc|utility-2.1-bt|legacy-1.9|shadow-2.2] [--epsilon 0] [--deck BLUE] [--stake WHITE] [--max-actions 600] [--resume]');
+    throw new Error('Uso: node audit/live-policy/sweep.mjs --output <dir> (--lote <lote.json> | --seeds S1,S2,...) [--port 12346] [--policy utility-2.1-mc|utility-2.1-bt|legacy-1.9|shadow-2.2] [--phase-a A0|A1|A2] [--epsilon 0] [--deck BLUE] [--stake WHITE] [--max-actions 600] [--resume]');
   }
   const epsilon = values.epsilon ? Number(values.epsilon) : 0;
   if (!Number.isFinite(epsilon) || epsilon < 0 || epsilon > 0.5) {
     throw new Error('--epsilon debe estar entre 0 y 0.5.');
   }
-  return { ...values, port: parsePort(values.port), policy: values.policy ?? 'utility-2.1-mc', epsilon };
+  const phaseA = resolvePhaseAConfig({
+    arm: values['phase-a'],
+    recoverCounters: values['recover-counters'],
+    structuredSwaps: values['structured-swaps'],
+  });
+  return { ...values, port: parsePort(values.port), policy: values.policy ?? 'utility-2.1-mc', epsilon, phaseA };
 }
 
 async function main() {
@@ -762,7 +1028,7 @@ async function main() {
   const cfgPath = resolve(outDir, 'sweep-config.json');
   const batchConfig = {
     startedAt: new Date().toISOString(),
-    deck, stake, port, policy: values.policy, epsilon: values.epsilon, maxActions,
+    deck, stake, port, policy: values.policy, epsilon: values.epsilon, phaseA: values.phaseA, maxActions,
     runs: runsSpec,
     version: versionManifest(),
   };
@@ -785,7 +1051,7 @@ async function main() {
     if (!needsReset) return;
     try { resetToMenu(port); needsReset = false; } catch { /* best effort */ }
   };
-  const advisor = createLiveAdvisor({ policy: values.policy, epsilon: values.epsilon });
+  const advisor = createLiveAdvisor({ policy: values.policy, epsilon: values.epsilon, phaseA: values.phaseA });
   const summaries = [];
   try {
     for (const spec of runsSpec) {

@@ -15,6 +15,7 @@ import {currentDeckCards} from '../state/deck-material.js';
 import type {Fact,GameStateV02,JokerInstance} from '../state/model.js';
 import {FIT_PROFILES} from './fit-profiles.js';
 import type {BlindSurvivalEstimate} from './next-blind-survival.js';
+import {normalizeCanonicalJokerId} from './shadow22/contract.js';
 
 export const FAST_BLIND_MC_DEFAULT_SAMPLES=32 as const;
 
@@ -35,6 +36,9 @@ export interface FastBlindMcOptions {
  samples?:number|undefined;
  deadlineMs?:number|undefined;
  onDecision?:((event:FastBlindMcDecisionEvent)=>void)|undefined;
+ /** Fase A (A1/A2): enforce canonical joker IDs (`trousers`, `caino`, `madness`) and never invent
+  * fixed constants for unknown joker counters. Defaults to `false` for bit-for-bit A0 control parity. */
+ strictObservedCounters?:boolean|undefined;
 }
 
 export interface FastBlindMcEstimated {
@@ -122,6 +126,8 @@ interface CompiledJoker {
  cChips:number|undefined;
  cX100:number|undefined;
  cSuit:number|undefined;
+ cHands:number|undefined;
+ hasUnknownCounter:boolean;
  fallbackMult:number;
  fallbackChips:number;
  eternal:boolean;
@@ -131,6 +137,7 @@ interface CompiledJoker {
 
 interface CompiledBlindState {
  ok:true;
+ strictObservedCounters:boolean;
  boss:string;
  target:number;
  oxTargetHand:number;
@@ -239,7 +246,7 @@ function resolveCopyIndex(jokers:readonly CompiledJoker[],idx:number,depth=0):nu
  return idx;
 }
 
-function precompileState(state:GameStateV02):CompiledBlindState|{ok:false;reason:string} {
+function precompileState(state:GameStateV02,strictObservedCounters=false):CompiledBlindState|{ok:false;reason:string} {
  if(state.observed.deck.status!=='known'){
   return {ok:false,reason:'Mazo desconocido en el estado H1.'};
  }
@@ -369,7 +376,7 @@ function precompileState(state:GameStateV02):CompiledBlindState|{ok:false;reason
  const totalSellSum=rawJokers.reduce((s,j)=>s+Math.max(0,factVal(j.sellValue)??0),0);
 
  let jokers:CompiledJoker[]=rawJokers.map(j=>{
-  const id=j.catalogId;
+  const id=strictObservedCounters?normalizeCanonicalJokerId(j.catalogId):j.catalogId;
   const ed=ED_MAP[factVal(j.edition)??'base']??ED_BASE;
   const sellVal=Math.max(0,factVal(j.sellValue)??0);
   const cMult=knownCounter(j,'mult','greenMult');
@@ -377,11 +384,14 @@ function precompileState(state:GameStateV02):CompiledBlindState|{ok:false;reason
   const cX100=knownCounter(j,'x100');
   const rawSuit=knownCounter(j,'suit');
   const cSuit=rawSuit!==undefined&&Number.isInteger(rawSuit)&&rawSuit>=0&&rawSuit<=3?rawSuit:undefined;
+  const cHands=knownCounter(j,'hands');
+  const hasUnknownCounter=Object.values(j.counters).some(f=>f.status==='unknown');
   const facts=ALL_JOKER_FACTS[id];
   const artId=facts?.artId;
   const profile=artId?FIT_PROFILES[artId]:undefined;
-  const fallbackMult=profile&&profile.roles.includes('mult')&&profile.condition==='always'?6:0;
-  const fallbackChips=profile&&profile.roles.includes('chips')&&profile.condition==='always'?40:0;
+  const suppressFallback=strictObservedCounters&&hasUnknownCounter;
+  const fallbackMult=!suppressFallback&&profile&&profile.roles.includes('mult')&&profile.condition==='always'?6:0;
+  const fallbackChips=!suppressFallback&&profile&&profile.roles.includes('chips')&&profile.condition==='always'?40:0;
   const eternal=(factVal(j.stickers)??[]).includes('eternal');
   return {
    id,
@@ -391,6 +401,8 @@ function precompileState(state:GameStateV02):CompiledBlindState|{ok:false;reason
    cChips,
    cX100,
    cSuit,
+   cHands,
+   hasUnknownCounter,
    fallbackMult,
    fallbackChips,
    eternal,
@@ -432,6 +444,7 @@ function precompileState(state:GameStateV02):CompiledBlindState|{ok:false;reason
 
  return {
   ok:true,
+  strictObservedCounters,
   boss,
   target,
   oxTargetHand,
@@ -636,7 +649,15 @@ function scorePlay(
   if(id==='hanging_chad')chadCount++;
   else if(id==='sock_and_buskin')sockCount++;
   else if(id==='hack')hackCount++;
-  else if(id==='selzer'||id==='seltzer')seltzerCount++;
+  else if(id==='selzer'||id==='seltzer'){
+   if(!cfg.strictObservedCounters){
+    seltzerCount++;
+   } else {
+    const handsLeftInSeltzer=jokers[ei]!.cHands;
+    const handsPlayedThisRound=cfg.handsPerRound-rt.handsLeft;
+    if(handsLeftInSeltzer!==undefined&&handsPlayedThisRound<handsLeftInSeltzer)seltzerCount++;
+   }
+  }
   else if(id==='dusk'&&rt.handsLeft===1)duskCount++;
   else if(id==='mime')mimeCount++;
  }
@@ -777,8 +798,8 @@ function scorePlay(
     case 'abstract_joker': case 'abstract': mult+=3*nJokers; break;
     case 'gros_michel': mult+=15; break;
     case 'cavendish': mult*=3; break;
-    case 'popcorn': mult+=j.cMult!==undefined?Math.max(0,j.cMult):12; break;
-    case 'ice_cream': chips+=j.cChips!==undefined?Math.max(0,j.cChips):60; break;
+    case 'popcorn': mult+=j.cMult!==undefined?Math.max(0,j.cMult):(cfg.strictObservedCounters?0:12); break;
+    case 'ice_cream': chips+=j.cChips!==undefined?Math.max(0,j.cChips):(cfg.strictObservedCounters?0:60); break;
     case 'mystic_summit': if(rt.discardsLeft===0)mult+=15; break;
     case 'misprint':
      mult+=preview?(MISPRINT_MAX_MULT/2):Math.floor(rng()*(MISPRINT_MAX_MULT+1));
@@ -811,6 +832,10 @@ function scorePlay(
     case 'green_joker': mult+=Math.max(0,(j.cMult??0)+rt.greenDelta+1); break;
     case 'ride_the_bus': mult+=scoredFace?0:Math.max(0,(j.cMult??0)+rt.busDelta+1); break;
     case 'red_card': case 'flash': case 'ceremonial': mult+=Math.max(0,j.cMult??0); break;
+    case 'trousers':
+     if(!cfg.strictObservedCounters){chips+=j.fallbackChips;mult+=j.fallbackMult;break;}
+     mult+=Math.max(0,(j.cMult??0)+rt.trousersDelta+((CONTAINED_TWO_PAIR_MASK&(1<<handIdx))?2:0));
+     break;
     case 'spare_trousers': mult+=Math.max(0,(j.cMult??0)+rt.trousersDelta+((CONTAINED_TWO_PAIR_MASK&(1<<handIdx))?2:0)); break;
     case 'runner': chips+=Math.max(0,(j.cChips??0)+rt.runnerDelta+((CONTAINED_STRAIGHT_MASK&(1<<handIdx))?15:0)); break;
     case 'square': chips+=Math.max(0,(j.cChips??0)+rt.squareDelta+(play.length===4?4:0)); break;
@@ -830,6 +855,17 @@ function scorePlay(
     case 'throwback': mult*=1+0.25*cfg.blindsSkipped; break;
     case 'steel_joker': mult*=1+0.2*cfg.totalSteels; break;
     case 'drivers_license': if(cfg.totalEnhanced>=16)mult*=3; break;
+    case 'madness':
+     if(!cfg.strictObservedCounters){chips+=j.fallbackChips;mult+=j.fallbackMult;break;}
+     mult*=Math.max(1,(j.cX100??100)/100);
+     break;
+    case 'loyalty_card':
+     if(!cfg.strictObservedCounters){chips+=j.fallbackChips;mult+=j.fallbackMult;break;}
+     if(j.cHands!==undefined){
+      const nextHands=j.cHands+(cfg.handsPerRound-rt.handsLeft)+1;
+      if(nextHands>0&&nextHands%6===0)mult*=4;
+     }
+     break;
     case 'constellation': case 'hologram': case 'vampire': case 'campfire': case 'obelisk':
     case 'lucky_cat': case 'glass': case 'hit_the_road': case 'canio': case 'caino': case 'yorick':
      mult*=Math.max(1,(j.cX100??100)/100);
@@ -1102,7 +1138,7 @@ export function estimateFastBlindMc(
  const deadlineMs=options.deadlineMs;
  const onDecision=options.onDecision;
 
- const cfg=precompileState(state);
+ const cfg=precompileState(state,Boolean(options.strictObservedCounters));
  if(!cfg.ok){
   return {status:'unavailable',reason:cfg.reason,elapsedMs:Number((performance.now()-started).toFixed(3))};
  }
