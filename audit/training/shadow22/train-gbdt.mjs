@@ -1,0 +1,1426 @@
+/** Etapa 2.2a: H1-pure GBDT value trainer (H(s)/B(y)), paired phase calibration, ablations,
+ * Gate-B OOF & train_cal auditing, and compact TS artifact exporter (`< 60 KB`).
+ *
+ * Strict guarantees:
+ * - B8 H1 purity: CRN records pass through `projectCrnSnapshotToPublicState` -> `PublicDecisionState`
+ *   -> `extractShadow22FeatureVector` (zero leakage of prefixId, runKey, fold, a2Score, actionIndex,
+ *   selectionBucket, physical IDs, or rollout outcomes).
+ * - Strict 5-fold seed-grouped nested CV on `train_core` (`592` prefixes / `90` runs / `5,163` rows).
+ *   Every hyperparameter choice and phase calibration offset is fit strictly inside the 4 training folds.
+ * - `train_cal` (`100` prefixes / `18` runs / `909` rows, K=8) is NEVER used for training or tuning;
+ *   used strictly at the end for out-of-sample calibration & refutation.
+ * - Hierarchical weighting (`run -> prefix -> action -> worlds`): equal run weight, balanced H/B phase
+ *   share, and stochastic K-world reveals sum to 1 action weight (never K×).
+ * - Compares under identical 5 outer folds: `BL-Simple`, `Delta=0`, `M0` (shared H/B), `M1` (M0 +
+ *   paired H/B logit offset), `M2` (M1 + CRN pairwise delta auxiliary loss), and `Sep-HB` (independent
+ *   H and B models).
+ *
+ * Usage:
+ *   node audit/training/shadow22/train-gbdt.mjs [--export] */
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { parseArgs } from 'node:util';
+import { pathToFileURL } from 'node:url';
+import {
+  BASELINE_SIMPLE_FEATURE_KEYS,
+  extractShadow22FeatureVector,
+  SHADOW22_FEATURE_KEYS,
+  SHADOW22_FEATURE_SCHEMA,
+} from '../../../dist/src/advisor/shadow22/features.js';
+import {
+  predictShadow22Value,
+  predictShadow22ValueFromVector,
+  SHADOW22_GBDT_FORMAT_VERSION,
+  sigmoidExact,
+} from '../../../dist/src/advisor/shadow22/gbdt-inference.js';
+import { projectPublicDecisionStateFromVisible } from '../../../dist/src/advisor/shadow22/public-decision-state.js';
+import { computeClusteredMeanStats } from './generate-crn-dataset.mjs';
+
+const FOLD_NAMES = ['fold_0', 'fold_1', 'fold_2', 'fold_3', 'fold_4'];
+const MAX_BINS = 32;
+const TREE_CHECKPOINTS = [20, 35, 50, 70, 95, 120];
+
+const round6 = x => Math.round(x * 1e6) / 1e6;
+const round4 = x => (Number.isFinite(x) ? Number(x.toFixed(4)) : null);
+const clampProb = p => Math.max(1e-6, Math.min(1 - 1e-6, p));
+
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** Strict B8 projection: converts ONLY the sanitized public snapshot (`visible` + `tracker`) and
+ * public context (`phase`, `remainingShopSteps`, `grosMichelExtinct`, `preservedAnteVoucher`)
+ * into a closed ID-free `PublicDecisionState`. Never reads CRN metadata or outcomes. */
+export function projectCrnSnapshotToPublicState(snapshot, {
+  phase,
+  remainingShopSteps = 10,
+  grosMichelExtinct = false,
+  preservedAnteVoucher = null,
+}) {
+  return projectPublicDecisionStateFromVisible(snapshot.visible, snapshot.tracker, {
+    phase,
+    remainingShopSteps,
+    grosMichelExtinct,
+    ...(phase === 'EXIT' ? { anteVoucherOverride: preservedAnteVoucher } : {}),
+  });
+}
+
+function preservedAnteVoucherForExit(rootVisible) {
+  const vCard = rootVisible?.vouchers?.cards?.[0];
+  if (!vCard || vCard.state?.hidden) return null;
+  // Determine next blind kind after exiting shop: boss exit expires natural voucher
+  const blinds = rootVisible?.blinds ?? {};
+  const smallDone = blinds.small?.status === 'DEFEATED' || blinds.small?.status === 'SKIPPED';
+  const bigDone = blinds.big?.status === 'DEFEATED' || blinds.big?.status === 'SKIPPED';
+  const isBossNext = smallDone && bigDone;
+  if (isBossNext) return null;
+  return {
+    catalogId: String(vCard.key ?? ''),
+    price: Number.isSafeInteger(vCard.cost?.buy) ? Number(vCard.cost.buy) : 10,
+  };
+}
+
+/** Load CRN JSONL records from a split directory and project every row strictly through B8. */
+export function loadAndProjectCrnSplit(dirPath) {
+  const files = readdirSync(dirPath).filter(f => f.endsWith('.jsonl')).sort();
+  const hasher = createHash('sha256');
+  const records = [];
+  for (const f of files) {
+    const raw = readFileSync(resolve(dirPath, f), 'utf8');
+    hasher.update(raw);
+    for (const line of raw.split(/\r?\n/u).filter(Boolean)) {
+      records.push(JSON.parse(line));
+    }
+  }
+  const corpusHash = hasher.digest('hex').slice(0, 16);
+
+  const rows = [];
+  const prefixes = [];
+  const runPrefixCounts = new Map();
+  for (const rec of records) {
+    runPrefixCounts.set(rec.runKey, (runPrefixCounts.get(rec.runKey) ?? 0) + 1);
+  }
+
+  for (let pIdx = 0; pIdx < records.length; pIdx++) {
+    const rec = records[pIdx];
+    const remainingRoot = Number.isSafeInteger(rec.remainingShopSteps) ? rec.remainingShopSteps : 10;
+    const grosExtinct = Boolean(rec.grosMichelExtinct);
+    const preservedVoucher = preservedAnteVoucherForExit(rec.rootSnapshot.visible);
+
+    const rootPub = projectCrnSnapshotToPublicState(rec.rootSnapshot, {
+      phase: 'SHOP',
+      remainingShopSteps: remainingRoot,
+      grosMichelExtinct: grosExtinct,
+    });
+    const rootVec = extractShadow22FeatureVector(rootPub);
+    const rootRowIdx = rows.length;
+    rows.push({
+      rowIdx: rootRowIdx,
+      prefixIdx: pIdx,
+      prefixId: rec.prefixId,
+      fold: rec.fold,
+      runKey: rec.runKey,
+      ante: rec.ante,
+      stratum: rec.stratum,
+      role: 'H_root',
+      phase: 'SHOP',
+      actionKind: 'root',
+      nWorlds: rec.worldsK,
+      y: rec.rootWinProbPi0,
+      x: rootVec,
+      publicState: rootPub,
+    });
+
+    const branchInfos = [];
+    for (const br of rec.branches) {
+      const brRowIndices = [];
+      const phase = br.head === 'B' ? 'EXIT' : 'SHOP';
+      const stepDelta = br.actionKind === 'swap_joker' ? 2 : 1;
+      const nextRem = phase === 'EXIT' ? 0 : Math.max(0, remainingRoot - stepDelta);
+
+      if (br.head === 'B' || !br.stochastic) {
+        const pub = projectCrnSnapshotToPublicState(br.postSnapshot, {
+          phase,
+          remainingShopSteps: nextRem,
+          grosMichelExtinct: grosExtinct,
+          preservedAnteVoucher: preservedVoucher,
+        });
+        const vec = extractShadow22FeatureVector(pub);
+        const rIdx = rows.length;
+        rows.push({
+          rowIdx: rIdx,
+          prefixIdx: pIdx,
+          prefixId: rec.prefixId,
+          fold: rec.fold,
+          runKey: rec.runKey,
+          ante: rec.ante,
+          stratum: rec.stratum,
+          role: br.head === 'B' ? 'B_exit' : 'H_det',
+          phase,
+          actionKind: br.actionKind,
+          nWorlds: br.nWorlds,
+          y: br.winProb,
+          x: vec,
+          publicState: pub,
+        });
+        brRowIndices.push(rIdx);
+      } else {
+        for (const rev of br.postRevealStates ?? []) {
+          const pub = projectCrnSnapshotToPublicState(rev.postSnapshot, {
+            phase: 'SHOP',
+            remainingShopSteps: nextRem,
+            grosMichelExtinct: grosExtinct,
+          });
+          const vec = extractShadow22FeatureVector(pub);
+          const rIdx = rows.length;
+          rows.push({
+            rowIdx: rIdx,
+            prefixIdx: pIdx,
+            prefixId: rec.prefixId,
+            fold: rec.fold,
+            runKey: rec.runKey,
+            ante: rec.ante,
+            stratum: rec.stratum,
+            role: 'H_reveal',
+            phase: 'SHOP',
+            actionKind: br.actionKind,
+            nWorlds: 1,
+            y: rev.y,
+            x: vec,
+            publicState: pub,
+          });
+          brRowIndices.push(rIdx);
+        }
+      }
+
+      branchInfos.push({
+        actionIndex: br.actionIndex,
+        actionId: br.actionId,
+        actionKind: br.actionKind,
+        role: br.role,
+        category: br.category,
+        head: br.head,
+        stochastic: Boolean(br.stochastic),
+        winProb: br.winProb,
+        nWorlds: br.nWorlds,
+        rowIndices: brRowIndices,
+      });
+    }
+
+    prefixes.push({
+      prefixIdx: pIdx,
+      prefixId: rec.prefixId,
+      fold: rec.fold,
+      runKey: rec.runKey,
+      ante: rec.ante,
+      stratum: rec.stratum,
+      pi0ActionKind: rec.pi0ActionKind,
+      rootRowIdx,
+      branches: branchInfos,
+      pairsVsPi0: rec.pairsVsPi0 ?? [],
+    });
+  }
+
+  // Verify 100% finite features across every single projected row
+  for (const row of rows) {
+    for (let j = 0; j < row.x.length; j++) {
+      if (!Number.isFinite(row.x[j])) {
+        throw new Error(`Non-finite feature ${SHADOW22_FEATURE_KEYS[j]} in ${row.prefixId} (${row.role})`);
+      }
+    }
+  }
+
+  return { corpusHash, prefixes, rows };
+}
+
+/** Assign strict hierarchical weights (`run -> prefix -> action -> worlds`) within a training subset.
+ * Every distinct run receives equal total weight; within each prefix, `B` (EXIT) gets 35% and `H`
+ * (SHOP) gets 65%, with `H_root` weighted 0.5× a branch and stochastic K-world reveals summing to 1 branch. */
+export function computeHierarchicalWeights(prefixes, rows, trainPrefixIdxSet) {
+  const weights = new Float64Array(rows.length);
+  const runCounts = new Map();
+  let nTrainPrefixes = 0;
+  for (const p of prefixes) {
+    if (!trainPrefixIdxSet.has(p.prefixIdx)) continue;
+    nTrainPrefixes++;
+    runCounts.set(p.runKey, (runCounts.get(p.runKey) ?? 0) + 1);
+  }
+  const nRuns = Math.max(1, runCounts.size);
+  const scale = nTrainPrefixes / nRuns;
+
+  for (const p of prefixes) {
+    if (!trainPrefixIdxSet.has(p.prefixIdx)) continue;
+    const wPrefix = scale / (runCounts.get(p.runKey) ?? 1);
+    const bBranches = p.branches.filter(b => b.head === 'B');
+    const hBranches = p.branches.filter(b => b.head === 'H');
+    const wBTotal = bBranches.length > 0 ? 0.35 * wPrefix : 0;
+    const wHTotal = wPrefix - wBTotal;
+
+    for (const br of bBranches) {
+      const share = wBTotal / bBranches.length;
+      const perRow = share / Math.max(1, br.rowIndices.length);
+      for (const rIdx of br.rowIndices) weights[rIdx] = perRow;
+    }
+
+    const hDenom = 0.5 + hBranches.length;
+    weights[p.rootRowIdx] = wHTotal * (0.5 / hDenom);
+    for (const br of hBranches) {
+      const share = wHTotal * (1.0 / hDenom);
+      const perRow = share / Math.max(1, br.rowIndices.length);
+      for (const rIdx of br.rowIndices) weights[rIdx] = perRow;
+    }
+  }
+  return weights;
+}
+
+/** Build pairwise CRN training constraints (`alt vs pi0` and `H vs B`) strictly within training prefixes. */
+function buildTrainingCrnPairs(prefixes, trainPrefixIdxSet) {
+  const runCounts = new Map();
+  let nTrainPrefixes = 0;
+  for (const p of prefixes) {
+    if (!trainPrefixIdxSet.has(p.prefixIdx)) continue;
+    nTrainPrefixes++;
+    runCounts.set(p.runKey, (runCounts.get(p.runKey) ?? 0) + 1);
+  }
+  const scale = nTrainPrefixes / Math.max(1, runCounts.size);
+  const pairs = [];
+
+  for (const p of prefixes) {
+    if (!trainPrefixIdxSet.has(p.prefixIdx)) continue;
+    const wPrefix = scale / (runCounts.get(p.runKey) ?? 1);
+    const seenKeys = new Set();
+    const local = [];
+    const pi0 = p.branches[0];
+    const hold = p.branches.find(b => b.head === 'B') ?? null;
+
+    for (let i = 1; i < p.branches.length; i++) {
+      const alt = p.branches[i];
+      const key = `${alt.actionIndex}|${pi0.actionIndex}`;
+      if (!seenKeys.has(key)) {
+        seenKeys.add(key);
+        local.push({ rowsA: alt.rowIndices, rowsB: pi0.rowIndices, targetDelta: alt.winProb - pi0.winProb });
+      }
+    }
+    if (hold) {
+      for (const br of p.branches) {
+        if (br.head !== 'H') continue;
+        const key = `${br.actionIndex}|${hold.actionIndex}`;
+        const revKey = `${hold.actionIndex}|${br.actionIndex}`;
+        if (!seenKeys.has(key) && !seenKeys.has(revKey)) {
+          seenKeys.add(key);
+          local.push({ rowsA: br.rowIndices, rowsB: hold.rowIndices, targetDelta: br.winProb - hold.winProb });
+        }
+      }
+    }
+    if (!local.length) continue;
+    const wPair = wPrefix / local.length;
+    for (const item of local) pairs.push({ ...item, weight: wPair });
+  }
+  return pairs;
+}
+
+/** Precompute quantile bin thresholds & Uint8Array bin matrix strictly on training rows. */
+function buildHistogramCache(rows, trainRowIndices, featureIndices) {
+  const N = trainRowIndices.length;
+  const F = featureIndices.length;
+  const thresholds = new Array(F);
+  const binCounts = new Int32Array(F);
+  const bins = new Uint8Array(F * N);
+
+  for (let fi = 0; fi < F; fi++) {
+    const fIdx = featureIndices[fi];
+    const vals = new Float64Array(N);
+    for (let i = 0; i < N; i++) vals[i] = rows[trainRowIndices[i]].x[fIdx];
+    const sorted = Float64Array.from(vals).sort();
+
+    // Collect distinct quantile candidate split thresholds
+    const cands = [];
+    const step = Math.max(1, sorted.length / MAX_BINS);
+    for (let b = 1; b < MAX_BINS; b++) {
+      const pos = Math.min(sorted.length - 1, Math.floor(b * step));
+      const v = sorted[pos];
+      // Find next distinct value to place midpoint cleanly
+      if (pos + 1 < sorted.length) {
+        const nextV = sorted[pos + 1];
+        const thr = round6(v === nextV ? v : 0.5 * (v + nextV));
+        if (cands.length === 0 || thr > cands[cands.length - 1]) cands.push(thr);
+      }
+    }
+    // Also ensure exact thresholds for low-cardinality features (e.g. binary 0/1)
+    if (cands.length < 4) {
+      const uniq = [];
+      for (let i = 0; i < sorted.length; i++) {
+        if (uniq.length === 0 || sorted[i] > uniq[uniq.length - 1]) {
+          uniq.push(sorted[i]);
+          if (uniq.length > MAX_BINS) break;
+        }
+      }
+      if (uniq.length <= MAX_BINS && uniq.length >= 2) {
+        cands.length = 0;
+        for (let i = 0; i < uniq.length - 1; i++) {
+          cands.push(round6(0.5 * (uniq[i] + uniq[i + 1])));
+        }
+      }
+    }
+    thresholds[fi] = cands;
+    binCounts[fi] = cands.length + 1;
+
+    const baseOff = fi * N;
+    for (let i = 0; i < N; i++) {
+      const x = vals[i];
+      // Binary search for bin index: smallest k such that x <= cands[k]
+      let lo = 0;
+      let hi = cands.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (x <= cands[mid]) hi = mid;
+        else lo = mid + 1;
+      }
+      bins[baseOff + i] = lo;
+    }
+  }
+  return { N, F, featureIndices, thresholds, binCounts, bins };
+}
+
+/** Build one regularized regression tree using exact Newton gain over histogram bins. */
+function fitOneTree(cache, gArr, hArr, { maxDepth, lambdaL2, minChildWeight, gammaMinGain, colSubsample, rng }) {
+  const { N, F, featureIndices, thresholds, binCounts, bins } = cache;
+  const fNode = [];
+  const vNode = [];
+  const lNode = [];
+  const rNode = [];
+  const featGain = new Float64Array(SHADOW22_FEATURE_KEYS.length);
+
+  // Select active column subset for this tree
+  const activeCols = [];
+  for (let fi = 0; fi < F; fi++) {
+    if (colSubsample >= 1 || rng() < colSubsample) activeCols.push(fi);
+  }
+  if (!activeCols.length) activeCols.push(0);
+
+  const histG = new Float64Array(MAX_BINS + 2);
+  const histH = new Float64Array(MAX_BINS + 2);
+
+  const buildNode = (indices, depth) => {
+    const nodeIdx = fNode.length;
+    let sumG = 0;
+    let sumH = 0;
+    for (let i = 0; i < indices.length; i++) {
+      const loc = indices[i];
+      sumG += gArr[loc];
+      sumH += hArr[loc];
+    }
+    const leafVal = round6(-sumG / (sumH + lambdaL2));
+
+    if (depth >= maxDepth || sumH < 2 * minChildWeight || indices.length < 4) {
+      fNode.push(-1);
+      vNode.push(leafVal);
+      lNode.push(-1);
+      rNode.push(-1);
+      return nodeIdx;
+    }
+
+    const parentScore = (sumG * sumG) / (sumH + lambdaL2);
+    let bestGain = gammaMinGain;
+    let bestFi = -1;
+    let bestBin = -1;
+
+    for (let c = 0; c < activeCols.length; c++) {
+      const fi = activeCols[c];
+      const nBins = binCounts[fi];
+      if (nBins < 2) continue;
+      histG.fill(0, 0, nBins);
+      histH.fill(0, 0, nBins);
+      const baseOff = fi * N;
+      for (let i = 0; i < indices.length; i++) {
+        const loc = indices[i];
+        const b = bins[baseOff + loc];
+        histG[b] += gArr[loc];
+        histH[b] += hArr[loc];
+      }
+      let gL = 0;
+      let hL = 0;
+      for (let b = 0; b < nBins - 1; b++) {
+        gL += histG[b];
+        hL += histH[b];
+        const hR = sumH - hL;
+        if (hL < minChildWeight || hR < minChildWeight) continue;
+        const gR = sumG - gL;
+        const gain = 0.5 * ((gL * gL) / (hL + lambdaL2) + (gR * gR) / (hR + lambdaL2) - parentScore);
+        if (gain > bestGain) {
+          bestGain = gain;
+          bestFi = fi;
+          bestBin = b;
+        }
+      }
+    }
+
+    if (bestFi < 0) {
+      fNode.push(-1);
+      vNode.push(leafVal);
+      lNode.push(-1);
+      rNode.push(-1);
+      return nodeIdx;
+    }
+
+    const realFeatIdx = featureIndices[bestFi];
+    const thr = thresholds[bestFi][bestBin];
+    featGain[realFeatIdx] += bestGain;
+
+    // Reserve internal node slot
+    fNode.push(realFeatIdx);
+    vNode.push(thr);
+    lNode.push(-1);
+    rNode.push(-1);
+
+    const leftIdx = [];
+    const rightIdx = [];
+    const baseOff = bestFi * N;
+    for (let i = 0; i < indices.length; i++) {
+      const loc = indices[i];
+      if (bins[baseOff + loc] <= bestBin) leftIdx.push(loc);
+      else rightIdx.push(loc);
+    }
+
+    lNode[nodeIdx] = buildNode(leftIdx, depth + 1);
+    rNode[nodeIdx] = buildNode(rightIdx, depth + 1);
+    return nodeIdx;
+  };
+
+  const allLoc = new Int32Array(N);
+  for (let i = 0; i < N; i++) allLoc[i] = i;
+  buildNode(allLoc, 0);
+
+  return {
+    tree: { f: fNode, v: vNode, l: lNode, r: rNode },
+    featGain,
+  };
+}
+
+/** Train a GBDT ensemble and return both the full model and per-checkpoint tree prefixes. */
+export function fitGbdt({
+  rows,
+  trainRowIndices,
+  weights,
+  featureIndices,
+  crnPairs = [],
+  numTrees = 120,
+  maxDepth = 3,
+  learningRate = 0.05,
+  lambdaL2 = 8,
+  minChildWeight = 8,
+  gammaMinGain = 0.02,
+  colSubsample = 0.8,
+  deltaAuxLambda = 0,
+  seed = 2026022,
+  cache = null,
+}) {
+  const N = trainRowIndices.length;
+  const localCache = cache ?? buildHistogramCache(rows, trainRowIndices, featureIndices);
+  const globalToLocal = new Int32Array(rows.length).fill(-1);
+  for (let i = 0; i < N; i++) globalToLocal[trainRowIndices[i]] = i;
+
+  // Map CRN pair row indices to local indices (only keep pairs where all rows belong to trainRowIndices)
+  const localPairs = [];
+  if (deltaAuxLambda > 0 && crnPairs.length > 0) {
+    for (const p of crnPairs) {
+      const locA = p.rowsA.map(gi => globalToLocal[gi]);
+      const locB = p.rowsB.map(gi => globalToLocal[gi]);
+      if (locA.every(k => k >= 0) && locB.every(k => k >= 0)) {
+        localPairs.push({ locA, locB, targetDelta: p.targetDelta, weight: p.weight });
+      }
+    }
+  }
+
+  let wSum = 0;
+  let wySum = 0;
+  for (let i = 0; i < N; i++) {
+    const gi = trainRowIndices[i];
+    const w = weights[gi];
+    wSum += w;
+    wySum += w * rows[gi].y;
+  }
+  const baseProb = clampProb(wSum > 0 ? wySum / wSum : 0.5);
+  const baseLogit = round6(Math.log(baseProb / (1 - baseProb)));
+
+  const Fpred = new Float64Array(N).fill(baseLogit);
+  const gArr = new Float64Array(N);
+  const hArr = new Float64Array(N);
+  const pArr = new Float64Array(N);
+  const trees = [];
+  const totalFeatGain = new Float64Array(SHADOW22_FEATURE_KEYS.length);
+  const rng = mulberry32(seed);
+
+  for (let t = 0; t < numTrees; t++) {
+    for (let i = 0; i < N; i++) {
+      const gi = trainRowIndices[i];
+      const p = sigmoidExact(Fpred[i]);
+      pArr[i] = p;
+      const w = weights[gi];
+      gArr[i] = w * (p - rows[gi].y);
+      hArr[i] = w * Math.max(p * (1 - p), 1e-5);
+    }
+
+    // Optional M2 pairwise CRN delta auxiliary loss (Gauss-Newton gradient & diagonal Hessian)
+    if (deltaAuxLambda > 0 && localPairs.length > 0) {
+      for (let pi = 0; pi < localPairs.length; pi++) {
+        const pair = localPairs[pi];
+        const nA = pair.locA.length;
+        const nB = pair.locB.length;
+        let qA = 0;
+        for (let k = 0; k < nA; k++) qA += pArr[pair.locA[k]];
+        qA /= nA;
+        let qB = 0;
+        for (let k = 0; k < nB; k++) qB += pArr[pair.locB[k]];
+        qB /= nB;
+        const err = (qA - qB) - pair.targetDelta;
+        const coef = deltaAuxLambda * pair.weight;
+        for (let k = 0; k < nA; k++) {
+          const loc = pair.locA[k];
+          const dp = pArr[loc] * (1 - pArr[loc]);
+          gArr[loc] += (coef / nA) * err * dp;
+          hArr[loc] += (coef / (nA * nA)) * dp * dp;
+        }
+        for (let k = 0; k < nB; k++) {
+          const loc = pair.locB[k];
+          const dp = pArr[loc] * (1 - pArr[loc]);
+          gArr[loc] -= (coef / nB) * err * dp;
+          hArr[loc] += (coef / (nB * nB)) * dp * dp;
+        }
+      }
+    }
+
+    const { tree, featGain } = fitOneTree(localCache, gArr, hArr, {
+      maxDepth,
+      lambdaL2,
+      minChildWeight,
+      gammaMinGain,
+      colSubsample,
+      rng,
+    });
+    trees.push(tree);
+    for (let f = 0; f < totalFeatGain.length; f++) totalFeatGain[f] += featGain[f];
+
+    // Update predictions using EXACT quantized tree (matches TS inference bit-for-bit!)
+    for (let i = 0; i < N; i++) {
+      const gi = trainRowIndices[i];
+      const { f, v, l, r } = tree;
+      let node = 0;
+      const x = rows[gi].x;
+      while (f[node] >= 0) {
+        node = x[f[node]] <= v[node] ? l[node] : r[node];
+      }
+      Fpred[i] += learningRate * v[node];
+    }
+  }
+
+  return {
+    baseLogit,
+    learningRate,
+    shopLogitOffset: 0,
+    exitLogitOffset: 0,
+    temperature: 1,
+    trees,
+    totalFeatGain,
+  };
+}
+
+/** Fit paired `H` vs `B` logit offset `exitLogitOffset` strictly on inner-OOF logits so that
+ * mean paired `E[p_H - p_B] == E[y_H - y_B]` (1D monotone Newton/bisection solve). */
+export function fitPairedPhaseOffset(prefixes, rows, rawLogits, prefixIdxList) {
+  const hbPairs = [];
+  for (const pIdx of prefixIdxList) {
+    const p = prefixes[pIdx];
+    const hold = p.branches.find(b => b.head === 'B');
+    if (!hold) continue;
+    const bLogit = rawLogits[hold.rowIndices[0]];
+    for (const br of p.branches) {
+      if (br.head !== 'H') continue;
+      let qH = 0;
+      for (const rIdx of br.rowIndices) qH += sigmoidExact(rawLogits[rIdx]);
+      qH /= br.rowIndices.length;
+      hbPairs.push({ qH, bLogit, targetDiff: br.winProb - hold.winProb });
+    }
+  }
+  if (!hbPairs.length) return 0;
+
+  // Solve f(delta) = mean(qH - sigmoid(bLogit + delta) - targetDiff) = 0
+  // Note: as delta increases, sigmoid(bLogit + delta) increases -> f(delta) strictly DECREASES!
+  const evalBias = delta => {
+    let sum = 0;
+    for (const item of hbPairs) {
+      sum += (item.qH - sigmoidExact(item.bLogit + delta)) - item.targetDiff;
+    }
+    return sum / hbPairs.length;
+  };
+  let lo = -1.5;
+  let hi = 1.5;
+  for (let it = 0; it < 45; it++) {
+    const mid = 0.5 * (lo + hi);
+    if (evalBias(mid) > 0) lo = mid;
+    else hi = mid;
+  }
+  return round6(0.5 * (lo + hi));
+}
+
+function predictRawLogitsForIndices(model, rows, indices, maxTrees = null) {
+  const nTrees = maxTrees !== null ? Math.min(maxTrees, model.trees.length) : model.trees.length;
+  const subModel = nTrees === model.trees.length ? model : { ...model, trees: model.trees.slice(0, nTrees) };
+  const out = new Float64Array(indices.length);
+  for (let i = 0; i < indices.length; i++) {
+    const r = rows[indices[i]];
+    out[i] = predictShadow22ValueFromVector(r.x, r.phase, subModel).rawLogit;
+  }
+  return out;
+}
+
+function weightedLogLossFromLogits(rows, indices, weights, logits, exitOffset = 0) {
+  let wSum = 0;
+  let loss = 0;
+  for (let i = 0; i < indices.length; i++) {
+    const gi = indices[i];
+    const r = rows[gi];
+    const w = weights[gi];
+    const p = clampProb(sigmoidExact(logits[i] + (r.phase === 'EXIT' ? exitOffset : 0)));
+    const y = r.y;
+    loss += w * (-(y * Math.log(p) + (1 - y) * Math.log(1 - p)));
+    wSum += w;
+  }
+  return wSum > 0 ? loss / wSum : Infinity;
+}
+
+/** Run inner 4-fold CV strictly inside the 4 training folds to select regularizer + tree count
+ * AND compute clean inner-OOF logits for unbiased M1/M2 paired phase offset calibration. */
+function selectHyperparamsInnerCv({
+  prefixes,
+  rows,
+  trainFolds,
+  featureIndices,
+  deltaAuxLambdas = [0],
+  phaseFilter = null, // null = shared H/B, 'SHOP' = H only, 'EXIT' = B only
+}) {
+  const trainFoldSet = new Set(trainFolds);
+  const trainPrefixSet = new Set(prefixes.filter(p => trainFoldSet.has(p.fold)).map(p => p.prefixIdx));
+  const fullTrainWeights = computeHierarchicalWeights(prefixes, rows, trainPrefixSet);
+
+  // Prebuild inner fold splits & histogram caches once across all hyperparameter trials!
+  const innerSplits = trainFolds.map(valFold => {
+    const innerTrainFolds = new Set(trainFolds.filter(f => f !== valFold));
+    const innerTrainPrefSet = new Set(prefixes.filter(p => innerTrainFolds.has(p.fold)).map(p => p.prefixIdx));
+    const innerValPrefSet = new Set(prefixes.filter(p => p.fold === valFold).map(p => p.prefixIdx));
+    const innerWeights = computeHierarchicalWeights(prefixes, rows, innerTrainPrefSet);
+    const valWeights = computeHierarchicalWeights(prefixes, rows, innerValPrefSet);
+    const innerTrainRows = rows
+      .filter(r => innerTrainPrefSet.has(r.prefixIdx) && (!phaseFilter || r.phase === phaseFilter))
+      .map(r => r.rowIdx);
+    const innerValRows = rows
+      .filter(r => innerValPrefSet.has(r.prefixIdx) && (!phaseFilter || r.phase === phaseFilter))
+      .map(r => r.rowIdx);
+    const cache = buildHistogramCache(rows, innerTrainRows, featureIndices);
+    const crnPairs = deltaAuxLambdas.some(l => l > 0) ? buildTrainingCrnPairs(prefixes, innerTrainPrefSet) : [];
+    return { valFold, innerValPrefSet, innerWeights, valWeights, innerTrainRows, innerValRows, cache, crnPairs };
+  });
+
+  const grid = [];
+  const depths = phaseFilter ? [2, 3] : [2, 3];
+  const minChilds = phaseFilter === 'EXIT' ? [3, 6, 10] : [5, 10, 16];
+  const l2s = [4, 10, 20];
+  for (const deltaAuxLambda of deltaAuxLambdas) {
+    for (const maxDepth of depths) {
+      for (const minChildWeight of minChilds) {
+        for (const lambdaL2 of l2s) {
+          grid.push({ maxDepth, minChildWeight, lambdaL2, deltaAuxLambda, learningRate: 0.05 });
+        }
+      }
+    }
+  }
+
+  let bestScore = Infinity;
+  let bestCfg = null;
+  let bestInnerOofLogits = null;
+
+  for (let gIdx = 0; gIdx < grid.length; gIdx++) {
+    const cfg = grid[gIdx];
+    const maxTrees = TREE_CHECKPOINTS[TREE_CHECKPOINTS.length - 1];
+    const foldModels = innerSplits.map((sp, sIdx) =>
+      fitGbdt({
+        rows,
+        trainRowIndices: sp.innerTrainRows,
+        weights: sp.innerWeights,
+        featureIndices,
+        crnPairs: sp.crnPairs,
+        numTrees: maxTrees,
+        maxDepth: cfg.maxDepth,
+        learningRate: cfg.learningRate,
+        lambdaL2: cfg.lambdaL2,
+        minChildWeight: cfg.minChildWeight,
+        gammaMinGain: 0.02,
+        colSubsample: featureIndices.length > 15 ? 0.75 : 1.0,
+        deltaAuxLambda: cfg.deltaAuxLambda,
+        seed: 202600 + gIdx * 17 + sIdx * 31,
+        cache: sp.cache,
+      }),
+    );
+
+    // Evaluate every tree-count checkpoint cleanly on inner OOF
+    for (const nTrees of TREE_CHECKPOINTS) {
+      let totalValLoss = 0;
+      let totalValWeight = 0;
+      const innerOofLogits = new Float64Array(rows.length);
+
+      for (let sIdx = 0; sIdx < innerSplits.length; sIdx++) {
+        const sp = innerSplits[sIdx];
+        const m = foldModels[sIdx];
+        const logits = predictRawLogitsForIndices(m, rows, sp.innerValRows, nTrees);
+        for (let i = 0; i < sp.innerValRows.length; i++) {
+          const gi = sp.innerValRows[i];
+          innerOofLogits[gi] = logits[i];
+          const w = fullTrainWeights[gi];
+          const p = clampProb(sigmoidExact(logits[i]));
+          const y = rows[gi].y;
+          totalValLoss += w * (-(y * Math.log(p) + (1 - y) * Math.log(1 - p)));
+          totalValWeight += w;
+        }
+      }
+
+      const ll = totalValWeight > 0 ? totalValLoss / totalValWeight : Infinity;
+      let obj = ll;
+      if (cfg.deltaAuxLambda > 0 && !phaseFilter) {
+        // For M2 selection, include inner-OOF CRN delta MSE so lambda_delta is chosen for decision accuracy!
+        let dMse = 0;
+        let dCnt = 0;
+        for (const pIdx of trainPrefixSet) {
+          const p = prefixes[pIdx];
+          const qOf = br => {
+            let s = 0;
+            for (const ri of br.rowIndices) s += sigmoidExact(innerOofLogits[ri]);
+            return s / br.rowIndices.length;
+          };
+          const q0 = qOf(p.branches[0]);
+          for (const pair of p.pairsVsPi0) {
+            const alt = p.branches[pair.altActionIndex];
+            const dHat = qOf(alt) - q0;
+            dMse += (dHat - pair.deltaWinProb) ** 2;
+            dCnt++;
+          }
+        }
+        obj = ll + 2.0 * (dCnt > 0 ? dMse / dCnt : 0);
+      }
+
+      if (obj < bestScore) {
+        bestScore = obj;
+        bestCfg = { ...cfg, numTrees: nTrees };
+        bestInnerOofLogits = innerOofLogits;
+      }
+    }
+  }
+
+  return { bestCfg, bestInnerOofLogits, fullTrainWeights, trainPrefixSet };
+}
+
+function pearsonCorr(xs, ys) {
+  const n = xs.length;
+  if (n < 2) return null;
+  let mx = 0;
+  let my = 0;
+  for (let i = 0; i < n; i++) { mx += xs[i]; my += ys[i]; }
+  mx /= n;
+  my /= n;
+  let num = 0;
+  let dx = 0;
+  let dy = 0;
+  for (let i = 0; i < n; i++) {
+    const a = xs[i] - mx;
+    const b = ys[i] - my;
+    num += a * b;
+    dx += a * a;
+    dy += b * b;
+  }
+  return dx > 0 && dy > 0 ? round4(num / Math.sqrt(dx * dy)) : null;
+}
+
+function spearmanCorr(xs, ys) {
+  const rankify = arr => {
+    const idx = arr.map((v, i) => ({ v, i })).sort((a, b) => a.v - b.v);
+    const r = new Float64Array(arr.length);
+    for (let i = 0; i < idx.length; ) {
+      let j = i;
+      while (j + 1 < idx.length && idx[j + 1].v === idx[i].v) j++;
+      const avg = 0.5 * (i + j) + 1;
+      for (let k = i; k <= j; k++) r[idx[k].i] = avg;
+      i = j + 1;
+    }
+    return r;
+  };
+  if (xs.length < 2) return null;
+  return pearsonCorr(rankify(xs), rankify(ys));
+}
+
+function evalProbSlice(sliceRows, probs) {
+  const n = sliceRows.length;
+  if (!n) return { n: 0, brier: null, logLoss: null, meanPred: null, meanObs: null, ece: null };
+  let brier = 0;
+  let ll = 0;
+  let sumP = 0;
+  let sumY = 0;
+  const bins = Array.from({ length: 10 }, () => ({ n: 0, p: 0, y: 0 }));
+  for (const r of sliceRows) {
+    const p = clampProb(probs[r.rowIdx]);
+    const y = r.y;
+    brier += (p - y) ** 2;
+    ll += -(y * Math.log(p) + (1 - y) * Math.log(1 - p));
+    sumP += p;
+    sumY += y;
+    const b = Math.min(9, Math.floor(p * 10));
+    bins[b].n++;
+    bins[b].p += p;
+    bins[b].y += y;
+  }
+  let ece = 0;
+  for (const b of bins) if (b.n > 0) ece += (b.n / n) * Math.abs(b.p / b.n - b.y / b.n);
+  return {
+    n,
+    brier: round4(brier / n),
+    logLoss: round4(ll / n),
+    meanPred: round4(sumP / n),
+    meanObs: round4(sumY / n),
+    ece: round4(ece),
+  };
+}
+
+/** Full Gate-B diagnostic evaluator given predicted win probabilities for every row in a split. */
+export function evaluateGateB(name, prefixes, rows, probs) {
+  const byRole = {
+    all: evalProbSlice(rows, probs),
+    H_all: evalProbSlice(rows.filter(r => r.phase === 'SHOP'), probs),
+    B_exit: evalProbSlice(rows.filter(r => r.phase === 'EXIT'), probs),
+    H_root: evalProbSlice(rows.filter(r => r.role === 'H_root'), probs),
+    H_det: evalProbSlice(rows.filter(r => r.role === 'H_det'), probs),
+    H_reveal: evalProbSlice(rows.filter(r => r.role === 'H_reveal'), probs),
+  };
+
+  // Calibration by Ante stratum (evaluated on prefix-level branch rows: B_exit + H_det + H_root)
+  const byStratum = {};
+  for (const st of ['A1_A2', 'A3_A5', 'A6_A7', 'A8']) {
+    byStratum[st] = {
+      H: evalProbSlice(rows.filter(r => r.stratum === st && r.phase === 'SHOP'), probs),
+      B: evalProbSlice(rows.filter(r => r.stratum === st && r.phase === 'EXIT'), probs),
+    };
+  }
+
+  // Calibration by action kind (on branch predictions: 1 mean prediction per branch!)
+  const branchActionAcc = new Map();
+  const qOfBranch = br => {
+    let s = 0;
+    for (const ri of br.rowIndices) s += probs[ri];
+    return s / br.rowIndices.length;
+  };
+  for (const p of prefixes) {
+    for (const br of p.branches) {
+      const q = qOfBranch(br);
+      const list = branchActionAcc.get(br.actionKind) ?? [];
+      list.push({ p: q, y: br.winProb });
+      branchActionAcc.set(br.actionKind, list);
+    }
+  }
+  const byActionKind = Object.fromEntries(
+    [...branchActionAcc.entries()]
+      .sort((a, b) => b[1].length - a[1].length)
+      .map(([kind, arr]) => {
+        const n = arr.length;
+        const meanPred = arr.reduce((s, x) => s + x.p, 0) / n;
+        const meanObs = arr.reduce((s, x) => s + x.y, 0) / n;
+        const brier = arr.reduce((s, x) => s + (x.p - x.y) ** 2, 0) / n;
+        return [kind, {
+          branches: n,
+          brier: round4(brier),
+          meanPred: round4(meanPred),
+          meanObs: round4(meanObs),
+          biasPp: +((meanPred - meanObs) * 100).toFixed(2),
+        }];
+      }),
+  );
+
+  // Paired H vs B bias across all (H_branch, B_hold) pairs inside each prefix
+  const hbBiasObs = [];
+  for (const p of prefixes) {
+    const hold = p.branches.find(b => b.head === 'B');
+    if (!hold) continue;
+    const qB = qOfBranch(hold);
+    for (const br of p.branches) {
+      if (br.head !== 'H') continue;
+      const qH = qOfBranch(br);
+      hbBiasObs.push({ runKey: p.runKey, value: (qH - qB) - (br.winProb - hold.winProb) });
+    }
+  }
+  const pairedBiasHB = computeClusteredMeanStats(hbBiasObs);
+
+  // Paired ΔQ MSE & correlation vs ΔQ^CRN (global + key categories + deterministic-only)
+  const evalDeltaGroup = pairList => {
+    const n = pairList.length;
+    if (!n) return { n: 0, mse: null, mseZero: null, skillPct: null, pearson: null, spearman: null };
+    const preds = [];
+    const obs = [];
+    let mse = 0;
+    let mseZero = 0;
+    for (const x of pairList) {
+      preds.push(x.predDelta);
+      obs.push(x.obsDelta);
+      mse += (x.predDelta - x.obsDelta) ** 2;
+      mseZero += x.obsDelta ** 2;
+    }
+    mse /= n;
+    mseZero /= n;
+    return {
+      n,
+      mse: round4(mse),
+      mseZero: round4(mseZero),
+      skillPct: mseZero > 0 ? +((1 - mse / mseZero) * 100).toFixed(2) : 0,
+      pearson: pearsonCorr(preds, obs),
+      spearman: spearmanCorr(preds, obs),
+    };
+  };
+
+  const allPairs = [];
+  for (const p of prefixes) {
+    const q0 = qOfBranch(p.branches[0]);
+    for (const pair of p.pairsVsPi0) {
+      const alt = p.branches[pair.altActionIndex];
+      allPairs.push({
+        runKey: p.runKey,
+        category: pair.category,
+        detOnly: !p.branches[0].stochastic && !alt.stochastic,
+        predDelta: qOfBranch(alt) - q0,
+        obsDelta: pair.deltaWinProb,
+      });
+    }
+  }
+  const deltaQ = {
+    all: evalDeltaGroup(allPairs),
+    detOnly: evalDeltaGroup(allPairs.filter(x => x.detOnly)),
+    SLOT_LOCK_SWAP_SCALER: evalDeltaGroup(allPairs.filter(x => x.category === 'SLOT_LOCK_SWAP_SCALER')),
+    OVERCAP_ALL: evalDeltaGroup(allPairs.filter(x => x.category.startsWith('OVERCAP_'))),
+    A1_A2_INTEREST_VS_SPEND: evalDeltaGroup(allPairs.filter(x => x.category === 'A1_A2_INTEREST_VS_SPEND')),
+    A8_CLOSING_ALT: evalDeltaGroup(allPairs.filter(x => x.category === 'A8_CLOSING_ALT')),
+  };
+
+  // Out-of-sample chosen decision advantage vs π₀ across margins tau in {0, 0.01, 0.02, 0.03}
+  const evalPolicyAtMargin = tau => {
+    const prefixGains = [];
+    const byFoldObs = new Map();
+    const switchKinds = {};
+    let switches = 0;
+    for (const p of prefixes) {
+      const q0 = qOfBranch(p.branches[0]);
+      let bestIdx = 0;
+      let bestQ = q0;
+      for (let i = 1; i < p.branches.length; i++) {
+        const qi = qOfBranch(p.branches[i]);
+        if (qi > bestQ && (qi - q0) > tau) {
+          bestQ = qi;
+          bestIdx = i;
+        }
+      }
+      const gain = p.branches[bestIdx].winProb - p.branches[0].winProb;
+      if (bestIdx !== 0) {
+        switches++;
+        const k = p.branches[bestIdx].category;
+        switchKinds[k] = (switchKinds[k] ?? 0) + 1;
+      }
+      const obs = { runKey: p.runKey, value: gain };
+      prefixGains.push(obs);
+      const fl = byFoldObs.get(p.fold) ?? [];
+      fl.push(obs);
+      byFoldObs.set(p.fold, fl);
+    }
+    const overall = computeClusteredMeanStats(prefixGains);
+    const byFold = Object.fromEntries(
+      [...byFoldObs.entries()].sort().map(([f, list]) => {
+        const st = computeClusteredMeanStats(list);
+        return [f, { prefixes: st.n, runs: st.uniqueRuns, gainPp: st.meanPp, clusterSePp: st.clusterSePp }];
+      }),
+    );
+    return {
+      marginPp: +(tau * 100).toFixed(1),
+      prefixes: prefixes.length,
+      switches,
+      switchRatePct: +((100 * switches) / Math.max(1, prefixes.length)).toFixed(1),
+      meanGainPp: overall.meanPp,
+      clusterSePp: overall.clusterSePp,
+      naiveSePp: overall.naiveSePp,
+      byFold,
+      topSwitchCategories: Object.fromEntries(Object.entries(switchKinds).sort((a, b) => b[1] - a[1]).slice(0, 6)),
+    };
+  };
+
+  const decisionPolicy = {
+    tau0: evalPolicyAtMargin(0),
+    tau1pp: evalPolicyAtMargin(0.01),
+    tau2pp: evalPolicyAtMargin(0.02),
+    tau3pp: evalPolicyAtMargin(0.03),
+  };
+
+  return {
+    name,
+    byRole,
+    byStratum,
+    byActionKind,
+    pairedBiasHB: {
+      pairs: pairedBiasHB.n,
+      uniqueRuns: pairedBiasHB.uniqueRuns,
+      biasPp: pairedBiasHB.meanPp,
+      clusterSePp: pairedBiasHB.clusterSePp,
+    },
+    deltaQ,
+    decisionPolicy,
+  };
+}
+
+/** Run full 5-fold outer CV for a variant on `train_core` + train final `train_core` model for `train_cal`. */
+function runVariantExperiment({
+  name,
+  core,
+  cal,
+  featureIndices,
+  usePairedOffset = false,
+  deltaAuxLambdas = [0],
+  separateHB = false,
+}) {
+  const oofProbs = new Float64Array(core.rows.length);
+  const outerConfigs = [];
+  const outerOffsets = [];
+
+  for (let fIdx = 0; fIdx < FOLD_NAMES.length; fIdx++) {
+    const valFold = FOLD_NAMES[fIdx];
+    const trainFolds = FOLD_NAMES.filter(f => f !== valFold);
+    const valRowIndices = core.rows.filter(r => r.fold === valFold).map(r => r.rowIdx);
+
+    if (separateHB) {
+      // Ablation: two completely independent GBDTs (one for H/SHOP, one for B/EXIT)
+      const selH = selectHyperparamsInnerCv({
+        prefixes: core.prefixes, rows: core.rows, trainFolds, featureIndices, deltaAuxLambdas: [0], phaseFilter: 'SHOP',
+      });
+      const selB = selectHyperparamsInnerCv({
+        prefixes: core.prefixes, rows: core.rows, trainFolds, featureIndices, deltaAuxLambdas: [0], phaseFilter: 'EXIT',
+      });
+      const trainRowsH = core.rows.filter(r => selH.trainPrefixSet.has(r.prefixIdx) && r.phase === 'SHOP').map(r => r.rowIdx);
+      const trainRowsB = core.rows.filter(r => selB.trainPrefixSet.has(r.prefixIdx) && r.phase === 'EXIT').map(r => r.rowIdx);
+      const modelH = fitGbdt({
+        rows: core.rows, trainRowIndices: trainRowsH, weights: selH.fullTrainWeights, featureIndices,
+        ...selH.bestCfg, gammaMinGain: 0.02, colSubsample: 0.75, seed: 3000 + fIdx,
+      });
+      const modelB = fitGbdt({
+        rows: core.rows, trainRowIndices: trainRowsB, weights: selB.fullTrainWeights, featureIndices,
+        ...selB.bestCfg, gammaMinGain: 0.02, colSubsample: 0.75, seed: 4000 + fIdx,
+      });
+      for (const ri of valRowIndices) {
+        const r = core.rows[ri];
+        oofProbs[ri] = predictShadow22ValueFromVector(r.x, r.phase, r.phase === 'SHOP' ? modelH : modelB).winProb;
+      }
+      outerConfigs.push({ fold: valFold, H: selH.bestCfg, B: selB.bestCfg });
+      continue;
+    }
+
+    const sel = selectHyperparamsInnerCv({
+      prefixes: core.prefixes,
+      rows: core.rows,
+      trainFolds,
+      featureIndices,
+      deltaAuxLambdas,
+    });
+    const trainRowIndices = core.rows.filter(r => sel.trainPrefixSet.has(r.prefixIdx)).map(r => r.rowIdx);
+    const crnPairs = sel.bestCfg.deltaAuxLambda > 0 ? buildTrainingCrnPairs(core.prefixes, sel.trainPrefixSet) : [];
+    const model = fitGbdt({
+      rows: core.rows,
+      trainRowIndices,
+      weights: sel.fullTrainWeights,
+      featureIndices,
+      crnPairs,
+      ...sel.bestCfg,
+      gammaMinGain: 0.02,
+      colSubsample: featureIndices.length > 15 ? 0.75 : 1.0,
+      seed: 1000 + fIdx * 97,
+    });
+    const exitOffset = usePairedOffset
+      ? fitPairedPhaseOffset(core.prefixes, core.rows, sel.bestInnerOofLogits, [...sel.trainPrefixSet])
+      : 0;
+    model.exitLogitOffset = exitOffset;
+    outerOffsets.push(exitOffset);
+    outerConfigs.push({ fold: valFold, ...sel.bestCfg, exitOffset });
+
+    for (const ri of valRowIndices) {
+      const r = core.rows[ri];
+      oofProbs[ri] = predictShadow22ValueFromVector(r.x, r.phase, model).winProb;
+    }
+  }
+
+  const oofEval = evaluateGateB(`${name}:OOF_5fold`, core.prefixes, core.rows, oofProbs);
+
+  // Train final model strictly on ALL 5 folds of `train_core` (NEVER touches `train_cal`!)
+  // Hyperparams selected strictly via 5-fold OOF on `train_core` (median / mode of outer fold selections, or full 5-fold inner CV)
+  let finalModel = null;
+  let finalModelH = null;
+  let finalModelB = null;
+  let finalHyperparams = null;
+  const calProbs = new Float64Array(cal.rows.length);
+
+  if (separateHB) {
+    const selH = selectHyperparamsInnerCv({
+      prefixes: core.prefixes, rows: core.rows, trainFolds: FOLD_NAMES, featureIndices, deltaAuxLambdas: [0], phaseFilter: 'SHOP',
+    });
+    const selB = selectHyperparamsInnerCv({
+      prefixes: core.prefixes, rows: core.rows, trainFolds: FOLD_NAMES, featureIndices, deltaAuxLambdas: [0], phaseFilter: 'EXIT',
+    });
+    const allTrainH = core.rows.filter(r => r.phase === 'SHOP').map(r => r.rowIdx);
+    const allTrainB = core.rows.filter(r => r.phase === 'EXIT').map(r => r.rowIdx);
+    finalModelH = fitGbdt({
+      rows: core.rows, trainRowIndices: allTrainH, weights: selH.fullTrainWeights, featureIndices,
+      ...selH.bestCfg, gammaMinGain: 0.02, colSubsample: 0.75, seed: 8001,
+    });
+    finalModelB = fitGbdt({
+      rows: core.rows, trainRowIndices: allTrainB, weights: selB.fullTrainWeights, featureIndices,
+      ...selB.bestCfg, gammaMinGain: 0.02, colSubsample: 0.75, seed: 8002,
+    });
+    for (let i = 0; i < cal.rows.length; i++) {
+      const r = cal.rows[i];
+      calProbs[i] = predictShadow22ValueFromVector(r.x, r.phase, r.phase === 'SHOP' ? finalModelH : finalModelB).winProb;
+    }
+  } else {
+    const selAll = selectHyperparamsInnerCv({
+      prefixes: core.prefixes,
+      rows: core.rows,
+      trainFolds: FOLD_NAMES,
+      featureIndices,
+      deltaAuxLambdas,
+    });
+    const allTrainRows = core.rows.map(r => r.rowIdx);
+    const crnPairs = selAll.bestCfg.deltaAuxLambda > 0 ? buildTrainingCrnPairs(core.prefixes, selAll.trainPrefixSet) : [];
+    finalModel = fitGbdt({
+      rows: core.rows,
+      trainRowIndices: allTrainRows,
+      weights: selAll.fullTrainWeights,
+      featureIndices,
+      crnPairs,
+      ...selAll.bestCfg,
+      gammaMinGain: 0.02,
+      colSubsample: featureIndices.length > 15 ? 0.75 : 1.0,
+      seed: 9001,
+    });
+    const finalExitOffset = usePairedOffset
+      ? fitPairedPhaseOffset(core.prefixes, core.rows, selAll.bestInnerOofLogits, [...selAll.trainPrefixSet])
+      : 0;
+    finalModel.exitLogitOffset = finalExitOffset;
+    finalHyperparams = { ...selAll.bestCfg, exitOffset: finalExitOffset };
+    for (let i = 0; i < cal.rows.length; i++) {
+      const r = cal.rows[i];
+      calProbs[i] = predictShadow22ValueFromVector(r.x, r.phase, finalModel).winProb;
+    }
+  }
+
+  const calEval = evaluateGateB(`${name}:train_cal`, cal.prefixes, cal.rows, calProbs);
+
+  const featureImportance = finalModel
+    ? SHADOW22_FEATURE_KEYS
+        .map((key, idx) => ({ key, gain: round4(finalModel.totalFeatGain[idx]) }))
+        .filter(x => x.gain > 0)
+        .sort((a, b) => b.gain - a.gain)
+    : [];
+
+  return {
+    name,
+    outerConfigs,
+    finalHyperparams,
+    oofEval,
+    calEval,
+    finalModel,
+    featureImportance,
+  };
+}
+
+function serializeArtifactToTs(artifact) {
+  const json = JSON.stringify(artifact);
+  return [
+    `import type { Shadow22GbdtModelArtifact } from './gbdt-inference.js';`,
+    ``,
+    `/** Etapa 2.2a Shadow 2.2 DP shared H(s)/B(y) GBDT value model (${artifact.modelVersion}).`,
+    ` * Trained strictly on crn-dataset-v2/train_core (592 prefixes / 90 runs / 5,163 rows);`,
+    ` * train_cal, dev-20, val-50, val_new, and exam-100 were strictly excluded from training & tuning. */`,
+    `export const SHADOW22_GBDT_MODEL: Shadow22GbdtModelArtifact = ${json};`,
+    ``,
+  ].join('\n');
+}
+
+async function main() {
+  const { values } = parseArgs({
+    options: {
+      core: { type: 'string' },
+      cal: { type: 'string' },
+      out: { type: 'string' },
+      'export-ts': { type: 'string' },
+      export: { type: 'boolean' },
+    },
+  });
+
+  const coreDir = resolve(values.core ?? 'audit/training/runs/crn-dataset-v2/train_core');
+  const calDir = resolve(values.cal ?? 'audit/training/runs/crn-dataset-v2/train_cal');
+  const reportDir = resolve(values.out ?? 'audit/training/runs/crn-dataset-v2');
+  const exportTsPath = resolve(values['export-ts'] ?? 'src/advisor/shadow22/gbdt-model.ts');
+
+  const t0 = performance.now();
+  const core = loadAndProjectCrnSplit(coreDir);
+  const cal = loadAndProjectCrnSplit(calDir);
+  const projMs = Math.round(performance.now() - t0);
+  console.log(`PROJECTED_OK core=${core.prefixes.length}p/${core.rows.length}r cal=${cal.prefixes.length}p/${cal.rows.length}r (${projMs}ms)`);
+
+  const allFeatIdx = SHADOW22_FEATURE_KEYS.map((_, i) => i);
+  const baselineFeatIdx = BASELINE_SIMPLE_FEATURE_KEYS.map(k => SHADOW22_FEATURE_KEYS.indexOf(k));
+
+  const experiments = {};
+  const runAndLog = (key, opts) => {
+    const st = performance.now();
+    const res = runVariantExperiment(opts);
+    const sec = ((performance.now() - st) / 1000).toFixed(1);
+    experiments[key] = res;
+    console.log(
+      `EXP_DONE ${key.padEnd(10)} (${sec}s) | OOF Brier H=${res.oofEval.byRole.H_all.brier} B=${res.oofEval.byRole.B_exit.brier} | BiasHB=${res.oofEval.pairedBiasHB.biasPp}pp | dQ_skill=${res.oofEval.deltaQ.all.skillPct}% r=${res.oofEval.deltaQ.all.pearson} | OOF_Gain(t0)=${res.oofEval.decisionPolicy.tau0.meanGainPp}±${res.oofEval.decisionPolicy.tau0.clusterSePp}pp | CAL_Gain(t0)=${res.calEval.decisionPolicy.tau0.meanGainPp}±${res.calEval.decisionPolicy.tau0.clusterSePp}pp`,
+    );
+  };
+
+  runAndLog('BL_Simple', { name: 'BL_Simple', core, cal, featureIndices: baselineFeatIdx, usePairedOffset: false, deltaAuxLambdas: [0] });
+  runAndLog('M0', { name: 'M0', core, cal, featureIndices: allFeatIdx, usePairedOffset: false, deltaAuxLambdas: [0] });
+  runAndLog('M1', { name: 'M1', core, cal, featureIndices: allFeatIdx, usePairedOffset: true, deltaAuxLambdas: [0] });
+  runAndLog('M2', { name: 'M2', core, cal, featureIndices: allFeatIdx, usePairedOffset: true, deltaAuxLambdas: [0.5, 1.5, 3.0, 6.0] });
+  runAndLog('Sep_HB', { name: 'Sep_HB', core, cal, featureIndices: allFeatIdx, separateHB: true });
+
+  // Winner selection strictly on `train_core` OOF (NEVER on `train_cal`!):
+  // Adopt M2 ONLY if it clearly beats M1 on OOF decision metrics (dQ skill + OOF chosen gain);
+  // prefer M1 over M0 whenever |pairedBiasHB| improves or stays <= 1.0 pp without hurting Brier/dQ.
+  const m0 = experiments.M0;
+  const m1 = experiments.M1;
+  const m2 = experiments.M2;
+  const m2BeatsM1Clearly =
+    (m2.oofEval.decisionPolicy.tau0.meanGainPp > m1.oofEval.decisionPolicy.tau0.meanGainPp + 0.15)
+    && (m2.oofEval.deltaQ.all.skillPct > m1.oofEval.deltaQ.all.skillPct + 0.25)
+    && (Math.abs(m2.oofEval.pairedBiasHB.biasPp) <= 1.0);
+  const winnerKey = m2BeatsM1Clearly ? 'M2' : (Math.abs(m1.oofEval.pairedBiasHB.biasPp) <= Math.abs(m0.oofEval.pairedBiasHB.biasPp) + 0.05 ? 'M1' : 'M0');
+  const winner = experiments[winnerKey];
+
+  const artifact = {
+    formatVersion: SHADOW22_GBDT_FORMAT_VERSION,
+    modelVersion: `shadow22-gbdt-2.2a-${winnerKey.toLowerCase()}`,
+    featureSchema: SHADOW22_FEATURE_SCHEMA,
+    variant: winnerKey,
+    trainedAt: new Date().toISOString(),
+    datasetVersion: 'shadow22-crn-dataset-2',
+    corpusHash: core.corpusHash,
+    featureKeys: [...SHADOW22_FEATURE_KEYS],
+    baseLogit: winner.finalModel.baseLogit,
+    learningRate: winner.finalModel.learningRate,
+    shopLogitOffset: winner.finalModel.shopLogitOffset,
+    exitLogitOffset: winner.finalModel.exitLogitOffset,
+    temperature: winner.finalModel.temperature,
+    trees: winner.finalModel.trees,
+    hyperparams: {
+      numTrees: winner.finalHyperparams.numTrees,
+      maxDepth: winner.finalHyperparams.maxDepth,
+      learningRate: winner.finalHyperparams.learningRate,
+      lambdaL2: winner.finalHyperparams.lambdaL2,
+      minChildWeight: winner.finalHyperparams.minChildWeight,
+      deltaAuxLambda: winner.finalHyperparams.deltaAuxLambda,
+    },
+    metrics: {
+      trainCorePrefixes: core.prefixes.length,
+      trainCoreRuns: new Set(core.prefixes.map(p => p.runKey)).size,
+      trainCoreRows: core.rows.length,
+      oofBrierH: winner.oofEval.byRole.H_all.brier,
+      oofBrierB: winner.oofEval.byRole.B_exit.brier,
+      oofLogLossH: winner.oofEval.byRole.H_all.logLoss,
+      oofLogLossB: winner.oofEval.byRole.B_exit.logLoss,
+      oofPairedBiasHB_pp: winner.oofEval.pairedBiasHB.biasPp,
+      oofDeltaMse: winner.oofEval.deltaQ.all.mse,
+      oofDeltaMseZero: winner.oofEval.deltaQ.all.mseZero,
+      oofDeltaCorr: winner.oofEval.deltaQ.all.pearson,
+      oofDecisionGainPp: winner.oofEval.decisionPolicy.tau0.meanGainPp,
+      oofDecisionGainClusterSePp: winner.oofEval.decisionPolicy.tau0.clusterSePp,
+      calBrierH: winner.calEval.byRole.H_all.brier,
+      calBrierB: winner.calEval.byRole.B_exit.brier,
+      calDeltaCorr: winner.calEval.deltaQ.all.pearson,
+      calDecisionGainPp: winner.calEval.decisionPolicy.tau0.meanGainPp,
+    },
+  };
+
+  // Parity verification: Node trainer vector evaluator vs pure TS end-to-end `predictShadow22Value(publicState, artifact)`
+  let maxAbsDiff = 0;
+  const allRows = [...core.rows, ...cal.rows];
+  for (const r of allRows) {
+    const pNode = predictShadow22ValueFromVector(r.x, r.phase, winner.finalModel).winProb;
+    const pTs = predictShadow22Value(r.publicState, artifact).winProb;
+    const diff = Math.abs(pNode - pTs);
+    if (diff > maxAbsDiff) maxAbsDiff = diff;
+  }
+
+  // Per-leaf latency micro-benchmark (extractFeatures + GBDT inference on 1,000 real PublicDecisionStates)
+  const benchSample = allRows.slice(0, 1000);
+  // Warmup
+  for (let i = 0; i < 100; i++) predictShadow22Value(benchSample[i].publicState, artifact);
+  const bStart = performance.now();
+  let sink = 0;
+  for (let i = 0; i < benchSample.length; i++) sink += predictShadow22Value(benchSample[i].publicState, artifact).winProb;
+  const fullLeafMs = (performance.now() - bStart) / benchSample.length;
+
+  const bTreeStart = performance.now();
+  for (let i = 0; i < benchSample.length; i++) {
+    sink += predictShadow22ValueFromVector(benchSample[i].x, benchSample[i].phase, artifact).winProb;
+  }
+  const treeOnlyMs = (performance.now() - bTreeStart) / benchSample.length;
+
+  const tsSource = serializeArtifactToTs(artifact);
+  const artifactSizeBytes = Buffer.byteLength(tsSource, 'utf8');
+
+  if (values.export) {
+    writeFileSync(exportTsPath, tsSource, 'utf8');
+  }
+
+  const gateBReport = {
+    generatedAt: new Date().toISOString(),
+    winnerVariant: winnerKey,
+    selectionRule: 'M2 adopted strictly if OOF tau0 gain > M1+0.15pp & dQ skill > M1+0.25% & |biasHB|<=1pp; else M1 if |biasHB|<=M0+0.05pp else M0 (train_cal untouched)',
+    artifactStats: {
+      modelVersion: artifact.modelVersion,
+      tsSizeBytes: artifactSizeBytes,
+      tsSizeKB: +(artifactSizeBytes / 1024).toFixed(2),
+      treesCount: artifact.trees.length,
+      hyperparams: artifact.hyperparams,
+      exitLogitOffset: artifact.exitLogitOffset,
+      nodeVsTsMaxAbsDiff: maxAbsDiff,
+      fullLeafLatencyMs: +fullLeafMs.toFixed(4),
+      treeOnlyLatencyMs: +treeOnlyMs.toFixed(5),
+      benchChecksum: +sink.toFixed(4),
+    },
+    top15Features: winner.featureImportance.slice(0, 15),
+    experiments: Object.fromEntries(
+      Object.entries(experiments).map(([k, v]) => [k, {
+        outerConfigs: v.outerConfigs,
+        finalHyperparams: v.finalHyperparams,
+        oof: v.oofEval,
+        cal: v.calEval,
+      }]),
+    ),
+  };
+
+  mkdirSync(reportDir, { recursive: true });
+  writeFileSync(resolve(reportDir, 'gate-b-report.json'), JSON.stringify(gateBReport, null, 2) + '\n');
+  console.log(`\nWINNER=${winnerKey} size=${gateBReport.artifactStats.tsSizeKB}KB maxAbsDiff=${maxAbsDiff} leafMs=${gateBReport.artifactStats.fullLeafLatencyMs}ms (tree=${gateBReport.artifactStats.treeOnlyLatencyMs}ms)`);
+  console.log('Top 10 features:', gateBReport.top15Features.slice(0, 10));
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  await main();
+}
