@@ -168,6 +168,54 @@ test('Visibility, Showdown, Pillar, and Ox bosses enforce exact Balatro rules an
   assert.equal(factVal(wHiero.state.observed.resources.handsPerRound), 4);
   assert.equal(factVal(wHiero.state.observed.outOfScope).vouchers.includes('v_hieroglyph'), true);
   assert.equal(wHiero.state.observed.shop.value.voucherOffers.length, 0);
+
+  // 9. Crimson Heart debuffing a resource-modifying joker (Turtle Bean) succeeds on discard & play and restores resources
+  const wBeanHeart = createFreshSimWorld({ worldKey: 'boss-heart-bean' });
+  wBeanHeart.ante = 8;
+  const jBean = freshJokerInstance('turtle_bean', 'api-joker-30', 'base', wBeanHeart.state);
+  jBean.counters.hSize = knownFact(4);
+  const jPlain = freshJokerInstance('joker', 'api-joker-31', 'base', wBeanHeart.state);
+  wBeanHeart.state.observed.jokers = knownFact([jBean, jPlain]);
+  wBeanHeart.syncResources();
+  wBeanHeart.currentBlindKind = 'boss';
+  wBeanHeart.currentAnteBossId = 'crimson_heart';
+  wBeanHeart.enterBlind();
+  wBeanHeart.activeRound.crimsonDebuffedJokerId = jBean.instanceId;
+  assert.doesNotThrow(() => wBeanHeart.stepInRound({ method: 'discard', params: { cards: [0] } }));
+  assert.equal(factVal(wBeanHeart.state.observed.resources.handSize), 12);
+
+  // 10. Magic Trick playing-card offer uses canonical catalogId='playing_card' so sell/swap validation never fails
+  const wMagic = createFreshSimWorld({ worldKey: 'shop-magic-trick' });
+  wMagic.ante = 5;
+  wMagic.state.observed.money = knownFact(40);
+  wMagic.state.observed.outOfScope.value.vouchers.push('v_magic_trick');
+  wMagic.state.observed.jokers = knownFact([freshJokerInstance('joker', 'api-joker-40', 'base', wMagic.state)]);
+  wMagic.enterShop({ ante: 5, kind: 'small' });
+  const magicOffer = wMagic.toCurrentShopOffer({
+    kind: 'playing_card',
+    catalogId: 'QC',
+    price: 1,
+    card: { rank: 'Q', suit: 'C', enhancement: 'none', edition: 'base', seal: 'none' },
+  }, false);
+  assert.equal(magicOffer.catalogId, 'playing_card');
+  wMagic.state.observed.shop.value.cardOffers.push(magicOffer);
+  wMagic.stepShop({ method: 'sell', params: { joker: 0 } });
+  assert.equal(factVal(wMagic.state.observed.jokers).length, 0);
+
+  // 11. The Psychic with < 5 cards left in hand consumes 1 hand with 0 score instead of crashing
+  const wPsychic = createFreshSimWorld({ worldKey: 'boss-psychic-lt5' });
+  wPsychic.ante = 7;
+  wPsychic.currentBlindKind = 'boss';
+  wPsychic.currentAnteBossId = 'the_psychic';
+  wPsychic.enterBlind();
+  // Trim hand to 3 cards and empty remaining deck to simulate end-of-deck Psychic edge
+  const moved = wPsychic.activeRound.round.hand.splice(3);
+  wPsychic.activeRound.round.spent.push(...moved, ...wPsychic.activeRound.round.remaining.splice(0));
+  const handsBefore = wPsychic.activeRound.round.handsLeft;
+  const resPsy = wPsychic.stepInRound({ method: 'play', params: { cards: [0, 1] } });
+  assert.equal(resPsy.handScore, null);
+  assert.equal(wPsychic.activeRound.round.handsLeft, handsBefore - 1);
+  assert.equal(wPsychic.activeRound.round.score, 0);
 });
 
 test('Tarots/Spectrals, EffectChoice RNG, rotating end-round targets, Red Card/Flash Card, and cashout parity', () => {

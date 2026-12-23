@@ -710,11 +710,32 @@ export class SimWorld {
         if (cardIds.length < 5) cardIds.push(ar.forcedCardId);
         else cardIds[cardIds.length - 1] = ar.forcedCardId;
       }
-      // Enforce The Psychic 5-card rule defensively if pilot ever falls back
-      if (method === 'play' && ar.bossId === 'the_psychic' && !ar.bossDisabled && cardIds.length < 5 && ar.round.hand.length >= 5) {
-        for (const id of ar.round.hand) {
-          if (cardIds.length >= 5) break;
-          if (!cardIds.includes(id)) cardIds.push(id);
+      // Enforce The Psychic 5-card rule defensively if pilot ever falls back;
+      // if fewer than 5 cards exist in hand (e.g. Ectoplasm/Stuntman/empty deck), Balatro 1.0.1o
+      // consumes 1 hand with 0 score and discards the played cards without triggering scoring.
+      if (method === 'play' && ar.bossId === 'the_psychic' && !ar.bossDisabled && cardIds.length < 5) {
+        if (ar.round.hand.length >= 5) {
+          for (const id of ar.round.hand) {
+            if (cardIds.length >= 5) break;
+            if (!cardIds.includes(id)) cardIds.push(id);
+          }
+        } else {
+          const spentSet = new Set(cardIds);
+          ar.round.hand = ar.round.hand.filter(id => !spentSet.has(id));
+          ar.round.spent.push(...cardIds);
+          ar.round.handsLeft = Math.max(0, ar.round.handsLeft - 1);
+          const capP = handCapacityForBoss(factVal(ar.round.game.observed.resources.handSize) ?? 8, ar.bossId);
+          const drawP = Math.max(0, Math.min(capP - ar.round.hand.length, ar.round.remaining.length));
+          if (drawP > 0) ar.round.hand.push(...ar.round.remaining.splice(0, drawP));
+          this.state = ar.round.game;
+          this.totalHandsPlayed += 1;
+          for (const id of cardIds) this.playedCardIdsThisAnte.add(id);
+          this.bumpRevision();
+          if (ar.round.handsLeft === 0 || ar.round.hand.length === 0) {
+            ar.round.status = 'lost';
+            this.transitionToRoundEval();
+          }
+          return { handScore: null };
         }
       }
 
@@ -725,26 +746,23 @@ export class SimWorld {
         bossDiscardedCardIds = crnDrawWithoutReplacement(retained, nHook, this.nextEffectStream()).picked;
       }
 
-      // Compute exact draws expected by `applyRoundEvent`
-      const removedSet = new Set([...cardIds, ...(bossDiscardedCardIds ?? [])]);
-      const handAfterRemoveLen = ar.round.hand.filter(id => !removedSet.has(id)).length;
-      const cap = handCapacityForBoss(factVal(this.state.observed.resources.handSize) ?? 8, ar.bossDisabled ? 'none' : ar.bossId);
-      const drawCount = (!ar.bossDisabled && ar.bossId === 'the_serpent')
-        ? Math.min(3, ar.round.remaining.length)
-        : Math.max(0, Math.min(cap - handAfterRemoveLen, ar.round.remaining.length));
-
       // Handle Crimson Heart by swapping the debuffed joker with a same-rarity passive placeholder
       // (egg=Common, gift=Uncommon, campfire@X1.0=Rare) preserving sellValue & negative slot so
       // Balatro 1.0.1o interactions (Baseball Card x1.5 on debuffed Uncommon, Abstract +3 Mult,
       // Stencil occupied slot, Swashbuckler sell value, Negative slot) stay exact while disabling
-      // the debuffed joker's own ability and Foil/Holo/Polychrome edition.
+      // the debuffed joker's own ability, edition, and resource modifiers (e.g. Turtle Bean/Juggler/Drunkard).
       let savedCrimson = null;
       if (ar.crimsonDebuffedJokerId && !ar.bossDisabled) {
         const jList = factVal(ar.round.game.observed.jokers) ?? [];
         const cIdx = jList.findIndex(j => j.instanceId === ar.crimsonDebuffedJokerId);
         if (cIdx >= 0) {
           const orig = jList[cIdx];
-          savedCrimson = { idx: cIdx, joker: orig, resources: structuredClone(ar.round.game.observed.resources) };
+          savedCrimson = {
+            idx: cIdx,
+            joker: orig,
+            resources: structuredClone(ar.round.game.observed.resources),
+            capacityOverflow: ar.round.capacityOverflow,
+          };
           const rarity = ALL_JOKER_FACTS[orig.catalogId]?.rarity ?? 1;
           const placeholderCat = rarity === 2 ? 'gift' : rarity === 3 ? 'campfire' : 'egg';
           const origEd = factVal(orig.edition) ?? 'base';
@@ -757,8 +775,24 @@ export class SimWorld {
             counters: placeholderCat === 'campfire' ? { x100: knownFact(100) } : {},
           };
           jList[cIdx] = placeholder;
+          this.state = ar.round.game;
+          this.syncResources();
+          const tmpCap = handCapacityForBoss(factVal(ar.round.game.observed.resources.handSize) ?? 8, ar.bossDisabled ? 'none' : ar.bossId);
+          const genHeld = (ar.round.generatedHandIds ?? []).filter(id => ar.round.hand.includes(id)).length;
+          const neededOverflow = Math.max(0, ar.round.hand.length - (tmpCap + genHeld));
+          if (neededOverflow > ar.round.capacityOverflow) {
+            ar.round.capacityOverflow = neededOverflow;
+          }
         }
       }
+
+      // Compute exact draws expected by `applyRoundEvent` (after any Crimson Heart resource sync)
+      const removedSet = new Set([...cardIds, ...(bossDiscardedCardIds ?? [])]);
+      const handAfterRemoveLen = ar.round.hand.filter(id => !removedSet.has(id)).length;
+      const cap = handCapacityForBoss(factVal(ar.round.game.observed.resources.handSize) ?? 8, ar.bossDisabled ? 'none' : ar.bossId);
+      const drawCount = (!ar.bossDisabled && ar.bossId === 'the_serpent')
+        ? Math.min(3, ar.round.remaining.length)
+        : Math.max(0, Math.min(cap - handAfterRemoveLen, ar.round.remaining.length));
 
       // DNA / Glass / Six Sense / Misprint can change whether round finishes or hand size;
       // reuse the exact CRN `choices` synthesized on attempt 1 so Misprint/Lucky/Space NEVER reroll on retry!
@@ -789,12 +823,15 @@ export class SimWorld {
 
       // Restore Crimson Heart debuffed joker before inspecting outcome
       if (savedCrimson) {
-        const targetState = res.ok ? res.value.round.game : ar.round.game;
+        const targetRound = res.ok ? res.value.round : ar.round;
+        const targetState = targetRound.game;
         const jList = factVal(targetState.observed.jokers) ?? [];
         const pIdx = jList.findIndex(j => j.instanceId === savedCrimson.joker.instanceId);
         if (pIdx >= 0) jList[pIdx] = savedCrimson.joker;
         else jList.splice(Math.min(savedCrimson.idx, jList.length), 0, savedCrimson.joker);
         targetState.observed.resources = savedCrimson.resources;
+        targetRound.capacityOverflow = savedCrimson.capacityOverflow;
+        if (!res.ok) ar.round.capacityOverflow = savedCrimson.capacityOverflow;
       }
 
       if (!res.ok) {
@@ -1070,7 +1107,7 @@ export class SimWorld {
     if (sampled.kind === 'playing_card' && sampled.card) {
       return {
         offerId,
-        catalogId: sampled.catalogId,
+        catalogId: 'playing_card',
         label: sampled.catalogId,
         kind: 'unsupported',
         price: knownFact(couponed ? 0 : sampled.price),
@@ -1531,6 +1568,7 @@ export async function simulateRun({
   advisor = null,
   tracker: initialTrackerArg = null,
   maxActions = 600,
+  initialShopSteps = 0,
   stopAfterSingleBlind = false,
   fixedInitialHandIds = null,
 } = {}) {
@@ -1544,7 +1582,7 @@ export async function simulateRun({
   roundBelief.observeBetweenRound(vis, tracker);
 
   const shopActionCounts = { all: {}, a47: {} };
-  let shopSteps = 0;
+  let shopSteps = Number.isSafeInteger(initialShopSteps) && initialShopSteps >= 0 ? initialShopSteps : 0;
   let shopConsUses = 0;
   let roundConsUses = 0;
   let lastConsRound = -1;
