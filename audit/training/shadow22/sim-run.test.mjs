@@ -1,0 +1,295 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { freshJokerInstance } from '../../../dist/src/rules/shop.js';
+import { CRN_DOMAINS, createCrnStream } from './crn.mjs';
+import { applySimConsumableUse, applySimSkipTag } from './sim-effects.mjs';
+import {
+  createFreshSimWorld,
+  createInProcessAdvisor,
+  hydrateSimWorldFromSnapshot,
+  simulateRun,
+} from './sim-run.mjs';
+import { buildVisibleFromWorld, knownFact } from './sim-visible.mjs';
+
+const factVal = f => (f?.status === 'known' ? f.value : undefined);
+
+test('CRN invariance: extra shop rerolls in Round 1 never shift Round 2 blind_draw or Ante 2 boss_roll', () => {
+  const wA = createFreshSimWorld({ worldKey: 'crn-inv-1' });
+  const wB = createFreshSimWorld({ worldKey: 'crn-inv-1' });
+
+  // Both clear Round 1 Small Blind identically via entering shop directly after round 1
+  wA.roundNum = 1;
+  wB.roundNum = 1;
+  wA.currentBlindKind = 'big';
+  wB.currentBlindKind = 'big';
+  wA.state.observed.money = knownFact(30);
+  wB.state.observed.money = knownFact(30);
+  wA.enterShop({ ante: 1, kind: 'small' });
+  wB.enterShop({ ante: 1, kind: 'small' });
+
+  // Branch A: immediate hold; Branch B: 2 rerolls before hold
+  wA.stepShop({ method: 'next_round', params: {} });
+  wB.stepShop({ method: 'reroll', params: {} });
+  wB.stepShop({ method: 'reroll', params: {} });
+  wB.stepShop({ method: 'next_round', params: {} });
+
+  // Both enter Round 2 Big Blind
+  wA.enterBlind({ enteringFromShop: false });
+  wB.enterBlind({ enteringFromShop: false });
+
+  assert.deepEqual(wA.activeRound.round.hand, wB.activeRound.round.hand);
+  assert.deepEqual(wA.activeRound.round.remaining, wB.activeRound.round.remaining);
+  assert.equal(wA.rollBossForAnte(2, 0), wB.rollBossForAnte(2, 0));
+});
+
+test('Visibility, Showdown, Pillar, and Ox bosses enforce exact Balatro rules and H1 masking', () => {
+  // 1. The House (minAnte 2) hides initial hand in visible while keeping real cards in SimWorld
+  const wHouse = createFreshSimWorld({ worldKey: 'boss-house' });
+  wHouse.ante = 2;
+  wHouse.currentBlindKind = 'boss';
+  wHouse.currentAnteBossId = 'the_house';
+  wHouse.enterBlind();
+  const visHouse = buildVisibleFromWorld(wHouse);
+  assert.equal(visHouse.hand.cards.length, 8);
+  assert.equal(visHouse.hand.cards.every(c => c.state?.hidden === true), true);
+
+  // 1b. The Fish (minAnte 2) hides cards drawn after play, not initial hand or discard draws
+  const wFish = createFreshSimWorld({ worldKey: 'boss-fish' });
+  wFish.ante = 2;
+  wFish.currentBlindKind = 'boss';
+  wFish.currentAnteBossId = 'the_fish';
+  wFish.enterBlind();
+  assert.equal(buildVisibleFromWorld(wFish).hand.cards.some(c => c.state?.hidden === true), false);
+  wFish.stepInRound({ method: 'play', params: { cards: [0, 1] } });
+  assert.equal(buildVisibleFromWorld(wFish).hand.cards.filter(c => c.state?.hidden === true).length, 2);
+
+  // 2. The Pillar debuffs cards already played earlier in the same Ante
+  const wPillar = createFreshSimWorld({ worldKey: 'boss-pillar' });
+  wPillar.enterBlind();
+  const playedCardId = wPillar.activeRound.round.hand[0];
+  wPillar.stepInRound({ method: 'play', params: { cards: [0] } });
+  assert.equal(wPillar.playedCardIdsThisAnte.has(playedCardId), true);
+  wPillar.activeRound = null;
+  wPillar.currentBlindKind = 'boss';
+  wPillar.currentAnteBossId = 'the_pillar';
+  wPillar.enterBlind({ fixedInitialHandIds: [playedCardId] });
+  const visPillar = buildVisibleFromWorld(wPillar);
+  assert.equal(visPillar.hand.cards[0].state?.debuff, true);
+
+  // 3. The Ox (minAnte 6) sets money to $0 when playing the frozen most-played hand
+  const wOx = createFreshSimWorld({ worldKey: 'boss-ox' });
+  wOx.ante = 6;
+  wOx.state.observed.money = knownFact(42);
+  wOx.state.observed.jokerContext.value.handCounts.high_card = knownFact(7);
+  wOx.currentBlindKind = 'boss';
+  wOx.currentAnteBossId = 'the_ox';
+  wOx.enterBlind();
+  assert.equal(wOx.oxTargetHand, 'high_card');
+  wOx.stepInRound({ method: 'play', params: { cards: [0] } });
+  assert.equal(factVal(wOx.state.observed.money), 0);
+
+  // 4. Amber Acorn hides all jokers in visible while shuffling real order
+  const wAcorn = createFreshSimWorld({ worldKey: 'boss-acorn' });
+  wAcorn.ante = 8;
+  wAcorn.state.observed.jokers = knownFact([
+    freshJokerInstance('joker', 'api-joker-1', 'base', wAcorn.state),
+    freshJokerInstance('half_joker', 'api-joker-2', 'base', wAcorn.state),
+    freshJokerInstance('abstract_joker', 'api-joker-3', 'base', wAcorn.state),
+  ]);
+  wAcorn.currentBlindKind = 'boss';
+  wAcorn.currentAnteBossId = 'amber_acorn';
+  wAcorn.enterBlind();
+  const visAcorn = buildVisibleFromWorld(wAcorn);
+  assert.equal(visAcorn.jokers.cards.length, 3);
+  assert.equal(visAcorn.jokers.cards.every(j => j.state?.hidden === true), true);
+
+  // 5. Verdant Leaf debuffs all hand cards until a joker is sold
+  const wLeaf = createFreshSimWorld({ worldKey: 'boss-leaf' });
+  wLeaf.ante = 8;
+  wLeaf.state.observed.jokers = knownFact([
+    freshJokerInstance('joker', 'api-joker-10', 'base', wLeaf.state),
+  ]);
+  wLeaf.currentBlindKind = 'boss';
+  wLeaf.currentAnteBossId = 'verdant_leaf';
+  wLeaf.enterBlind();
+  assert.equal(buildVisibleFromWorld(wLeaf).hand.cards.every(c => c.state?.debuff === true), true);
+  wLeaf.stepInRound({ method: 'sell', params: { joker: 0 } });
+  assert.equal(wLeaf.activeRound.verdantLeafCleared, true);
+  assert.equal(buildVisibleFromWorld(wLeaf).hand.cards.some(c => c.state?.debuff === true), false);
+
+  // 6. Crimson Heart debuffs 1 joker during play while keeping Baseball Card x1.5 on debuffed Uncommon
+  //    and Abstract Joker +3 Mult, AND Ante 8 Showdown target is 100,000 (not 300,000).
+  const wHeart = createFreshSimWorld({ worldKey: 'boss-heart' });
+  wHeart.ante = 8;
+  const jBase = freshJokerInstance('baseball', 'api-joker-20', 'base', wHeart.state);
+  const jUncommon = freshJokerInstance('card_sharp', 'api-joker-21', 'base', wHeart.state);
+  const jAbstract = freshJokerInstance('abstract_joker', 'api-joker-22', 'base', wHeart.state);
+  wHeart.state.observed.jokers = knownFact([jAbstract, jUncommon, jBase]);
+  wHeart.currentBlindKind = 'boss';
+  wHeart.currentAnteBossId = 'crimson_heart';
+  wHeart.enterBlind();
+  // Force Crimson Heart to debuff the Uncommon (card_sharp) on Hand 1
+  wHeart.activeRound.crimsonDebuffedJokerId = jUncommon.instanceId;
+  const visHeart = buildVisibleFromWorld(wHeart);
+  assert.equal(visHeart.jokers.cards.filter(j => j.state?.debuff === true).length, 1);
+  assert.equal(visHeart.blinds.boss.score, 100000);
+  const { handScore: hsHeart } = wHeart.stepInRound({ method: 'play', params: { cards: [0] } });
+  // Abstract Joker still sees 3 jokers (+9 Mult) and Baseball Card STILL gives x1.5 for debuffed Uncommon card_sharp!
+  // Base High Card (5 + cardChips) x ((1 + 9) * 1.5) => mult must be 15, not 7 or 10!
+  assert.equal(hsHeart.mult, 15);
+  assert.equal(factVal(wHeart.state.observed.jokers).length, 3);
+  // Confirm 100,000 target (not 300,000) finishes Crimson Heart in win
+  wHeart.activeRound.round.score = 99999;
+  wHeart.stepInRound({ method: 'play', params: { cards: [0] } });
+  assert.equal(wHeart.phase, 'ROUND_EVAL');
+  assert.equal(wHeart.cashOutRound().goalReached, true);
+
+  // 7. Cerulean Bell forces 1 held card
+  const wBell = createFreshSimWorld({ worldKey: 'boss-bell' });
+  wBell.ante = 8;
+  wBell.currentBlindKind = 'boss';
+  wBell.currentAnteBossId = 'cerulean_bell';
+  wBell.enterBlind();
+  const visBell = buildVisibleFromWorld(wBell);
+  assert.equal(visBell.hand.cards.filter(c => c.state?.forced === true).length, 1);
+
+  // 8. Hieroglyph voucher purchase decrements Ante and handsPerRound cleanly (no silent no-op)
+  const wHiero = createFreshSimWorld({ worldKey: 'voucher-hiero' });
+  wHiero.ante = 3;
+  wHiero.roundNum = 6;
+  wHiero.currentBlindKind = 'small';
+  wHiero.state.observed.money = knownFact(25);
+  wHiero.enterShop({ ante: 2, kind: 'boss' });
+  wHiero.state.observed.shop.value.voucherOffers = [{ offerId: 'api-voucher-999', catalogId: 'v_hieroglyph', price: knownFact(10) }];
+  wHiero.currentAnteVoucherOffer = { offerId: 'api-voucher-999', catalogId: 'v_hieroglyph', price: knownFact(10) };
+  wHiero.stepShop({ method: 'buy', params: { voucher: 0 } });
+  assert.equal(wHiero.ante, 2);
+  assert.equal(factVal(wHiero.state.observed.money), 15);
+  assert.equal(factVal(wHiero.state.observed.resources.handsPerRound), 4);
+  assert.equal(factVal(wHiero.state.observed.outOfScope).vouchers.includes('v_hieroglyph'), true);
+  assert.equal(wHiero.state.observed.shop.value.voucherOffers.length, 0);
+});
+
+test('Tarots/Spectrals, EffectChoice RNG, rotating end-round targets, Red Card/Flash Card, and cashout parity', () => {
+  const w = createFreshSimWorld({ worldKey: 'effects-test' });
+  w.state.observed.money = knownFact(15);
+  const deck = factVal(w.state.observed.deck).cards;
+  const handIds = deck.slice(0, 8).map(c => c.instanceId);
+  const stream = createCrnStream('effects-test', 1, 1, CRN_DOMAINS.EFFECT_RNG, 0);
+
+  // Add Gros Michel, Misprint, Ancient, Mail, Golden Joker, Flash Card, Red Card? (keep <= 5 slots)
+  w.state.observed.jokers = knownFact([
+    freshJokerInstance('gros_michel', 'api-joker-1', 'base', w.state),
+    freshJokerInstance('misprint', 'api-joker-2', 'base', w.state),
+    freshJokerInstance('ancient', 'api-joker-3', 'base', w.state),
+    freshJokerInstance('golden_joker', 'api-joker-4', 'base', w.state),
+    freshJokerInstance('red_card', 'api-joker-5', 'base', w.state),
+  ]);
+  // Initialize ancient suit counter cleanly
+  factVal(w.state.observed.jokers)[2].counters.suit = knownFact(0);
+
+  // Black Hole levels up all 12 hands
+  const bhRes = applySimConsumableUse(w, { instanceId: 'c1', catalogId: 'c_black_hole', kind: 'spectral', edition: 'base', sellValue: 2 }, [], handIds, stream);
+  assert.equal(bhRes.ok, true);
+  assert.equal(factVal(w.state.observed.handBases).values.pair.value.level, 2);
+  assert.equal(factVal(w.state.observed.handBases).values.flush.value.level, 2);
+
+  // Immolate destroys 5 cards and grants +$20
+  const beforeLen = factVal(w.state.observed.deck).cards.length;
+  const imRes = applySimConsumableUse(w, { instanceId: 'c2', catalogId: 'c_immolate', kind: 'spectral', edition: 'base', sellValue: 2 }, [], handIds, stream);
+  assert.equal(imRes.ok, true);
+  assert.equal(factVal(w.state.observed.deck).cards.length, beforeLen - 5);
+  assert.equal(factVal(w.state.observed.money), 35);
+
+  // Trance adds Blue Seal; Hanged Man destroys 1 card and increments tarotsUsed
+  const remainingHand = factVal(w.state.observed.deck).cards.slice(0, 5).map(c => c.instanceId);
+  const trRes = applySimConsumableUse(w, { instanceId: 'c3', catalogId: 'c_trance', kind: 'spectral', edition: 'base', sellValue: 2 }, [remainingHand[0]], remainingHand, stream);
+  assert.equal(trRes.ok, true);
+  assert.equal(factVal(w.state.observed.deck).cards.find(c => c.instanceId === remainingHand[0]).seal, 'blue');
+  const hmRes = applySimConsumableUse(w, { instanceId: 'c4', catalogId: 'c_hanged_man', kind: 'tarot', edition: 'base', sellValue: 1 }, [remainingHand[1]], remainingHand, stream);
+  assert.equal(hmRes.ok, true);
+  assert.equal(factVal(w.state.observed.jokerContext.value.tarotsUsed), 1);
+
+  // Play and win Round 1 with Misprint + Gros Michel + Ancient + Golden Joker -> cashout + rotating targets stay known!
+  w.enterBlind();
+  while (w.phase === 'SELECTING_HAND') {
+    w.stepInRound({ method: 'play', params: { cards: [0, 1, 2, 3, 4].filter(i => i < w.activeRound.round.hand.length) } });
+  }
+  assert.equal(w.phase, 'ROUND_EVAL');
+  const handsLeft = w.activeRound.round.handsLeft;
+  const { cashout } = w.cashOutRound();
+  // Cashout: $3 Small Blind + handsLeft + $4 Golden Joker + $5 max interest ($35/5 capped at 5)
+  assert.equal(cashout.blindReward, 3);
+  assert.equal(cashout.goldenIncome, 4);
+  assert.equal(cashout.interest, 5);
+  assert.equal(cashout.unusedHands, handsLeft);
+
+  // Ancient rotated to a DIFFERENT known suit (not unknown!)
+  const ancientAfter = factVal(w.state.observed.jokers).find(j => j.catalogId === 'ancient');
+  assert.equal(ancientAfter.counters.suit.status, 'known');
+  assert.notEqual(ancientAfter.counters.suit.value, 0);
+
+  // Skipping a pack increments Red Card by +3 Mult
+  w.openBoosterPack('arcana-normal', 'SHOP');
+  w.stepPack({ method: 'pack', params: { skip: true } });
+  const redCard = factVal(w.state.observed.jokers).find(j => j.catalogId === 'red_card');
+  assert.equal(factVal(redCard.counters.mult), 3);
+
+  // Skip tag Double + Charm queues 2 mega arcana packs; Economy doubles money up to +$40
+  const wTag = createFreshSimWorld({ worldKey: 'tag-test' });
+  wTag.state.observed.money = knownFact(12);
+  applySimSkipTag(wTag, 'tag_economy', stream);
+  assert.equal(factVal(wTag.state.observed.money), 24);
+  applySimSkipTag(wTag, 'tag_double', stream);
+  const { immediatePacks } = applySimSkipTag(wTag, 'tag_charm', stream);
+  assert.deepEqual(immediatePacks, ['arcana-mega', 'arcana-mega']);
+});
+
+test('Full end-to-end simulateRun with π₀ (A2 + P1-2A.1, initially_unlocked) completes cleanly and hydrates snapshots', async () => {
+  const advisor = createInProcessAdvisor({ phaseA: 'A2' });
+  try {
+    const w1 = createFreshSimWorld({ worldKey: 'smoke-e2e-1', unlockProfile: 'initially_unlocked' });
+    const r1 = await simulateRun({ world: w1, advisor, maxActions: 500 });
+    assert.ok(['won', 'lost'].includes(r1.outcome), `Resultado inesperado: ${r1.outcome}`);
+    assert.equal(r1.swaps.orphanSells, 0);
+    assert.equal(r1.swaps.divergences, 0);
+    assert.ok(r1.finalAnte >= 1 && r1.finalAnte <= 8);
+
+    // Deterministic reproducibility: same worldKey yields identical outcome, Ante, and money
+    const w1Copy = createFreshSimWorld({ worldKey: 'smoke-e2e-1', unlockProfile: 'initially_unlocked' });
+    const r1Copy = await simulateRun({ world: w1Copy, advisor, maxActions: 500 });
+    assert.equal(r1Copy.outcome, r1.outcome);
+    assert.equal(r1Copy.finalAnte, r1.finalAnte);
+    assert.equal(r1Copy.finalRound, r1.finalRound);
+    assert.equal(r1Copy.finalMoney, r1.finalMoney);
+
+    // Single-blind hydration from a visible snapshot + base edition parity with adaptLiveState + 1 voucher/Ante rule
+    const wSnap = createFreshSimWorld({ worldKey: 'snap-base', unlockProfile: 'initially_unlocked' });
+    wSnap.state.observed.money = knownFact(30);
+    wSnap.roundNum = 1;
+    wSnap.currentBlindKind = 'big';
+    wSnap.enterShop({ ante: 1, kind: 'small' });
+    const shopVis = buildVisibleFromWorld(wSnap);
+    assert.equal(shopVis.shop.cards.every(c => c.modifier?.edition !== 'NONE'), true);
+    assert.equal(shopVis.vouchers.cards.length, 1);
+    const { adaptLiveState } = await import('../../live-policy/advice.mjs');
+    const adaptedShop = adaptLiveState(shopVis, { runId: 'snap-base', revision: 1, lastCleared: { ante: 1, kind: 'small' }, skips: 0, pendingTags: [], tarotsUsed: 0, planetsUsed: [] }, { phaseA: 'A2' });
+    assert.equal(adaptedShop.state.observed.shop.value.cardOffers.every(o => o.edition.value !== 'none'), true);
+    // Buying the Ante 1 voucher prevents a second natural voucher from spawning in the Big Blind shop of Ante 1
+    wSnap.stepShop({ method: 'buy', params: { voucher: 0 } });
+    wSnap.roundNum = 2;
+    wSnap.currentBlindKind = 'boss';
+    wSnap.enterShop({ ante: 1, kind: 'big' });
+    assert.equal(buildVisibleFromWorld(wSnap).vouchers.cards.length, 0);
+
+    const wBlind = createFreshSimWorld({ worldKey: 'snap-blind', unlockProfile: 'initially_unlocked' });
+    const snapVis = buildVisibleFromWorld(wBlind);
+    const hydrated = hydrateSimWorldFromSnapshot({ visible: snapVis, worldKey: 'snap-h1', unlockProfile: 'initially_unlocked' });
+    const single = await simulateRun({ world: hydrated, advisor, stopAfterSingleBlind: true });
+    assert.equal(single.blindsCleared, 1);
+    assert.equal(single.lastBlindResult.won, true);
+    assert.ok(single.lastBlindResult.cashoutEarned >= 3);
+  } finally {
+    await advisor.close();
+  }
+});
