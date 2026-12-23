@@ -9,6 +9,11 @@ import { buildStructuredShopPlan } from '../../dist/src/advisor/shadow22/actions
 import { adaptVisibleState, projectBetweenRoundDeckMultiset } from '../../tools/playtest-visible-state.mjs';
 import { matchHandToDeckInstanceIds } from './deck-tracker.mjs';
 import { extractBalatroBotPublicCounters } from './public-counters-adapter.mjs';
+import {
+  buildExploratoryShopRecommendation,
+  evaluateTargetedExploration,
+  resolveExploreMode,
+} from '../training/shadow22/targeted-explore.mjs';
 
 const value = fact => fact?.status === 'known' ? fact.value : undefined;
 const known = value => ({ status:'known', source:'manual', value });
@@ -239,9 +244,10 @@ async function workerLoop() {
   const { estimateBlindSurvival } = await import('../../dist/src/advisor/next-blind-survival.js');
   const shopEstimate = cachedRunEstimator();
   let shopCallSeq = 0;
-  parentPort.on('message',({state,watchdogMs,policyMode,epsilon,phaseA})=>{
+  parentPort.on('message',({state,watchdogMs,policyMode,epsilon,phaseA,exploreMode,exploreContext})=>{
     try {
       const resolvedPhaseA = resolvePhaseAConfig(phaseA);
+      const resolvedExploreMode = resolveExploreMode(exploreContext?.disabled ? 'none' : exploreMode);
       if (state.phase==='shop') {
         shopCallSeq++;
         if (policyMode==='utility-2.1-mc' || policyMode==='utility-2.1-bt' || policyMode==='shadow-2.2' || policyMode==='shadow-2.0') {
@@ -273,22 +279,43 @@ async function workerLoop() {
           let chosenAction = shadow.selectedAction;
           let chosenEntry = shadow.ranked.find(r => r.candidate.action.actionId === shadow.selectedAction.actionId) ?? null;
           let exploredActionId = null;
-          const explored = (is21 || is22) ? pickEpsilonCandidate(shadow, state, Number(epsilon) || 0, shopCallSeq) : null;
-          if (explored) {
-            const act = explored.candidate.action;
-            chosenAction = act;
-            chosenEntry = explored;
-            exploredActionId = act.actionId;
-            if (act.kind === 'hold') chosenShop = { kind: 'hold', reason: `ε-exploración: ${act.steps.join(' → ')}` };
-            else if (act.kind === 'reroll') chosenShop = { kind: 'reroll', reason: `ε-exploración: ${act.steps.join(' → ')}` };
-            else if (act.kind === 'open_pack' && act.offerId) chosenShop = { kind: 'pack', offerId: act.offerId, ...(act.metadata.isFree ? { free: true, basis: 'free' } : { basis: 'pool_ev' }), reason: `ε-exploración: ${act.steps.join(' → ')}` };
-            else if ((act.kind === 'buy_joker' || act.kind === 'buy_voucher' || act.kind === 'buy_playing_card') && act.offerId) {
-              const offerKind = act.kind === 'buy_joker' ? 'joker' : act.kind === 'buy_voucher' ? 'voucher' : 'playing_card';
-              chosenShop = { kind: 'buy', offerKind, offerId: act.offerId, moneyAfter: act.moneyAfter ?? 0, reason: `ε-exploración: ${act.steps.join(' → ')}` };
-            } else if ((act.kind === 'buy_use_planet' || act.kind === 'buy_use_tarot' || act.kind === 'buy_consumable') && act.offerId) {
-              chosenShop = { kind: 'plan', title: act.steps.join(' → '), moneyAfter: act.moneyAfter, partial: false, reason: `ε-exploración: ${act.steps.join(' → ')}`, visiblePurchase: { offerId: act.offerId, kind: 'consumable' } };
-            } else {
-              chosenShop = { kind: 'plan', title: act.steps.join(' → '), moneyAfter: act.moneyAfter, partial: false, reason: `ε-exploración: ${act.steps.join(' → ')}` };
+          let targetedExploration = null;
+          if ((is21 || is22) && resolvedExploreMode === 'targeted') {
+            const targeted = evaluateTargetedExploration(shadow, state, {
+              exploreMode: resolvedExploreMode,
+              ...(exploreContext ?? {}),
+              strictObservedCounters,
+            });
+            targetedExploration = targeted?.exploration ?? null;
+            if (targeted?.entry) {
+              const act = targeted.entry.candidate.action;
+              chosenAction = act;
+              chosenEntry = targeted.entry;
+              exploredActionId = act.actionId;
+              chosenShop = buildExploratoryShopRecommendation(
+                act,
+                targeted.exploration.triggerKind,
+                targeted.exploration.propensity,
+              );
+            }
+          } else {
+            const explored = (is21 || is22) ? pickEpsilonCandidate(shadow, state, Number(epsilon) || 0, shopCallSeq) : null;
+            if (explored) {
+              const act = explored.candidate.action;
+              chosenAction = act;
+              chosenEntry = explored;
+              exploredActionId = act.actionId;
+              if (act.kind === 'hold') chosenShop = { kind: 'hold', reason: `ε-exploración: ${act.steps.join(' → ')}` };
+              else if (act.kind === 'reroll') chosenShop = { kind: 'reroll', reason: `ε-exploración: ${act.steps.join(' → ')}` };
+              else if (act.kind === 'open_pack' && act.offerId) chosenShop = { kind: 'pack', offerId: act.offerId, ...(act.metadata.isFree ? { free: true, basis: 'free' } : { basis: 'pool_ev' }), reason: `ε-exploración: ${act.steps.join(' → ')}` };
+              else if ((act.kind === 'buy_joker' || act.kind === 'buy_voucher' || act.kind === 'buy_playing_card') && act.offerId) {
+                const offerKind = act.kind === 'buy_joker' ? 'joker' : act.kind === 'buy_voucher' ? 'voucher' : 'playing_card';
+                chosenShop = { kind: 'buy', offerKind, offerId: act.offerId, moneyAfter: act.moneyAfter ?? 0, reason: `ε-exploración: ${act.steps.join(' → ')}` };
+              } else if ((act.kind === 'buy_use_planet' || act.kind === 'buy_use_tarot' || act.kind === 'buy_consumable') && act.offerId) {
+                chosenShop = { kind: 'plan', title: act.steps.join(' → '), moneyAfter: act.moneyAfter, partial: false, reason: `ε-exploración: ${act.steps.join(' → ')}`, visiblePurchase: { offerId: act.offerId, kind: 'consumable' } };
+              } else {
+                chosenShop = { kind: 'plan', title: act.steps.join(' → '), moneyAfter: act.moneyAfter, partial: false, reason: `ε-exploración: ${act.steps.join(' → ')}` };
+              }
             }
           }
           const structuredPlan = resolvedPhaseA.structuredSwaps && chosenAction
@@ -298,7 +325,11 @@ async function workerLoop() {
               })
             : null;
           const baseTag = is22 ? 'shadow-utility-2.2' : is21Mc ? ACTIVE_SHOP_POLICY_VERSION : is21 ? LEGACY_UTILITY_SHOP_POLICY_VERSION : SHADOW_POLICY_VERSION;
-          const policyTag = (is21 || is22) && Number(epsilon) > 0 ? `${baseTag}-eps${epsilon}` : baseTag;
+          const policyTag = (is21 || is22) && resolvedExploreMode === 'targeted'
+            ? `${baseTag}-expT`
+            : (is21 || is22) && Number(epsilon) > 0
+              ? `${baseTag}-eps${epsilon}`
+              : baseTag;
           const advice = {
             diagnosis: { priority: null, reason: chosenShop.reason, next: null, later: null, limitations: [] },
             shop: chosenShop,
@@ -310,6 +341,7 @@ async function workerLoop() {
               phaseA: resolvedPhaseA,
               selectedActionKind: chosenAction?.kind ?? null,
               exploredActionId,
+              ...(targetedExploration ? { exploration: targetedExploration } : {}),
               selectiveSim: {
                 engine: is21Mc ? 'fast-mc' : 'legacy',
                 triggered: shadow.selectiveSim.triggered,
@@ -353,6 +385,10 @@ async function workerLoop() {
 export function createLiveAdvisor(options = {}) {
   const policyMode = options.policy ?? 'utility-2.1-mc';
   const epsilon = Number(options.epsilon) || 0;
+  const exploreMode = resolveExploreMode(options.exploreMode);
+  if (exploreMode !== 'none' && epsilon > 0) {
+    throw new Error('No se puede combinar exploreMode="targeted" con epsilon > 0.');
+  }
   const phaseA = resolvePhaseAConfig(
     options.phaseA ?? (options.arm !== undefined || options.recoverCounters !== undefined || options.structuredSwaps !== undefined || options.shopCal2B !== undefined
       ? { arm: options.arm, recoverCounters: options.recoverCounters, structuredSwaps: options.structuredSwaps, shopCal2B: options.shopCal2B }
@@ -361,7 +397,8 @@ export function createLiveAdvisor(options = {}) {
   let worker;
   return {
     phaseA,
-    async consult(visible,tracker) {
+    exploreMode,
+    async consult(visible,tracker,consultOptions = {}) {
       let projection;
       try { projection=adaptLiveState(visible,tracker,{phaseA}); }
       catch(error) { return {status:'unavailable',error:String(error),action:null}; }
@@ -385,7 +422,7 @@ export function createLiveAdvisor(options = {}) {
         const timer=setTimeout(()=>failed(new Error('Tiempo de consulta agotado.')),state.phase==='shop'?watch:2*watch+1000);
         active.once('message',finish);
         active.once('error',failed);
-        active.postMessage({state,watchdogMs:watch,policyMode,epsilon,phaseA});
+        active.postMessage({state,watchdogMs:watch,policyMode,epsilon,phaseA,exploreMode,exploreContext:consultOptions?.exploreContext ?? null});
       });
       const context=value(state.observed.jokerContext);
       const jokers=value(state.observed.jokers);

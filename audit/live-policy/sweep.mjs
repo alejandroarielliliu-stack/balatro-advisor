@@ -22,6 +22,7 @@ import { chooseHandWithExternalTiming } from './round-adapter.mjs';
 import { createRoundBeliefTracker } from './round-belief.mjs';
 import { planVerdantLeafSell } from './verdant_leaf.mjs';
 import { advanceTracker, initialTracker } from './session.mjs';
+import { resolveExploreMode } from '../training/shadow22/targeted-explore.mjs';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const sha = v => createHash('sha256').update(v).digest('hex');
@@ -417,18 +418,20 @@ export async function executeStructuredSwap({ mapped, title, execStep, getVisibl
  * v1.5.2 buy.lua:134 also rejects legal NEGATIVE jokers when joker slots are full.
  * Re-consult once without the API-blocked offer so sweeps continue cleanly while
  * logging the original Advisor recommendation separately. */
-export async function consultSweepShop(advisor, visible, tracker) {
-  const advice = await advisor.consult(visible, tracker);
+export async function consultSweepShop(advisor, visible, tracker, exploreContext = undefined) {
+  const consultOpts = exploreContext ? { exploreContext } : undefined;
+  const advice = await advisor.consult(visible, tracker, consultOpts);
   const action = advice.action;
   if (advice.status !== 'ready') {
     return { advice, blocked: null, blockedBy: null };
   }
+  const retryOpts = exploreContext ? { exploreContext: { ...exploreContext, disabled: true } } : undefined;
   if (action?.method === 'swap' && action.sell && action.buy) {
     const pre = validateVisibleSwapPreSell(visible, action.sell.id, action.buy.id);
     if (!pre.ok && pre.code === 'executor_negative_full_slot') {
       const cards = (visible.shop?.cards ?? []).filter(c => !isNegativeJoker(c));
       const filtered = { ...visible, shop: { ...visible.shop, cards, count: cards.length } };
-      return { advice: await advisor.consult(filtered, tracker), blocked: advice, blockedBy: 'api_negative_full_slot' };
+      return { advice: await advisor.consult(filtered, tracker, retryOpts), blocked: advice, blockedBy: 'api_negative_full_slot' };
     }
     return { advice, blocked: null, blockedBy: null };
   }
@@ -439,12 +442,12 @@ export async function consultSweepShop(advisor, visible, tracker) {
   if (target && isConsumable(target) && trayFull(visible)) {
     const cards = visible.shop.cards.filter(c => !isConsumable(c));
     const filtered = { ...visible, shop: { ...visible.shop, cards, count: cards.length } };
-    return { advice: await advisor.consult(filtered, tracker), blocked: advice, blockedBy: 'consumables_full' };
+    return { advice: await advisor.consult(filtered, tracker, retryOpts), blocked: advice, blockedBy: 'consumables_full' };
   }
   if (target && isNegativeJoker(target) && jokersFull(visible)) {
     const cards = visible.shop.cards.filter(c => !isNegativeJoker(c));
     const filtered = { ...visible, shop: { ...visible.shop, cards, count: cards.length } };
-    return { advice: await advisor.consult(filtered, tracker), blocked: advice, blockedBy: 'api_negative_full_slot' };
+    return { advice: await advisor.consult(filtered, tracker, retryOpts), blocked: advice, blockedBy: 'api_negative_full_slot' };
   }
   return { advice, blocked: null, blockedBy: null };
 }
@@ -719,6 +722,7 @@ export function summarizeSweepRun(telemetry) {
     handsHeuristic: hands.heuristic,
     ...(telemetry.phaseA ? { phaseA: telemetry.phaseA } : {}),
     ...(telemetry.swaps ? { swaps: telemetry.swaps } : {}),
+    ...(telemetry.exploration && telemetry.exploration.mode !== 'none' ? { exploration: telemetry.exploration } : {}),
     anomalyCounts,
     anomalies,
   };
@@ -804,7 +808,15 @@ async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stake, outD
   const anomalies = [];
   const hands = { total: 0, efhiii: 0, heuristic: 0, reorders: 0 };
   const swaps = { recommended: 0, executable: 0, completed: 0, rejectedPreSell: 0, orphanSells: 0, divergences: 0 };
+  const exploration = {
+    mode: advisor.exploreMode ?? 'none',
+    total: 0,
+    eligible: 0,
+    byTrigger: { SLOT_LOCK_5_5: 0, OVERCAP_SPEND: 0 },
+    events: [],
+  };
   let shopSteps = 0;
+  let visitExploredCount = 0;
   let shopConsUses = 0;
   let roundConsUses = 0;
   let lastConsRound = -1;
@@ -861,6 +873,7 @@ async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stake, outD
 
     if (vis.state === 'BLIND_SELECT') {
       shopSteps = 0;
+      visitExploredCount = 0;
       shopConsUses = 0;
       seenShopAdvice = new Set();
       const blind = currentBlind(vis);
@@ -966,7 +979,16 @@ async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stake, outD
         await execStep({ method: 'next_round', params: {}, reason }, 'sweep_policy');
       };
 
-      const { advice, blocked, blockedBy } = await consultSweepShop(advisor, vis, tracker);
+      const remainingShopStepsNow = Math.max(0, 10 - shopSteps);
+      const exploreContext = exploration.mode !== 'none'
+        ? {
+            runCount: exploration.total,
+            visitCount: visitExploredCount,
+            visitStep: shopSteps,
+            remainingShopSteps: remainingShopStepsNow,
+          }
+        : undefined;
+      const { advice, blocked, blockedBy } = await consultSweepShop(advisor, vis, tracker, exploreContext);
       if (blocked) {
         decisions.push({ step, phase: 'SHOP', ante: vis.ante_num, action: blocked.action, status: blocked.status, money: vis.money });
         if (blockedBy === 'api_negative_full_slot') {
@@ -1043,6 +1065,26 @@ async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stake, outD
         continue;
       }
       seenShopAdvice.add(loopKey);
+      const expMeta = advice.advice?.shadow?.exploration;
+      if (expMeta) {
+        if (expMeta.eligible) exploration.eligible++;
+        if (expMeta.explored) {
+          exploration.total++;
+          visitExploredCount++;
+          if (expMeta.triggerKind) {
+            exploration.byTrigger[expMeta.triggerKind] = (exploration.byTrigger[expMeta.triggerKind] ?? 0) + 1;
+          }
+          exploration.events.push({
+            step,
+            ante: vis.ante_num,
+            triggerKind: expMeta.triggerKind,
+            propensity: expMeta.propensity,
+            pi0ActionKind: expMeta.pi0ActionKind,
+            executedActionKind: expMeta.executedActionKind,
+            deltaWinRate: expMeta.deltaWinRate,
+          });
+        }
+      }
       if (mapped.method === 'next_round') {
         await exitShopToBlind(`Sweep Advisor: ${title || advice.action?.kind}.`);
         continue;
@@ -1098,7 +1140,7 @@ async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stake, outD
     rawVisibleWon, finalState, finalChips, finalTarget,
     finalAnte: vis.ante_num, finalRound: vis.round_num, finalMoney: vis.money,
     finalJokers: (vis.jokers?.cards ?? []).map(j => j.key),
-    decisions, hands, swaps, phaseA: advisor.phaseA, anomalies,
+    decisions, hands, swaps, phaseA: advisor.phaseA, exploration, anomalies,
     elapsedSec: Math.round((Date.now() - startedAt) / 100) / 10,
   });
   writeFileSync(resolve(runDir, 'sweep-summary.json'), JSON.stringify(summary, null, 2) + '\n');
@@ -1117,6 +1159,7 @@ export function parseSweepArgs(args = process.argv.slice(2)) {
       port: { type: 'string' },
       policy: { type: 'string' },
       epsilon: { type: 'string' },
+      'explore-mode': { type: 'string' },
       'phase-a': { type: 'string' },
       'recover-counters': { type: 'boolean' },
       'structured-swaps': { type: 'boolean' },
@@ -1125,18 +1168,22 @@ export function parseSweepArgs(args = process.argv.slice(2)) {
     },
   });
   if (!values.output || (!values.lote && !values.seeds)) {
-    throw new Error('Uso: node audit/live-policy/sweep.mjs --output <dir> (--lote <lote.json> | --seeds S1,S2,...) [--port 12346] [--policy utility-2.1-mc|utility-2.1-bt|legacy-1.9|shadow-2.2] [--phase-a A0|A1|A2|A2-cal] [--epsilon 0] [--deck BLUE] [--stake WHITE] [--max-actions 600] [--resume]');
+    throw new Error('Uso: node audit/live-policy/sweep.mjs --output <dir> (--lote <lote.json> | --seeds S1,S2,...) [--port 12346] [--policy utility-2.1-mc|utility-2.1-bt|legacy-1.9|shadow-2.2] [--phase-a A0|A1|A2|A2-cal] [--epsilon 0] [--explore-mode none|targeted] [--deck BLUE] [--stake WHITE] [--max-actions 600] [--resume]');
   }
   const epsilon = values.epsilon ? Number(values.epsilon) : 0;
   if (!Number.isFinite(epsilon) || epsilon < 0 || epsilon > 0.5) {
     throw new Error('--epsilon debe estar entre 0 y 0.5.');
+  }
+  const exploreMode = resolveExploreMode(values['explore-mode']);
+  if (exploreMode !== 'none' && epsilon > 0) {
+    throw new Error('No se puede combinar --explore-mode targeted con --epsilon > 0.');
   }
   const phaseA = resolvePhaseAConfig({
     arm: values['phase-a'],
     recoverCounters: values['recover-counters'],
     structuredSwaps: values['structured-swaps'],
   });
-  return { ...values, port: parsePort(values.port), policy: values.policy ?? 'utility-2.1-mc', epsilon, phaseA };
+  return { ...values, port: parsePort(values.port), policy: values.policy ?? 'utility-2.1-mc', epsilon, exploreMode, phaseA };
 }
 
 async function main() {
@@ -1161,7 +1208,7 @@ async function main() {
   const cfgPath = resolve(outDir, 'sweep-config.json');
   const batchConfig = {
     startedAt: new Date().toISOString(),
-    deck, stake, port, policy: values.policy, epsilon: values.epsilon, phaseA: values.phaseA, maxActions,
+    deck, stake, port, policy: values.policy, epsilon: values.epsilon, exploreMode: values.exploreMode, phaseA: values.phaseA, maxActions,
     runs: runsSpec,
     version: versionManifest(),
   };
@@ -1184,7 +1231,7 @@ async function main() {
     if (!needsReset) return;
     try { resetToMenu(port); needsReset = false; } catch { /* best effort */ }
   };
-  const advisor = createLiveAdvisor({ policy: values.policy, epsilon: values.epsilon, phaseA: values.phaseA });
+  const advisor = createLiveAdvisor({ policy: values.policy, epsilon: values.epsilon, exploreMode: values.exploreMode, phaseA: values.phaseA });
   const summaries = [];
   try {
     for (const spec of runsSpec) {
