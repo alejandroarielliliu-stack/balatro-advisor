@@ -373,7 +373,7 @@ export function evaluateTargetedExploration(shadow, state, options = {}) {
   const triggerKind = slotLockMatch ? 'SLOT_LOCK_5_5' : 'OVERCAP_SPEND';
   const match = slotLockMatch ?? overcapMatch;
   const triggerProb = triggerKind === 'SLOT_LOCK_5_5' ? cfg.pSlotLock : cfg.pOvercapSpend;
-  const poolHash = canonicalPublicPoolHash(state);
+  const poolHash = canonicalPublicPoolHash(state, { unlockProfile: 'initially_unlocked' });
   const u = deterministicUnitFloat(`shadow22-expT:v1:${poolHash}:a${ante}:s${visitStep}:${triggerKind}`);
   const explored = u < triggerProb;
   const propensity = explored ? triggerProb : round6(1 - triggerProb);

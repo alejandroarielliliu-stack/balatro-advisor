@@ -96,55 +96,127 @@ const RANK_NUM_MAP = Object.freeze({
   J: 11, Q: 12, K: 13, A: 14,
 });
 
+/** Resolve or initialize the run's per-round public rotating targets (`ancient`, `castle`, `mail`,
+ * `idol`, `todo_list`) once per round so shop offers and newly acquired jokers ALWAYS preserve the
+ * exact public objective displayed in the shop instead of re-rolling on purchase (B1). */
+export function getRoundRotatingTargets(world, stream) {
+  world.roundRotatingTargets ??= {};
+  const t = world.roundRotatingTargets;
+  const nonStoneDeck = (factVal(world.state.observed.deck)?.cards ?? []).filter(c => c.enhancement !== 'stone');
+
+  if (!Number.isSafeInteger(t.ancientSuit)) {
+    t.ancientSuit = stream.nextInt(4);
+  }
+  if (!Number.isSafeInteger(t.castleSuit)) {
+    const picked = nonStoneDeck.length ? stream.pickUniform(nonStoneDeck) : null;
+    t.castleSuit = picked ? Math.max(0, SUITS.indexOf(picked.suit)) : stream.nextInt(4);
+  }
+  if (!Number.isSafeInteger(t.mailRank)) {
+    const picked = nonStoneDeck.length ? stream.pickUniform(nonStoneDeck) : null;
+    t.mailRank = picked ? (RANK_NUM_MAP[picked.rank] ?? 14) : 14;
+  }
+  if (!Number.isSafeInteger(t.idolRank) || !Number.isSafeInteger(t.idolSuit)) {
+    const picked = nonStoneDeck.length ? stream.pickUniform(nonStoneDeck) : null;
+    t.idolRank = picked ? (RANK_NUM_MAP[picked.rank] ?? 14) : 14;
+    t.idolSuit = picked ? Math.max(0, SUITS.indexOf(picked.suit)) : 0;
+  }
+  if (!Number.isSafeInteger(t.todoHandIndex)) {
+    t.todoHandIndex = stream.nextInt(STANDARD_HANDS.length);
+  }
+  return t;
+}
+
+/** Adopt any publicly observed rotating joker targets from owned jokers or visible shop offers. */
+export function adoptObservedRotatingTargets(world) {
+  world.roundRotatingTargets ??= {};
+  const t = world.roundRotatingTargets;
+  const adoptOne = (catalogId, counters) => {
+    if (!counters) return;
+    if (catalogId === 'ancient' && counters.suit?.status === 'known') t.ancientSuit = counters.suit.value;
+    else if (catalogId === 'castle' && counters.suit?.status === 'known') t.castleSuit = counters.suit.value;
+    else if (catalogId === 'mail' && counters.rank?.status === 'known') t.mailRank = counters.rank.value;
+    else if (catalogId === 'idol') {
+      if (counters.rank?.status === 'known') t.idolRank = counters.rank.value;
+      if (counters.suit?.status === 'known') t.idolSuit = counters.suit.value;
+    } else if (catalogId === 'todo_list' && counters.handIndex?.status === 'known') {
+      t.todoHandIndex = counters.handIndex.value;
+    }
+  };
+  for (const j of factVal(world.state.observed.jokers) ?? []) adoptOne(j.catalogId, j.counters);
+  for (const o of factVal(world.state.observed.shop)?.cardOffers ?? []) {
+    if (o.kind === 'joker' && o.counters) adoptOne(o.catalogId, o.counters);
+  }
+}
+
+/** Return canonical shop-offer `counters` for rotating-target jokers so freshly generated shop offers
+ * expose their exact public objective before purchase and preserve it verbatim on buy/swap (B1). */
+export function getOfferRotatingCounters(world, catalogId, stream) {
+  if (!['ancient', 'castle', 'mail', 'idol', 'todo_list'].includes(catalogId)) return null;
+  const t = getRoundRotatingTargets(world, stream);
+  if (catalogId === 'ancient') return { suit: knownFact(t.ancientSuit) };
+  if (catalogId === 'castle') return { chips: knownFact(0), suit: knownFact(t.castleSuit) };
+  if (catalogId === 'mail') return { rank: knownFact(t.mailRank) };
+  if (catalogId === 'idol') return { rank: knownFact(t.idolRank), suit: knownFact(t.idolSuit) };
+  if (catalogId === 'todo_list') return { handIndex: knownFact(t.todoHandIndex) };
+  return null;
+}
+
 /** Initialize any unknown rotating-target joker counters (`ancient`, `castle`, `mail`, `idol`, `todo_list`)
- * deterministically from the CRN `effect_rng` stream so newly acquired jokers never fail with `unknown_data`. */
+ * ONLY when `status !== 'known'`, drawing strictly from `world.roundRotatingTargets` so known public
+ * targets observed in shop offers are NEVER overwritten on purchase/swap (B1). */
 export function ensureKnownRotatingCounters(world, stream) {
-  const state = world.state;
-  const jokers = factVal(state.observed.jokers) ?? [];
-  const nonStoneDeck = (factVal(state.observed.deck)?.cards ?? []).filter(c => c.enhancement !== 'stone');
+  const jokers = factVal(world.state.observed.jokers) ?? [];
+  const needsAny = jokers.some(j =>
+    (j.catalogId === 'ancient' && j.counters?.suit?.status !== 'known')
+    || (j.catalogId === 'castle' && j.counters?.suit?.status !== 'known')
+    || (j.catalogId === 'mail' && j.counters?.rank?.status !== 'known')
+    || (j.catalogId === 'idol' && (j.counters?.rank?.status !== 'known' || j.counters?.suit?.status !== 'known'))
+    || (j.catalogId === 'todo_list' && j.counters?.handIndex?.status !== 'known'),
+  );
+  if (!needsAny) return;
+  const t = getRoundRotatingTargets(world, stream);
   for (const j of jokers) {
     if (j.catalogId === 'ancient') {
-      if (j.counters?.suit?.status !== 'known') j.counters.suit = knownFact(stream.nextInt(4));
+      if (j.counters?.suit?.status !== 'known') j.counters.suit = knownFact(t.ancientSuit);
     } else if (j.catalogId === 'castle') {
-      if (j.counters?.suit?.status !== 'known') {
-        const picked = nonStoneDeck.length ? stream.pickUniform(nonStoneDeck) : null;
-        j.counters.suit = knownFact(picked ? Math.max(0, SUITS.indexOf(picked.suit)) : stream.nextInt(4));
-      }
+      if (j.counters?.suit?.status !== 'known') j.counters.suit = knownFact(t.castleSuit);
     } else if (j.catalogId === 'mail') {
-      if (j.counters?.rank?.status !== 'known') {
-        const picked = nonStoneDeck.length ? stream.pickUniform(nonStoneDeck) : null;
-        j.counters.rank = knownFact(picked ? (RANK_NUM_MAP[picked.rank] ?? 14) : 14);
-      }
+      if (j.counters?.rank?.status !== 'known') j.counters.rank = knownFact(t.mailRank);
     } else if (j.catalogId === 'idol') {
-      if (j.counters?.rank?.status !== 'known' || j.counters?.suit?.status !== 'known') {
-        const picked = nonStoneDeck.length ? stream.pickUniform(nonStoneDeck) : null;
-        j.counters.rank = knownFact(picked ? (RANK_NUM_MAP[picked.rank] ?? 14) : 14);
-        j.counters.suit = knownFact(picked ? Math.max(0, SUITS.indexOf(picked.suit)) : 0);
-      }
+      if (j.counters?.rank?.status !== 'known') j.counters.rank = knownFact(t.idolRank);
+      if (j.counters?.suit?.status !== 'known') j.counters.suit = knownFact(t.idolSuit);
     } else if (j.catalogId === 'todo_list') {
-      if (j.counters?.handIndex?.status !== 'known') {
-        j.counters.handIndex = knownFact(stream.nextInt(STANDARD_HANDS.length));
-      }
+      if (j.counters?.handIndex?.status !== 'known') j.counters.handIndex = knownFact(t.todoHandIndex);
     }
   }
 }
 
-/** Pre-build rotating end-of-round targets so `history-jokers` / `generation-jokers` keep counters known. */
+/** Pre-build rotating end-of-round targets so `history-jokers` / `generation-jokers` keep counters known
+ * AND rotate `world.roundRotatingTargets` once per round per Balatro 1.0.1o rules. */
 export function buildEndRoundRotatingChoices(world, stream) {
   const state = world.state;
   const jokers = factVal(state.observed.jokers) ?? [];
   const deckCards = (factVal(state.observed.deck)?.cards ?? []).filter(c => c.enhancement !== 'stone');
+  world.roundRotatingTargets ??= {};
+  const t = world.roundRotatingTargets;
   const choices = [];
   for (const j of jokers) {
     if (j.catalogId === 'ancient') {
-      const curSuit = factVal(j.counters?.suit) ?? 0;
+      const curSuit = factVal(j.counters?.suit) ?? t.ancientSuit ?? 0;
       const otherSuits = SUITS.filter((_, idx) => idx !== curSuit);
       const nextSuit = stream.pickUniform(otherSuits);
+      t.ancientSuit = Math.max(0, SUITS.indexOf(nextSuit));
       choices.push({ key: `${j.instanceId}:target`, kind: 'target', value: nextSuit, knowledge: 'hypothetical', basis: 'sim-crn' });
     } else if (j.catalogId === 'castle' || j.catalogId === 'mail' || j.catalogId === 'idol') {
       if (deckCards.length > 0) {
         const picked = structuredClone(stream.pickUniform(deckCards));
         delete picked.debuff;
+        if (j.catalogId === 'castle') t.castleSuit = Math.max(0, SUITS.indexOf(picked.suit));
+        else if (j.catalogId === 'mail') t.mailRank = RANK_NUM_MAP[picked.rank] ?? 14;
+        else if (j.catalogId === 'idol') {
+          t.idolRank = RANK_NUM_MAP[picked.rank] ?? 14;
+          t.idolSuit = Math.max(0, SUITS.indexOf(picked.suit));
+        }
         choices.push({
           key: `${j.instanceId}:target`,
           kind: 'target',
@@ -154,21 +226,28 @@ export function buildEndRoundRotatingChoices(world, stream) {
         });
       }
     } else if (j.catalogId === 'todo_list') {
-      const curIdx = factVal(j.counters?.handIndex) ?? 0;
+      const curIdx = factVal(j.counters?.handIndex) ?? t.todoHandIndex ?? 0;
       const jctx = factVal(state.observed.jokerContext);
       const visibleHands = factVal(jctx?.visibleHands) ?? STANDARD_HANDS;
       const eligible = visibleHands.map(h => HAND_ORDER.indexOf(h)).filter(idx => idx >= 0 && idx !== curIdx);
       if (eligible.length > 0) {
+        const nextIdx = stream.pickUniform(eligible);
+        t.todoHandIndex = nextIdx;
         choices.push({
           key: `${j.instanceId}:todo_list`,
           kind: 'integer',
-          value: stream.pickUniform(eligible),
+          value: nextIdx,
           knowledge: 'hypothetical',
           basis: 'sim-crn',
         });
       }
     }
   }
+  if (!jokers.some(j => j.catalogId === 'ancient')) delete t.ancientSuit;
+  if (!jokers.some(j => j.catalogId === 'castle')) delete t.castleSuit;
+  if (!jokers.some(j => j.catalogId === 'mail')) delete t.mailRank;
+  if (!jokers.some(j => j.catalogId === 'idol')) { delete t.idolRank; delete t.idolSuit; }
+  if (!jokers.some(j => j.catalogId === 'todo_list')) delete t.todoHandIndex;
   return choices;
 }
 

@@ -16,6 +16,7 @@ import {
   buildEligibleConsumablePool,
   buildEligibleJokerPool,
   canonicalPublicPoolHash,
+  canonicalValueStateHash,
   createPoolStream,
   eligibleBossesForAnte,
   eligibleVouchers,
@@ -26,6 +27,7 @@ import {
   LOCKED_JOKER_IDS,
   normalizeCanonicalConsumableId,
   POOL_RATE_CONSTANTS,
+  requireExplicitUnlockProfile,
   sampleJokerEdition,
   sampleNextVoucher,
   samplePackContents,
@@ -33,9 +35,11 @@ import {
   sampleShopPacks,
   sampleUpcomingBoss,
   SHADOW22_ACTIVE_ECON_JOKERS,
+  SHADOW22_TARGET_UNLOCK_PROFILE,
   shopCardTypeWeights,
 } from '../src/advisor/shadow22/pool.js';
 import type { Shadow22PoolContext } from '../src/advisor/shadow22/pool.js';
+import { choosePackPickPi0, exitShop, resolveOpenPackMacroPi0 } from '../src/advisor/shadow22/transition.js';
 import { TIER2_SCALING_JOKERS, TIER3_XMULT_JOKERS } from '../src/advisor/shop-fallback.js';
 import { known } from './helpers.js';
 
@@ -254,17 +258,19 @@ test('pool non-duplication without Showman covers owned jokers, owned consumable
   const state = makeShopState({ jokers: ownedJokers, consumables: ownedConsumables, cardOffers: visibleOffers });
   assert.equal(hasShowman(state), false);
 
+  const fullCtx: Shadow22PoolContext = { unlockProfile: 'full_collection' };
+
   // Pool-level exclusions
-  const commonPool = buildEligibleJokerPool(state, 1);
-  const uncommonPool = buildEligibleJokerPool(state, 2);
+  const commonPool = buildEligibleJokerPool(state, 1, fullCtx);
+  const uncommonPool = buildEligibleJokerPool(state, 2, fullCtx);
   assert.equal(commonPool.includes('golden_joker'), false);
   assert.equal(commonPool.includes('joker'), false);
   assert.equal(commonPool.includes('banner'), false);
   assert.equal(uncommonPool.includes('trousers'), false);
 
-  const tarotPool = buildEligibleConsumablePool(state, 'tarot');
-  const planetPool = buildEligibleConsumablePool(state, 'planet');
-  const spectralPool = buildEligibleConsumablePool(state, 'spectral');
+  const tarotPool = buildEligibleConsumablePool(state, 'tarot', fullCtx);
+  const planetPool = buildEligibleConsumablePool(state, 'planet', fullCtx);
+  const spectralPool = buildEligibleConsumablePool(state, 'spectral', fullCtx);
   assert.equal(tarotPool.includes('c_heirophant'), false);
   assert.equal(tarotPool.includes('c_hermit'), false);
   assert.equal(planetPool.includes('c_mercury'), false);
@@ -272,16 +278,16 @@ test('pool non-duplication without Showman covers owned jokers, owned consumable
   assert.equal(spectralPool.includes('c_wraith'), false);
 
   // Exclude-visible=false allows visible shop offers (e.g. next shop entry) while still excluding owned items.
-  assert.equal(buildEligibleJokerPool(state, 1, {}, { excludeVisibleOffers: false }).includes('banner'), true);
-  assert.equal(buildEligibleJokerPool(state, 1, {}, { excludeVisibleOffers: false }).includes('golden_joker'), false);
-  assert.equal(buildEligibleConsumablePool(state, 'tarot', {}, { excludeVisibleOffers: false }).includes('c_hermit'), true);
-  assert.equal(buildEligibleConsumablePool(state, 'tarot', {}, { excludeVisibleOffers: false }).includes('c_heirophant'), false);
+  assert.equal(buildEligibleJokerPool(state, 1, fullCtx, { excludeVisibleOffers: false }).includes('banner'), true);
+  assert.equal(buildEligibleJokerPool(state, 1, fullCtx, { excludeVisibleOffers: false }).includes('golden_joker'), false);
+  assert.equal(buildEligibleConsumablePool(state, 'tarot', fullCtx, { excludeVisibleOffers: false }).includes('c_hermit'), true);
+  assert.equal(buildEligibleConsumablePool(state, 'tarot', fullCtx, { excludeVisibleOffers: false }).includes('c_heirophant'), false);
 
   // Batch sampling never returns owned/visible items or intra-batch duplicates across 60 samples.
   const forbiddenJokers = new Set(['golden_joker', 'trousers', 'joker', 'banner']);
   const forbiddenCons = new Set(['c_heirophant', 'c_hermit', 'c_mercury', 'c_jupiter', 'c_wraith']);
   for (let s = 0; s < 60; s++) {
-    const offers = sampleShopCardOffers(state, {}, { count: 4, excludeVisibleOffers: true, sampleIndex: s });
+    const offers = sampleShopCardOffers(state, fullCtx, { count: 4, excludeVisibleOffers: true, sampleIndex: s });
     const seenJ = new Set<string>();
     const seenC = new Set<string>();
     for (const o of offers) {
@@ -296,7 +302,7 @@ test('pool non-duplication without Showman covers owned jokers, owned consumable
       }
     }
     for (const packId of ['buffoon-mega', 'arcana-mega', 'celestial-mega', 'spectral-mega'] as const) {
-      const entries = samplePackContents(state, packId, {}, { sampleIndex: s });
+      const entries = samplePackContents(state, packId, fullCtx, { sampleIndex: s });
       const ids = entries.map(e => e.catalogId);
       assert.equal(new Set(ids).size, ids.length, `Duplicado intra-sobre en ${packId}`);
       for (const e of entries) {
@@ -313,20 +319,20 @@ test('pool non-duplication without Showman covers owned jokers, owned consumable
     cardOffers: visibleOffers,
   });
   assert.equal(hasShowman(showmanState), true);
-  assert.equal(buildEligibleJokerPool(showmanState, 1).includes('golden_joker'), true);
-  assert.equal(buildEligibleJokerPool(showmanState, 1).includes('banner'), true);
-  assert.equal(buildEligibleConsumablePool(showmanState, 'tarot').includes('c_heirophant'), true);
-  assert.equal(buildEligibleConsumablePool(showmanState, 'planet').includes('c_mercury'), true);
+  assert.equal(buildEligibleJokerPool(showmanState, 1, fullCtx).includes('golden_joker'), true);
+  assert.equal(buildEligibleJokerPool(showmanState, 1, fullCtx).includes('banner'), true);
+  assert.equal(buildEligibleConsumablePool(showmanState, 'tarot', fullCtx).includes('c_heirophant'), true);
+  assert.equal(buildEligibleConsumablePool(showmanState, 'planet', fullCtx).includes('c_mercury'), true);
 });
 
 test('poolRestrictions (7 gates) and unlockProfile (initially_unlocked vs full_collection)', () => {
   const cleanState = makeShopState();
 
   // Gros Michel vs Cavendish
-  assert.equal(buildEligibleJokerPool(cleanState, 1, { grosMichelExtinct: false }).includes('gros_michel'), true);
-  assert.equal(buildEligibleJokerPool(cleanState, 1, { grosMichelExtinct: false }).includes('cavendish'), false);
-  assert.equal(buildEligibleJokerPool(cleanState, 1, { grosMichelExtinct: true }).includes('gros_michel'), false);
-  assert.equal(buildEligibleJokerPool(cleanState, 1, { grosMichelExtinct: true }).includes('cavendish'), true);
+  assert.equal(buildEligibleJokerPool(cleanState, 1, { unlockProfile: 'full_collection', grosMichelExtinct: false }).includes('gros_michel'), true);
+  assert.equal(buildEligibleJokerPool(cleanState, 1, { unlockProfile: 'full_collection', grosMichelExtinct: false }).includes('cavendish'), false);
+  assert.equal(buildEligibleJokerPool(cleanState, 1, { unlockProfile: 'full_collection', grosMichelExtinct: true }).includes('gros_michel'), false);
+  assert.equal(buildEligibleJokerPool(cleanState, 1, { unlockProfile: 'full_collection', grosMichelExtinct: true }).includes('cavendish'), true);
 
   // All 5 enhancement-gated jokers excluded on a clean standard deck
   const allFull = [1, 2, 3].flatMap(r => buildEligibleJokerPool(cleanState, r as 1 | 2 | 3, { unlockProfile: 'full_collection' }));
@@ -391,30 +397,31 @@ test('shop rates, Telescope, Shop 1 Buffoon, secret planets, bosses, and exact q
     joker: 20, tarot: 32, planet: 9.6, playing_card: 4, spectral: 2,
   });
 
+  const fullCtx: Shadow22PoolContext = { unlockProfile: 'full_collection' };
   // Telescope forces most-played hand's planet into slot 0 (with tie-breaking favoring higher hand rank)
   const telescopeState = makeShopState({
     vouchersOwned: ['v_telescope'],
     handCounts: { pair: 4, flush: 4, high_card: 2 },
   });
   for (let i = 0; i < 20; i++) {
-    const entries = samplePackContents(telescopeState, 'celestial-normal', {}, { sampleIndex: i });
+    const entries = samplePackContents(telescopeState, 'celestial-normal', fullCtx, { sampleIndex: i });
     assert.equal(entries.length, 3);
     assert.equal(entries[0]?.catalogId, 'c_jupiter'); // Flush beats Pair on 4-4 tie
   }
 
   // Shop 1 always forces buffoon-normal in slot 0
   for (let i = 0; i < 25; i++) {
-    const packs = sampleShopPacks(baseState, { shopIndexInRun: 1 }, { sampleIndex: i });
+    const packs = sampleShopPacks(baseState, { unlockProfile: 'initially_unlocked', shopIndexInRun: 1 }, { sampleIndex: i });
     assert.equal(packs.length, 2);
     assert.equal(packs[0]?.catalogId, 'buffoon-normal');
   }
 
   // Secret planets gated by handCounts / handLevels / unlockedSecretHands
-  assert.equal(buildEligibleConsumablePool(baseState, 'planet').includes('c_planet_x'), false);
-  assert.equal(buildEligibleConsumablePool(baseState, 'planet').includes('c_ceres'), false);
-  assert.equal(buildEligibleConsumablePool(baseState, 'planet').includes('c_eris'), false);
+  assert.equal(buildEligibleConsumablePool(baseState, 'planet', fullCtx).includes('c_planet_x'), false);
+  assert.equal(buildEligibleConsumablePool(baseState, 'planet', fullCtx).includes('c_ceres'), false);
+  assert.equal(buildEligibleConsumablePool(baseState, 'planet', fullCtx).includes('c_eris'), false);
   const unlockedSecretState = makeShopState({ handCounts: { five_kind: 1 }, handLevels: { flush_house: 2 } });
-  const secretPlanets = buildEligibleConsumablePool(unlockedSecretState, 'planet', { unlockedSecretHands: ['flush_five'] });
+  const secretPlanets = buildEligibleConsumablePool(unlockedSecretState, 'planet', { unlockProfile: 'full_collection', unlockedSecretHands: ['flush_five'] });
   assert.equal(secretPlanets.includes('c_planet_x'), true);
   assert.equal(secretPlanets.includes('c_ceres'), true);
   assert.equal(secretPlanets.includes('c_eris'), true);
@@ -434,7 +441,7 @@ test('shop rates, Telescope, Shop 1 Buffoon, secret planets, bosses, and exact q
     jokers: [makeJoker('astronomer')],
     vouchersOwned: ['v_clearance_sale'],
   });
-  const astroPack = sampleShopPacks(astroState, { shopIndexInRun: 2 }, { count: 20 });
+  const astroPack = sampleShopPacks(astroState, { unlockProfile: 'full_collection', shopIndexInRun: 2 }, { count: 20 });
   for (const p of astroPack) {
     const expected = quoteShopPrice(astroState, { kind: 'pack', catalogId: p.catalogId });
     assert.equal(expected.price.status, 'known');
@@ -443,15 +450,15 @@ test('shop rates, Telescope, Shop 1 Buffoon, secret planets, bosses, and exact q
   }
 
   const liqState = makeShopState({ vouchersOwned: ['v_liquidation'] });
-  const voucherOffer = sampleNextVoucher(liqState);
+  const voucherOffer = sampleNextVoucher(liqState, fullCtx);
   assert.ok(voucherOffer);
   assert.equal(voucherOffer.price, 5); // 50% off $10
 
-  const couponCards = sampleShopCardOffers(liqState, { couponActive: true }, { count: 10 });
+  const couponCards = sampleShopCardOffers(liqState, { unlockProfile: 'full_collection', couponActive: true }, { count: 10 });
   for (const offer of couponCards) {
     assert.equal(offer.price, 0);
   }
-  const normalCards = sampleShopCardOffers(liqState, {}, { count: 40 });
+  const normalCards = sampleShopCardOffers(liqState, fullCtx, { count: 40 });
   for (const offer of normalCards) {
     const q = quoteShopPrice(liqState, {
       kind: offer.kind,
@@ -482,7 +489,7 @@ test('shop rates, Telescope, Shop 1 Buffoon, secret planets, bosses, and exact q
   const omenState = makeShopState({ vouchersOwned: ['v_omen_globe'] });
   let sawOmenSpectral = false;
   for (let i = 0; i < 60; i++) {
-    const entries = samplePackContents(omenState, 'arcana-mega', {}, { sampleIndex: i });
+    const entries = samplePackContents(omenState, 'arcana-mega', fullCtx, { sampleIndex: i });
     if (entries.some(e => e.kind === 'spectral' && e.catalogId !== 'c_soul')) {
       sawOmenSpectral = true;
       break;
@@ -490,7 +497,7 @@ test('shop rates, Telescope, Shop 1 Buffoon, secret planets, bosses, and exact q
   }
   assert.equal(sawOmenSpectral, true, 'Omen Globe debe habilitar cartas espectrales en sobres Arcana');
   for (let i = 0; i < 30; i++) {
-    const entries = samplePackContents(baseState, 'arcana-mega', {}, { sampleIndex: i });
+    const entries = samplePackContents(baseState, 'arcana-mega', fullCtx, { sampleIndex: i });
     assert.equal(entries.every(e => e.kind === 'tarot' || e.catalogId === 'c_soul'), true);
   }
 
@@ -572,4 +579,89 @@ test('H1 purity: determinism, ID/order permutation invariance, and zero secret-s
   assert.equal(/\bDate\.now\b/.test(source), false, 'pool.ts no debe usar Date.now');
   assert.equal(/\bnode:fs\b|\bnode:crypto\b/.test(source), false, 'pool.ts debe ser puro y apto para navegador/Worker');
   assert.equal(/\bstate\.seed\b|\bstate\.runId\b/.test(source), false, 'pool.ts no debe leer state.seed ni state.runId');
+});
+
+test('B9/B10 & B7: explicit unlockProfile guard, canonicalValueStateHash separation, exitShop and open_pack macro', () => {
+  const base = makeShopState({
+    jokers: [makeJoker('joker', { instanceId: 'j1' }), makeJoker('card_sharp', { instanceId: 'j2' })],
+    handLevels: { pair: 3 },
+  });
+  assert.equal(SHADOW22_TARGET_UNLOCK_PROFILE, 'initially_unlocked');
+  // Omitting unlockProfile MUST throw (never silently default to full_collection)
+  assert.throws(() => requireExplicitUnlockProfile({} as unknown as Shadow22PoolContext), /unlockProfile explícito/);
+  assert.throws(() => buildEligibleJokerPool(base, 1, {} as unknown as Shadow22PoolContext), /unlockProfile explícito/);
+  assert.throws(() => eligibleVouchers(base, {} as unknown as Shadow22PoolContext), /unlockProfile explícito/);
+
+  const ctx = { unlockProfile: 'initially_unlocked' as const, remainingShopSteps: 8 };
+  // canonicalValueStateHash MUST distinguish joker order, boss, hand levels, offer prices, and remaining shop steps
+  const swappedOrder = makeShopState({
+    jokers: [makeJoker('card_sharp', { instanceId: 'j99' }), makeJoker('joker', { instanceId: 'j98' })],
+    handLevels: { pair: 3 },
+  });
+  assert.equal(canonicalPublicPoolHash(base, ctx), canonicalPublicPoolHash(swappedOrder, ctx), 'poolHash es invariante al orden');
+  assert.notEqual(canonicalValueStateHash(base, ctx), canonicalValueStateHash(swappedOrder, ctx), 'valueHash distingue orden de comodines');
+
+  const diffHandLevel = makeShopState({
+    jokers: [makeJoker('joker', { instanceId: 'j1' }), makeJoker('card_sharp', { instanceId: 'j2' })],
+    handLevels: { pair: 5 },
+  });
+  assert.notEqual(canonicalValueStateHash(base, ctx), canonicalValueStateHash(diffHandLevel, ctx), 'valueHash distingue niveles de mano');
+
+  const diffBoss = structuredClone(base);
+  diffBoss.observed.visibleBoss = known({ ante: 2, kind: 'boss', bossId: known('the_plant'), target: known(1600), reward: known(5) });
+  assert.notEqual(canonicalValueStateHash(base, ctx), canonicalValueStateHash(diffBoss, ctx), 'valueHash distingue jefe visible');
+
+  assert.notEqual(
+    canonicalValueStateHash(base, { unlockProfile: 'initially_unlocked', remainingShopSteps: 8 }),
+    canonicalValueStateHash(base, { unlockProfile: 'initially_unlocked', remainingShopSteps: 2 }),
+    'valueHash distingue presupuesto de pasos en tienda',
+  );
+
+  // Invariant to seed, runId, physical IDs
+  const clonedMeta = makeShopState({
+    runId: 'other-run-id',
+    seed: 'OTHERSEED',
+    jokers: [makeJoker('joker', { instanceId: 'phys-999' }), makeJoker('card_sharp', { instanceId: 'phys-888' })],
+    handLevels: { pair: 3 },
+  });
+  assert.equal(canonicalValueStateHash(base, ctx), canonicalValueStateHash(clonedMeta, ctx));
+
+  // B7: canonical exitShop preserves anteVoucher, reorders Ceremonial Dagger rightmost, clears shop offers
+  const shopWithDagger = makeShopState({
+    jokers: [makeJoker('ceremonial', { instanceId: 'j-dag' }), makeJoker('joker', { instanceId: 'j-jimbo' })],
+  });
+  if (shopWithDagger.observed.shop.status === 'known') {
+    shopWithDagger.observed.shop.value.voucherOffers = [{ offerId: 'v1', catalogId: 'v_grabber', price: known(10) }];
+    shopWithDagger.observed.shop.value.packOffers = [{ offerId: 'pk1', catalogId: 'celestial-normal', price: known(4) }];
+  }
+  const exited = exitShop(shopWithDagger);
+  assert.equal(exited.ok, true, JSON.stringify(exited.errors));
+  assert.equal(exited.state?.phase, 'blind_select');
+  assert.equal(exited.preBlindReordered, true);
+  assert.equal(exited.preservedAnteVoucher, 'v_grabber');
+  assert.equal(exited.state?.anteVoucher?.catalogId, 'v_grabber');
+  assert.equal(exited.state?.observed.shop.status, 'unknown');
+  const outJokers = exited.state?.observed.jokers.status === 'known' ? exited.state.observed.jokers.value : [];
+  assert.equal(outJokers[outJokers.length - 1]?.catalogId, 'ceremonial');
+
+  // B7: canonical open_pack macro applies π₀ Celestial pick and returns cleanly to SHOP
+  const packRes = resolveOpenPackMacroPi0(shopWithDagger, {
+    offerId: 'pk1',
+    choose: 1,
+    entries: [
+      { kind: 'planet', catalogId: 'c_mercury' },
+      { kind: 'planet', catalogId: 'c_pluto' },
+      { kind: 'planet', catalogId: 'c_jupiter' },
+    ],
+  });
+  assert.equal(packRes.ok, true, JSON.stringify(packRes.errors));
+  assert.equal(packRes.state?.phase, 'shop');
+  assert.equal(packRes.picks.length, 1);
+  assert.equal(packRes.picks[0]?.action, 'pick');
+  assert.equal(packRes.state?.observed.money.status === 'known' ? packRes.state.observed.money.value : -1, 21);
+  const pickCheck = choosePackPickPi0({
+    state: shopWithDagger,
+    entries: [{ kind: 'spectral', catalogId: 'c_black_hole' }, { kind: 'planet', catalogId: 'c_pluto' }],
+  });
+  assert.equal(pickCheck.entryIndex, 0);
 });

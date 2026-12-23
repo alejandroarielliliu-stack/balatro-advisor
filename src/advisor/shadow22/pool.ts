@@ -28,10 +28,21 @@ import { normalizeCanonicalJokerId } from './contract.js';
 const CARD_SUITS: readonly Card['suit'][] = Object.freeze(['S', 'H', 'D', 'C']);
 
 export const SHADOW22_POOL_VERSION = 'shadow22-pool-1' as const;
+export const SHADOW22_VALUE_HASH_VERSION = 'shadow22-value-hash-1' as const;
+export const SHADOW22_TARGET_UNLOCK_PROFILE = 'initially_unlocked' as const;
 
 export type UnlockProfile = 'full_collection' | 'initially_unlocked';
 export type ShopCardKind = 'joker' | 'tarot' | 'planet' | 'spectral' | 'playing_card';
 export type ConsumablePoolKind = 'tarot' | 'planet' | 'spectral';
+
+/** Enforce explicit `unlockProfile` on every Shadow 2.2 pool/hash call (never silently default to `full_collection`). */
+export function requireExplicitUnlockProfile(ctx: Shadow22PoolContext | undefined): UnlockProfile {
+  const profile = ctx?.unlockProfile;
+  if (profile !== 'initially_unlocked' && profile !== 'full_collection') {
+    throw new Error('Shadow 2.2 pool requiere ctx.unlockProfile explícito ("initially_unlocked" | "full_collection").');
+  }
+  return profile;
+}
 
 /** Canonical consumable aliases (handles Balatro 1.0.1o Lua spelling `c_heirophant` vs `c_hierophant`). */
 const CONSUMABLE_ID_ALIASES: Readonly<Record<string, string>> = Object.freeze({
@@ -203,7 +214,7 @@ const factVal = <T>(fact: Fact<T> | undefined): T | undefined => (fact?.status =
 
 export interface Shadow22PoolContext {
   readonly policyVersion?: string | undefined;
-  readonly unlockProfile?: UnlockProfile | undefined;
+  readonly unlockProfile: UnlockProfile;
   readonly stakeId?: string | undefined;
   readonly grosMichelExtinct?: boolean | undefined;
   readonly unlockedSecretHands?: readonly HandId[] | undefined;
@@ -211,6 +222,11 @@ export interface Shadow22PoolContext {
   readonly seenBossIds?: readonly string[] | undefined;
   readonly shopIndexInRun?: number | undefined;
   readonly couponActive?: boolean | undefined;
+}
+
+export interface Shadow22ValueHashContext extends Shadow22PoolContext {
+  readonly remainingShopSteps?: number | undefined;
+  readonly shopConsUses?: number | undefined;
 }
 
 export interface PoolStream {
@@ -352,7 +368,7 @@ export function hasShowman(state: GameStateV02): boolean {
   return ownedCanonicalJokers(state).includes('ring_master');
 }
 
-function deckEnhancementSet(state: GameStateV02, ctx: Shadow22PoolContext = {}): ReadonlySet<string> {
+function deckEnhancementSet(state: GameStateV02, ctx: Partial<Shadow22PoolContext> = {}): ReadonlySet<string> {
   const set = new Set<string>();
   const cards = currentDeckCards(state);
   if (cards) {
@@ -368,7 +384,7 @@ function deckEnhancementSet(state: GameStateV02, ctx: Shadow22PoolContext = {}):
   return set;
 }
 
-function unlockedSecretHandSet(state: GameStateV02, ctx: Shadow22PoolContext = {}): ReadonlySet<HandId> {
+function unlockedSecretHandSet(state: GameStateV02, ctx: Partial<Shadow22PoolContext> = {}): ReadonlySet<HandId> {
   const set = new Set<HandId>(ctx.unlockedSecretHands ?? []);
   const jctx = factVal(state.observed.jokerContext);
   if (jctx?.handCounts) {
@@ -403,9 +419,12 @@ function visibleShopConsumableIds(state: GameStateV02): string[] {
     .map(o => normalizeCanonicalConsumableId(o.catalogId));
 }
 
-/** Build a strictly H1 canonical hash of the public shop/run state for PRNG seeding.
- * Completely ignores `runId`, `instanceId`, `offerId`, timestamps, and external seed identifiers. */
-export function canonicalPublicPoolHash(state: GameStateV02, ctx: Shadow22PoolContext = {}): string {
+/** Build a strictly H1 canonical hash of the public shop/run state for POOL SAMPLING RNG only.
+ * Order-invariant over owned jokers/offers/deck; completely ignores `runId`, `instanceId`, `offerId`,
+ * timestamps, and external seed identifiers. Do NOT use as a value/transposition cache key — use
+ * `canonicalValueStateHash` whenever joker order, boss, hand levels, prices, or shop budget matter. */
+export function canonicalPublicPoolHash(state: GameStateV02, ctx: Shadow22PoolContext): string {
+  const unlockProfile = requireExplicitUnlockProfile(ctx);
   const deckId = factVal(state.observed.deckId) ?? 'unknown';
   const stakeId = ctx.stakeId ?? factVal(state.observed.stakeId) ?? 'white';
   const money = factVal(state.observed.money) ?? 0;
@@ -465,7 +484,7 @@ export function canonicalPublicPoolHash(state: GameStateV02, ctx: Shadow22PoolCo
     v: SHADOW22_POOL_VERSION,
     deckId,
     stakeId,
-    unlockProfile: ctx.unlockProfile ?? 'full_collection',
+    unlockProfile,
     grosMichelExtinct: Boolean(ctx.grosMichelExtinct),
     shopIndexInRun: ctx.shopIndexInRun ?? null,
     couponActive: Boolean(ctx.couponActive),
@@ -483,6 +502,156 @@ export function canonicalPublicPoolHash(state: GameStateV02, ctx: Shadow22PoolCo
     handCountsSig,
     seenBosses: [...(ctx.seenBossIds ?? [])].sort(),
     unlockedSecrets: [...unlockedSecretHandSet(state, ctx)].sort(),
+  });
+  return hashHex64(payload);
+}
+
+/** Build a strictly H1 canonical hash for VALUE ESTIMATION / TRANSPOSITION CACHE / B3 POST-STATE EQUALITY.
+ * Preserves joker ORDER, visible boss, all 12 hand levels/chips/mult/counts, offer/pack/voucher prices
+ * and counters, resources, consumables, anteVoucher, blind tags, and remaining shop budget, while
+ * remaining strictly invariant to `seed`, `runId`, timestamps, and physical IDs (`instanceId`/`offerId`). */
+export function canonicalValueStateHash(state: GameStateV02, ctx: Shadow22ValueHashContext): string {
+  const unlockProfile = requireExplicitUnlockProfile(ctx);
+  const normEdition = (raw: string | undefined): string => {
+    const clean = String(raw ?? 'unknown').trim().toLowerCase();
+    return clean === 'holo' ? 'holographic' : clean;
+  };
+  const next = factVal(state.observed.nextBlind);
+  const boss = factVal(state.observed.visibleBoss);
+  const res = state.observed.resources;
+  const jctx = factVal(state.observed.jokerContext);
+
+  // Preserve exact joker ORDER (Blueprint/Brainstorm/+Mult before xMult depends on order!)
+  const orderedJokers = (factVal(state.observed.jokers) ?? []).map(j => {
+    const canon = normalizeCanonicalJokerId(j.catalogId);
+    const ed = normEdition(factVal(j.edition));
+    const st = [...(factVal(j.stickers) ?? [])].sort().join(',');
+    const sell = factVal(j.sellValue) ?? '?';
+    const ctrs = Object.entries(j.counters ?? {})
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([k, f]) => `${k}:${f.status === 'known' ? f.value : '?'}`)
+      .join(',');
+    return `${canon}|${ed}|${st}|s${sell}|${ctrs}`;
+  });
+
+  const consumables = (factVal(jctx?.consumables) ?? [])
+    .map(c => `${c.kind}:${normalizeCanonicalConsumableId(c.catalogId)}:${normEdition(c.edition)}:s${c.sellValue}`)
+    .sort();
+
+  const hb = factVal(state.observed.handBases);
+  const handBasesSig = hb && 'values' in hb
+    ? Object.entries(hb.values)
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([h, f]) => {
+          const v = factVal(f);
+          return v ? `${h}:L${v.level}:${v.chips}x${v.mult}` : `${h}:?`;
+        })
+        .join(',')
+    : hb && 'preset' in hb
+    ? `preset:${hb.preset}`
+    : 'unknown';
+
+  const handCountsSig = jctx?.handCounts
+    ? Object.entries(jctx.handCounts)
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([h, f]) => `${h}:${f?.status === 'known' ? f.value : '?'}`)
+        .join(',')
+    : '';
+
+  const shop = state.phase === 'shop' ? factVal(state.observed.shop) : undefined;
+  const shopSig = shop
+    ? {
+        cardOffers: (shop.cardOffers ?? []).map(o => {
+          const id = o.kind === 'joker'
+            ? normalizeCanonicalJokerId(o.catalogId)
+            : o.card
+            ? `card:${o.card.rank}${o.card.suit}:${o.card.enhancement}:${normEdition(o.card.edition)}:${o.card.seal}:${o.card.extraChips}`
+            : normalizeCanonicalConsumableId(o.catalogId);
+          const ctrs = o.counters
+            ? Object.entries(o.counters)
+                .sort(([a], [b]) => a.localeCompare(b))
+                .map(([k, f]) => `${k}:${f.status === 'known' ? f.value : '?'}`)
+                .join(',')
+            : '';
+          const st = [...(factVal(o.stickers) ?? [])].sort().join(',');
+          return `${o.kind}|${id}|${normEdition(factVal(o.edition) ?? 'base')}|${st}|p${factVal(o.price) ?? '?'}|c${o.couponed ? 1 : 0}|${ctrs}`;
+        }).sort(),
+        voucherOffers: (shop.voucherOffers ?? [])
+          .map(v => `${v.catalogId}:p${factVal(v.price) ?? '?'}`)
+          .sort(),
+        packOffers: (shop.packOffers ?? [])
+          .map(p => `${p.catalogId}:p${factVal(p.price) ?? '?'}`)
+          .sort(),
+        pricingTags: [...(shop.pricingTags ?? [])].sort(),
+      }
+    : null;
+
+  const cards = currentDeckCards(state);
+  const deckSig = cards
+    ? cards
+        .map(c => `${c.rank}${c.suit}:${c.enhancement}:${normEdition(c.edition)}:${c.seal}:${c.extraChips}:${c.debuff ? 1 : 0}`)
+        .sort()
+        .join(';')
+    : 'deck:unknown';
+
+  const blindTagsSig = (state.blindTags ?? [])
+    .map(t => `a${t.ante}:${t.kind}:${factVal(t.tag) ?? '?'}:${factVal(t.orbitalHand) ?? ''}`)
+    .sort();
+
+  const payload = JSON.stringify({
+    v: SHADOW22_VALUE_HASH_VERSION,
+    phase: state.phase,
+    deckId: factVal(state.observed.deckId) ?? 'unknown',
+    stakeId: ctx.stakeId ?? factVal(state.observed.stakeId) ?? 'white',
+    unlockProfile,
+    money: factVal(state.observed.money) ?? null,
+    resources: {
+      hands: factVal(res.handsPerRound) ?? null,
+      discards: factVal(res.discardsPerRound) ?? null,
+      handSize: factVal(res.handSize) ?? null,
+      jokerSlots: factVal(res.jokerSlots) ?? null,
+      consumableSlots: factVal(jctx?.consumableSlots) ?? null,
+    },
+    nextBlind: next
+      ? {
+          ante: next.ante,
+          kind: next.kind,
+          bossId: factVal(next.bossId) ?? null,
+          target: factVal(next.target) ?? null,
+          reward: factVal(next.reward) ?? null,
+        }
+      : null,
+    visibleBoss: boss
+      ? {
+          ante: boss.ante,
+          bossId: factVal(boss.bossId) ?? null,
+          target: factVal(boss.target) ?? null,
+        }
+      : null,
+    orderedJokers,
+    consumables,
+    vouchers: [...ownedVouchers(state)].sort(),
+    anteVoucher: state.anteVoucher
+      ? `${state.anteVoucher.ante}:${state.anteVoucher.catalogId}:p${factVal(state.anteVoucher.price) ?? '?'}`
+      : null,
+    blindTags: blindTagsSig,
+    skipTag: state.phase === 'blind_select' ? (factVal(state.phaseData.skipTag) ?? null) : null,
+    shop: shopSig,
+    rerollCost: state.phase === 'shop'
+      ? (factVal(jctx?.visibleRerollCost) ?? factVal(jctx?.rerollCost) ?? null)
+      : null,
+    freeRerolls: state.phase === 'shop' ? (factVal(jctx?.freeRerolls) ?? 0) : null,
+    remainingShopSteps: ctx.remainingShopSteps ?? null,
+    shopConsUses: ctx.shopConsUses ?? null,
+    handBasesSig,
+    handCountsSig,
+    skips: factVal(jctx?.blindsSkipped) ?? null,
+    pendingTags: [...(factVal(jctx?.tags) ?? [])].sort(),
+    tarotsUsed: factVal(jctx?.tarotsUsed) ?? null,
+    planetsUsed: [...(factVal(jctx?.planetsUsed) ?? [])].sort(),
+    grosMichelExtinct: Boolean(ctx.grosMichelExtinct || factVal(jctx?.grosMichelExtinct)),
+    seenBosses: [...(ctx.seenBossIds ?? [])].sort(),
+    deckSig,
   });
   return hashHex64(payload);
 }
@@ -519,11 +688,11 @@ export function shopCardTypeWeights(state: GameStateV02): Readonly<Record<ShopCa
 export function buildEligibleJokerPool(
   state: GameStateV02,
   rarity: 1 | 2 | 3,
-  ctx: Shadow22PoolContext = {},
+  ctx: Shadow22PoolContext,
   options: { excludeVisibleOffers?: boolean | undefined; excludeIds?: ReadonlySet<string> | undefined } = {},
 ): string[] {
   const showman = hasShowman(state);
-  const unlockProfile = ctx.unlockProfile ?? 'full_collection';
+  const unlockProfile = requireExplicitUnlockProfile(ctx);
   const enhancements = deckEnhancementSet(state, ctx);
   const excluded = new Set<string>();
   if (!showman) {
@@ -554,9 +723,10 @@ export function buildEligibleJokerPool(
 export function buildEligibleConsumablePool(
   state: GameStateV02,
   kind: ConsumablePoolKind,
-  ctx: Shadow22PoolContext = {},
+  ctx: Shadow22PoolContext,
   options: { excludeVisibleOffers?: boolean | undefined; excludeIds?: ReadonlySet<string> | undefined } = {},
 ): string[] {
+  requireExplicitUnlockProfile(ctx);
   const showman = hasShowman(state);
   const excluded = new Set<string>();
   if (!showman) {
@@ -719,9 +889,10 @@ function drawOneConsumable(
 /** Sample a full set of shop card offers (for a reroll or next shop entry) under strict H1 rules. */
 export function sampleShopCardOffers(
   state: GameStateV02,
-  ctx: Shadow22PoolContext = {},
+  ctx: Shadow22PoolContext,
   options: SampleShopCardsOptions = {},
 ): SampledShopCardOffer[] {
+  requireExplicitUnlockProfile(ctx);
   const vouchers = ownedVouchers(state);
   const count = options.count ?? voucherShopSlots(vouchers);
   const excludeVisible = options.excludeVisibleOffers ?? true;
@@ -827,9 +998,10 @@ function mostPlayedHandForTelescope(state: GameStateV02): HandId {
 export function samplePackContents(
   state: GameStateV02,
   packCatalogId: string,
-  ctx: Shadow22PoolContext = {},
+  ctx: Shadow22PoolContext,
   options: { stream?: PoolStream | undefined; sampleIndex?: number | undefined; excludeVisibleOffers?: boolean | undefined } = {},
 ): SampledPackEntry[] {
+  requireExplicitUnlockProfile(ctx);
   const def = BOOSTER_CATALOG.find(p => p.id === packCatalogId);
   if (!def) throw new Error(`Sobre desconocido en BOOSTER_CATALOG: "${packCatalogId}".`);
   const stream = options.stream ?? createPoolStream(
@@ -915,9 +1087,10 @@ export function samplePackContents(
 /** Sample the 2 Booster Pack offers of a shop (respecting Ante 1 Shop 1 forced Buffoon Normal in slot 0). */
 export function sampleShopPacks(
   state: GameStateV02,
-  ctx: Shadow22PoolContext = {},
+  ctx: Shadow22PoolContext,
   options: { count?: number | undefined; stream?: PoolStream | undefined; sampleIndex?: number | undefined } = {},
 ): SampledPackOffer[] {
+  requireExplicitUnlockProfile(ctx);
   const count = options.count ?? 2;
   const stream = options.stream ?? createPoolStream(
     ctx.policyVersion ?? SHADOW22_POOL_VERSION,
@@ -969,9 +1142,10 @@ export function eligibleBossesForAnte(
 export function sampleUpcomingBoss(
   state: GameStateV02,
   targetAnte: number,
-  ctx: Shadow22PoolContext = {},
+  ctx: Shadow22PoolContext,
   options: { stream?: PoolStream | undefined; sampleIndex?: number | undefined } = {},
 ): BossDefinition {
+  requireExplicitUnlockProfile(ctx);
   const stream = options.stream ?? createPoolStream(
     ctx.policyVersion ?? SHADOW22_POOL_VERSION,
     canonicalPublicPoolHash(state, ctx),
@@ -985,10 +1159,10 @@ export function sampleUpcomingBoss(
 /** Return eligible unredeemed vouchers whose prerequisites are met (respecting unlockProfile Tier-2 gate). */
 export function eligibleVouchers(
   state: GameStateV02,
-  ctx: Shadow22PoolContext = {},
+  ctx: Shadow22PoolContext,
 ): readonly (typeof VOUCHER_CATALOG)[number][] {
   const redeemed = new Set(ownedVouchers(state));
-  const unlockProfile = ctx.unlockProfile ?? 'full_collection';
+  const unlockProfile = requireExplicitUnlockProfile(ctx);
   return VOUCHER_CATALOG.filter(v => {
     if (redeemed.has(v.id)) return false;
     if (unlockProfile === 'initially_unlocked' && v.requires.length > 0) return false;
@@ -999,9 +1173,10 @@ export function eligibleVouchers(
 /** Sample the next Ante's Voucher offer uniformly from eligible vouchers. */
 export function sampleNextVoucher(
   state: GameStateV02,
-  ctx: Shadow22PoolContext = {},
+  ctx: Shadow22PoolContext,
   options: { stream?: PoolStream | undefined; sampleIndex?: number | undefined } = {},
 ): SampledVoucherOffer | null {
+  requireExplicitUnlockProfile(ctx);
   const pool = eligibleVouchers(state, ctx);
   if (!pool.length) return null;
   const stream = options.stream ?? createPoolStream(

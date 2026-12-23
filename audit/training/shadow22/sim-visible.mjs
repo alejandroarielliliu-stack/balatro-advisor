@@ -472,7 +472,14 @@ function blindStatusMap(world) {
   for (let i = 0; i < 3; i++) {
     const kind = order[i];
     const req = blindRequirement(ante, kind, kind === 'boss' ? bossDef.id : 'none', 'blue', 'white');
-    const score = req.ok ? req.target : 300;
+    let score = req.ok ? req.target : 300;
+    if (!req.ok && kind === 'boss') {
+      // Hieroglyph/Petroglyph can rewind Ante below boss.minimumAnte (e.g. The Serpent minAnte=5 at Ante 4):
+      // Balatro 1.0.1o computes boss target as smallBlindBase(ante) * bossMultiplier (exact 10,000 for A4 Serpent).
+      const smallReq = blindRequirement(ante, 'small', 'none', 'blue', 'white');
+      const mult = bossDef.id === 'the_needle' ? 1 : bossDef.id === 'the_wall' ? 4 : bossDef.id === 'violet_vessel' ? 6 : 2;
+      if (smallReq.ok) score = smallReq.target * mult;
+    }
     let status = 'UPCOMING';
     if (phase === 'BLIND_SELECT') {
       status = i < curIdx ? (world.skippedKindsThisAnte.has(kind) ? 'SKIPPED' : 'DEFEATED')
@@ -663,7 +670,7 @@ export function buildVisibleFromWorld(world) {
           set: 'JOKER',
           label: fact?.name ?? canon,
           cost: { buy: 0, sell: q.sellValue.status === 'known' ? q.sellValue.value : (fact?.sell ?? 2) },
-          value: { effect: buildJokerEffectText({ catalogId: canon, counters: initialCounters(canon) }) },
+          value: { effect: buildJokerEffectText({ catalogId: canon, counters: e.counters ?? initialCounters(canon) }) },
           modifier: { ...(apiEd ? { edition: apiEd } : {}), eternal: false, perishable: 0, rental: false },
           state: { hidden: false, debuff: false },
         };
@@ -908,6 +915,13 @@ export function hydrateStateFromSnapshot(visible, tracker = null) {
         const st = [];
         if (c.modifier?.eternal) st.push('eternal');
         if (c.modifier?.rental) st.push('rental');
+        // B1: Preserve public objectives/counters displayed on shop joker offers
+        // (Ancient suit, Castle suit, Mail-In Rebate rank, Idol rank/suit, To Do List hand, etc.)
+        const parsedOfferObs = parseBalatroBotJokerTooltip(c, offerId, canon);
+        const offerCounters = {};
+        for (const obs of parsedOfferObs) {
+          offerCounters[obs.counterKey] = knownFact(obs.value);
+        }
         cardOffers.push({
           offerId,
           catalogId: canon,
@@ -916,6 +930,7 @@ export function hydrateStateFromSnapshot(visible, tracker = null) {
           price: knownFact(price),
           edition: knownFact(ed),
           stickers: knownFact(st),
+          ...(Object.keys(offerCounters).length ? { counters: offerCounters } : {}),
           ...(price === 0 ? { couponed: true } : {}),
         });
       } else if (['DEFAULT', 'ENHANCED'].includes(c.set)) {
@@ -927,7 +942,7 @@ export function hydrateStateFromSnapshot(visible, tracker = null) {
         const bonus = parseCardPermanentBonus(c, rank, enh) ?? 0;
         cardOffers.push({
           offerId,
-          catalogId: `${rank}${suit}`,
+          catalogId: 'playing_card',
           label: `${rank}${suit}`,
           kind: 'unsupported',
           price: knownFact(price),

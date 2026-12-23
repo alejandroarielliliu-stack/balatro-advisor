@@ -33,6 +33,7 @@ import { estimateBlindSurvival } from '../../../dist/src/advisor/next-blind-surv
 import { ACTIVE_SHOP_POLICY_VERSION } from '../../../dist/src/advisor/run-diagnosis.js';
 import { buildStructuredShopPlan } from '../../../dist/src/advisor/shadow22/actions.js';
 import { normalizeCanonicalJokerId, resolvePhaseAConfig } from '../../../dist/src/advisor/shadow22/contract.js';
+import { exitShop } from '../../../dist/src/advisor/shadow22/transition.js';
 import {
   buildEligibleJokerPool,
   eligibleBossesForAnte,
@@ -58,12 +59,14 @@ import {
   pickDeterministicPack,
 } from '../../live-policy/sweep.mjs';
 import { planVerdantLeafSell } from '../../live-policy/verdant_leaf.mjs';
-import { CRN_DOMAINS, createCrnStream, crnDrawWithoutReplacement, crnShuffle } from './crn.mjs';
+import { CRN_DOMAINS, CRN_SCOPES, createCrnStream, crnDrawWithoutReplacement, crnShuffle } from './crn.mjs';
 import {
+  adoptObservedRotatingTargets,
   applySimConsumableUse,
   applySimSkipTag,
   buildEndRoundRotatingChoices,
   ensureKnownRotatingCounters,
+  getOfferRotatingCounters,
   runWithCrnChoices,
   sampleAnteSkipTags,
 } from './sim-effects.mjs';
@@ -234,6 +237,7 @@ export function createInProcessAdvisor(options = {}) {
 export class SimWorld {
   constructor({
     worldKey = 'w0',
+    rngScope = CRN_SCOPES.TEACHER_CRN,
     unlockProfile = 'initially_unlocked',
     state,
     ante = 1,
@@ -247,6 +251,7 @@ export class SimWorld {
     nextApiId = 1,
   }) {
     this.worldKey = String(worldKey);
+    this.rngScope = String(rngScope || CRN_SCOPES.TEACHER_CRN);
     this.unlockProfile = unlockProfile;
     this.state = state;
     this.ante = ante;
@@ -259,6 +264,7 @@ export class SimWorld {
     this.seenBossIds = [...seenBossIds];
     this.skippedKindsThisAnte = new Set();
     this.playedCardIdsThisAnte = new Set();
+    this.roundRotatingTargets = {};
     this.currentAnteVoucherOffer = null; // Persists across Small & Big shops of the same Ante
     this.currentAnteVoucherRedeemed = false; // Exact Balatro 1.0.1o rule: max 1 natural Ante voucher per Ante
     this.rerollCountInShop = 0;
@@ -286,7 +292,7 @@ export class SimWorld {
   }
 
   crn(domain, subIndex = 0, anteOverride = this.ante, roundOverride = this.roundNum) {
-    return createCrnStream(this.worldKey, anteOverride, roundOverride, domain, subIndex);
+    return createCrnStream(this.worldKey, anteOverride, roundOverride, domain, subIndex, this.rngScope);
   }
 
   nextEffectStream() {
@@ -391,23 +397,31 @@ export class SimWorld {
   }
 
   syncNextBlindFact() {
-    const bossId = this.currentBlindKind === 'boss' ? this.currentAnteBossId : 'none';
-    const req = blindRequirement(this.ante, this.currentBlindKind, bossId, 'blue', 'white');
-    const target = req.ok ? req.target : 300;
+    const bossValidAtAnte = blindRequirement(this.ante, 'boss', this.currentAnteBossId, 'blue', 'white').ok;
+    const proxyBossId = bossValidAtAnte
+      ? this.currentAnteBossId
+      : (this.ante === 8 ? 'violet_vessel' : this.ante === 1 ? 'the_club' : 'the_house');
+    const rulesBossId = this.currentBlindKind === 'boss' ? proxyBossId : 'none';
+    const req = blindRequirement(this.ante, this.currentBlindKind, rulesBossId, 'blue', 'white');
+    const smallReq = blindRequirement(this.ante, 'small', 'none', 'blue', 'white');
+    const bossMult = this.currentAnteBossId === 'the_needle' ? 1 : this.currentAnteBossId === 'the_wall' ? 4 : this.currentAnteBossId === 'violet_vessel' ? 6 : 2;
+    const target = req.ok
+      ? req.target
+      : (smallReq.ok && this.currentBlindKind === 'boss' ? smallReq.target * bossMult : 300);
     const reward = req.ok ? req.reward : (this.currentBlindKind === 'small' ? 3 : this.currentBlindKind === 'big' ? 4 : this.ante === 8 ? 8 : 5);
     this.state.observed.nextBlind = knownFact({
       ante: this.ante,
       kind: this.currentBlindKind,
-      bossId: knownFact(bossId),
+      bossId: knownFact(rulesBossId),
       target: presetFact(target),
       reward: presetFact(reward),
     });
-    const bossReq = blindRequirement(this.ante, 'boss', this.currentAnteBossId, 'blue', 'white');
+    const bossReq = blindRequirement(this.ante, 'boss', proxyBossId, 'blue', 'white');
     this.state.observed.visibleBoss = knownFact({
       ante: this.ante,
       kind: 'boss',
-      bossId: knownFact(this.currentAnteBossId),
-      target: presetFact(bossReq.ok ? bossReq.target : 600),
+      bossId: knownFact(proxyBossId),
+      target: presetFact(bossReq.ok ? bossReq.target : (smallReq.ok ? smallReq.target * bossMult : 600)),
       reward: presetFact(bossReq.ok ? bossReq.reward : (this.ante === 8 ? 8 : 5)),
     });
   }
@@ -503,11 +517,13 @@ export class SimWorld {
           },
         };
 
-    // For the 9 visibility/Showdown/Pillar/Ox bosses outside `implementedBossEffects`, proxy
-    // through a zero-side-effect rules boss with identical target/reward while SimWorld executes
-    // the real boss mechanics and exposes the true boss identity in `visible`.
+    // For bosses outside `implementedBossEffects` OR Hieroglyph-rewound bosses below their minAnte
+    // (e.g. The Serpent minAnte=5 at Ante 4), proxy through a zero-side-effect rules boss with
+    // identical target/reward while SimWorld enforces the real boss mechanics & exposes true identity.
     let needsPostBeginDisableProxy = false;
-    if (this.currentBlindKind === 'boss' && !implementedBossEffects(bossId)) {
+    const bossValidAtAnte = this.currentBlindKind !== 'boss' || blindRequirement(this.ante, 'boss', bossId, 'blue', 'white').ok;
+    const proxyMinAnteBypass = this.currentBlindKind === 'boss' && !bossValidAtAnte;
+    if (this.currentBlindKind === 'boss' && (!implementedBossEffects(bossId) || proxyMinAnteBypass)) {
       if (this.ante === 8) {
         // Showdown 2x bosses (100,000): violet_vessel (300,000) with bossDisabled=true -> 300,000 / 3 = 100,000 exact.
         const vv = blindRequirement(8, 'boss', 'violet_vessel', 'blue', 'white');
@@ -523,7 +539,7 @@ export class SimWorld {
         });
         needsPostBeginDisableProxy = true;
       } else {
-        // Ante 2-7 2x bosses (The Fish, The Wheel, The Mark, The Pillar, The Ox): the_house has identical target/reward and 0 scoring side effects.
+        // Ante 2-7 2x bosses (The Fish, The Wheel, The Mark, The Pillar, The Ox, Hieroglyph-rewound Serpent): the_house has identical target/reward and 0 scoring side effects.
         const hs = blindRequirement(this.ante, 'boss', 'the_house', 'blue', 'white');
         stateForBegin.observed.nextBlind = knownFact({
           ante: this.ante, kind: 'boss', bossId: knownFact('the_house'), target: presetFact(hs.target), reward: presetFact(hs.reward),
@@ -627,6 +643,7 @@ export class SimWorld {
       bossId,
       bossDisabled,
       proxyBossDisabled: needsPostBeginDisableProxy,
+      proxyMinAnteBypass,
       verdantLeafCleared: bossDisabled,
       hiddenHandIds,
       crimsonDebuffedJokerId,
@@ -659,14 +676,15 @@ export class SimWorld {
       const idx = decision.params?.consumable;
       const jctx = factVal(this.state.observed.jokerContext);
       const items = factVal(jctx.consumables) ?? [];
-      const cons = items[idx];
-      if (!cons) return { handScore: null };
+      if (!items[idx]) return { handScore: null };
+      const [cons] = items.splice(idx, 1);
       const targetIdxs = decision.params?.cards ?? [];
       const targetIds = targetIdxs.map(i => ar.round.hand[i]).filter(Boolean);
       const useRes = applySimConsumableUse(this, cons, targetIds, ar.round.hand, this.nextEffectStream());
       if (useRes.ok) {
-        items.splice(idx, 1);
         ar.round.game = this.state;
+      } else {
+        items.splice(idx, 0, cons);
       }
       return { handScore: null };
     }
@@ -790,7 +808,9 @@ export class SimWorld {
       const removedSet = new Set([...cardIds, ...(bossDiscardedCardIds ?? [])]);
       const handAfterRemoveLen = ar.round.hand.filter(id => !removedSet.has(id)).length;
       const cap = handCapacityForBoss(factVal(ar.round.game.observed.resources.handSize) ?? 8, ar.bossDisabled ? 'none' : ar.bossId);
-      const drawCount = (!ar.bossDisabled && ar.bossId === 'the_serpent')
+      const serpentProxyActive = Boolean(ar.proxyMinAnteBypass && !ar.bossDisabled && ar.bossId === 'the_serpent');
+      const desiredSerpentDraws = serpentProxyActive ? Math.min(3, ar.round.remaining.length) : null;
+      const drawCount = (!ar.bossDisabled && ar.bossId === 'the_serpent' && !ar.proxyMinAnteBypass)
         ? Math.min(3, ar.round.remaining.length)
         : Math.max(0, Math.min(cap - handAfterRemoveLen, ar.round.remaining.length));
 
@@ -839,9 +859,28 @@ export class SimWorld {
       }
 
       const prevHandSet = new Set(ar.round.hand);
+      const actualDrawnCount = Math.max(0, ar.round.remaining.length - res.value.round.remaining.length);
       ar.round = res.value.round;
       this.state = ar.round.game;
       const handScore = res.value.handScore;
+
+      // Enforce exact The Serpent draw-3 rule when running under Hieroglyph minAnte proxy
+      if (serpentProxyActive && ar.round.status === 'active' && desiredSerpentDraws !== null) {
+        if (desiredSerpentDraws > actualDrawnCount) {
+          const extraN = Math.min(desiredSerpentDraws - actualDrawnCount, ar.round.remaining.length);
+          if (extraN > 0) {
+            ar.round.hand.push(...ar.round.remaining.splice(0, extraN));
+            ar.round.capacityOverflow += extraN;
+          }
+        } else if (desiredSerpentDraws < actualDrawnCount) {
+          const putBackN = actualDrawnCount - desiredSerpentDraws;
+          const newlyDrawn = ar.round.hand.filter(id => !prevHandSet.has(id));
+          const toReturn = newlyDrawn.slice(newlyDrawn.length - putBackN);
+          const returnSet = new Set(toReturn);
+          ar.round.hand = ar.round.hand.filter(id => !returnSet.has(id));
+          ar.round.remaining.unshift(...toReturn);
+        }
+      }
 
       if (method === 'play') {
         this.totalHandsPlayed += 1;
@@ -939,7 +978,7 @@ export class SimWorld {
     if (res.value.goalReached) {
       this.won = true;
       this.phase = 'ROUND_EVAL';
-      return { cashout, goalReached: true };
+      return { cashout, goalReached: true, cleared };
     }
 
     // Advance blind cursor for next blind after shop
@@ -961,7 +1000,7 @@ export class SimWorld {
     }
 
     this.enterShop(cleared);
-    return { cashout, goalReached: false };
+    return { cashout, goalReached: false, cleared };
   }
 
   /** Populate fresh H1 shop offers via `shadow22/pool.ts` and isolated `shop_offers` CRN streams. */
@@ -1093,6 +1132,7 @@ export class SimWorld {
     this.registerApiId(offerId, apiId);
     if (sampled.kind === 'joker') {
       const canon = normalizeCanonicalJokerId(sampled.catalogId);
+      const offerCounters = getOfferRotatingCounters(this, canon, this.crn(CRN_DOMAINS.EFFECT_RNG, 900 + this.roundNum));
       return {
         offerId,
         catalogId: canon,
@@ -1101,6 +1141,7 @@ export class SimWorld {
         price: knownFact(couponed ? 0 : sampled.price),
         edition: knownFact(sampled.edition),
         stickers: knownFact([...sampled.stickers]),
+        ...(offerCounters ? { counters: offerCounters } : {}),
         ...(couponed ? { couponed: true } : {}),
       };
     }
@@ -1148,35 +1189,36 @@ export class SimWorld {
       const idx = params.consumable;
       const jctx = factVal(this.state.observed.jokerContext);
       const items = factVal(jctx.consumables) ?? [];
-      const cons = items[idx];
-      if (!cons) return;
+      if (!items[idx]) return;
+      const [cons] = items.splice(idx, 1);
       const useRes = applySimConsumableUse(this, cons, [], [], this.nextEffectStream());
-      if (useRes.ok) items.splice(idx, 1);
+      if (!useRes.ok) items.splice(idx, 0, cons);
       return;
     }
 
     if (method === 'next_round') {
-      // Trigger end_shop hooks (Perkeo) cleanly
-      const trace = [];
-      const use = () => {};
+      // B7: Canonical exitShop transition (preserves persistent anteVoucher, clears expiring offers,
+      // applies end-of-shop Perkeo hook cleanly, and transitions SHOP -> BLIND_SELECT).
       const jokers = factVal(this.state.observed.jokers) ?? [];
-      if (jokers.some(j => j.catalogId === 'perkeo')) {
-        const items = factVal(factVal(this.state.observed.jokerContext)?.consumables) ?? [];
-        if (items.length) {
-          const p = jokers.find(j => j.catalogId === 'perkeo');
-          const picked = this.nextEffectStream().pickUniform(items);
-          generationEvent({
-            state: this.state,
-            stage: 'end_shop',
-            cards: [],
-            choices: [{ key: `${p.instanceId}:perkeo`, kind: 'target', value: picked.instanceId, knowledge: 'hypothetical', basis: 'sim-crn' }],
-            trace,
-            use,
-          });
-        }
+      const items = factVal(factVal(this.state.observed.jokerContext)?.consumables) ?? [];
+      let perkeoTargetInstanceId;
+      if (jokers.some(j => j.catalogId === 'perkeo') && items.length) {
+        perkeoTargetInstanceId = this.nextEffectStream().pickUniform(items).instanceId;
       }
-      this.state.phase = 'blind_select';
-      this.state.phaseData = { skipTag: knownFact(this.currentBlindKind === 'small' ? this.anteTags.small : this.anteTags.big) };
+      const exited = exitShop(this.state, {
+        applyPreBlindOrder: false,
+        ...(perkeoTargetInstanceId ? { perkeoTargetInstanceId } : {}),
+      });
+      if (exited.ok && exited.state) {
+        this.state = exited.state;
+      } else {
+        this.state.phase = 'blind_select';
+      }
+      this.state.phaseData = {
+        skipTag: this.currentBlindKind === 'boss'
+          ? { status: 'unknown', reason: 'La ciega jefe no tiene etiqueta de salto.' }
+          : knownFact(this.currentBlindKind === 'small' ? this.anteTags.small : this.anteTags.big),
+      };
       this.phase = 'BLIND_SELECT';
       return;
     }
@@ -1370,10 +1412,16 @@ export class SimWorld {
 
     const packStream = this.crn(CRN_DOMAINS.PACK_OPEN, this.packOpenCountInRun * 10);
     const sampled = samplePackContents(this.state, packCatalogId, this.poolContext(), { stream: packStream });
-    const entries = sampled.map((e, i) => ({
-      ...e,
-      entryId: `pack-${this.packOpenCountInRun}-e${i}`,
-    }));
+    const entries = sampled.map((e, i) => {
+      const offerCounters = e.kind === 'joker'
+        ? getOfferRotatingCounters(this, normalizeCanonicalJokerId(e.catalogId), this.crn(CRN_DOMAINS.EFFECT_RNG, 900 + this.roundNum))
+        : null;
+      return {
+        ...e,
+        entryId: `pack-${this.packOpenCountInRun}-e${i}`,
+        ...(offerCounters ? { counters: offerCounters } : {}),
+      };
+    });
 
     let handCardIds = [];
     if (def.family === 'arcana' || def.family === 'spectral') {
@@ -1416,6 +1464,9 @@ export class SimWorld {
         const instId = `api-joker-${apiId}`;
         this.registerApiId(instId, apiId);
         const created = freshJokerInstance(entry.catalogId, instId, entry.edition ?? 'base', this.state);
+        if (entry.counters) {
+          created.counters = { ...created.counters, ...structuredClone(entry.counters) };
+        }
         generationShopInventoryChanged(this.state, created, 'add', [], () => {});
         jokers.push(created);
         ensureKnownRotatingCounters(this, this.nextEffectStream());
@@ -1486,7 +1537,11 @@ export class SimWorld {
 }
 
 /** Create a brand-new Ante 1 Small Blind `SimWorld` (BLUE / WHITE). */
-export function createFreshSimWorld({ worldKey = 'w0', unlockProfile = 'initially_unlocked' } = {}) {
+export function createFreshSimWorld({
+  worldKey = 'w0',
+  rngScope = CRN_SCOPES.TEACHER_CRN,
+  unlockProfile = 'initially_unlocked',
+} = {}) {
   const created = createNewRun({
     runId: `sim-${worldKey}`,
     updatedAt: '2026-12-22T00:00:00Z',
@@ -1498,6 +1553,7 @@ export function createFreshSimWorld({ worldKey = 'w0', unlockProfile = 'initiall
   state.observed.deck = knownFact({ cards: standardDeck() });
   return new SimWorld({
     worldKey,
+    rngScope,
     unlockProfile,
     state,
     ante: 1,
@@ -1507,25 +1563,62 @@ export function createFreshSimWorld({ worldKey = 'w0', unlockProfile = 'initiall
   });
 }
 
+/** Match recorded H1 played-card specs from earlier blinds of the same Ante onto hydrated deck IDs (B4 The Pillar). */
+export function matchPlayedCardSpecsToDeckIds(specs, deckCards) {
+  const matched = new Set();
+  const used = new Set();
+  for (const sp of specs ?? []) {
+    // Exact match on full public card signature first
+    let found = deckCards.find(c =>
+      !used.has(c.instanceId)
+      && c.rank === sp.rank
+      && c.suit === sp.suit
+      && (c.enhancement ?? 'none') === (sp.enhancement ?? 'none')
+      && (c.edition ?? 'base') === (sp.edition ?? 'base')
+      && (c.seal ?? 'none') === (sp.seal ?? 'none')
+      && Number(c.extraChips ?? 0) === Number(sp.extraChips ?? 0),
+    );
+    // Fallback if a card was enhanced/sealed AFTER being played earlier in the Ante (same rank+suit)
+    if (!found) {
+      found = deckCards.find(c => !used.has(c.instanceId) && c.rank === sp.rank && c.suit === sp.suit);
+    }
+    if (!found) return { ok: false, unmatchedSpec: sp, ids: matched };
+    used.add(found.instanceId);
+    matched.add(found.instanceId);
+  }
+  return { ok: true, unmatchedSpec: null, ids: matched };
+}
+
 /** Hydrate a `SimWorld` directly from a recorded BalatroBot `visible` + `tracker` snapshot. */
 export function hydrateSimWorldFromSnapshot({
   visible,
   tracker = null,
   worldKey = 'w0',
+  rngScope = CRN_SCOPES.TEACHER_CRN,
   unlockProfile = 'initially_unlocked',
   seenBossIds = null,
   grosMichelExtinct = false,
+  playedCardSpecsThisAnte = null,
 }) {
   const { state, bossId, anteTags, apiIdByInstance, nextApiId, ectoplasmPenalty } = hydrateStateFromSnapshot(visible, tracker);
   if (grosMichelExtinct && state.observed.jokerContext.status === 'known') {
     state.observed.jokerContext.value.grosMichelExtinct = knownFact(true);
   }
   let blindKind = 'small';
+  // B2: Authoritative Ante reconstruction preserving Hieroglyph/Petroglyph rewinds.
+  // Only advance beyond visible.ante_num when the post-Boss blind panel is genuinely stale
+  // (lastCleared.kind === 'boss' AND not all 3 blinds are UPCOMING yet).
   let ante = Number.isSafeInteger(visible.ante_num) ? visible.ante_num : 1;
   if (visible.state === 'SHOP' && tracker?.lastCleared) {
     const idx = BLIND_KINDS.indexOf(tracker.lastCleared.kind);
     blindKind = BLIND_KINDS[(idx + 1) % 3];
-    ante = tracker.lastCleared.ante + (tracker.lastCleared.kind === 'boss' ? 1 : 0);
+    const allUpcoming = BLIND_KINDS.every(k => visible.blinds?.[k]?.status === 'UPCOMING');
+    const staleBossPanel = tracker.lastCleared.kind === 'boss' && !allUpcoming;
+    if (staleBossPanel) {
+      ante = tracker.lastCleared.ante + 1;
+    } else if (!Number.isSafeInteger(visible.ante_num)) {
+      ante = tracker.lastCleared.ante + (tracker.lastCleared.kind === 'boss' ? 1 : 0);
+    }
   } else {
     for (const k of BLIND_KINDS) {
       if (['SELECT', 'CURRENT'].includes(visible.blinds?.[k]?.status)) {
@@ -1537,6 +1630,7 @@ export function hydrateSimWorldFromSnapshot({
   const mergedSeenBosses = [...new Set([...(Array.isArray(seenBossIds) ? seenBossIds : []), bossId])];
   const world = new SimWorld({
     worldKey,
+    rngScope,
     unlockProfile,
     state,
     ante,
@@ -1556,6 +1650,17 @@ export function hydrateSimWorldFromSnapshot({
     if (shop?.voucherOffers?.[0]) world.currentAnteVoucherOffer = structuredClone(shop.voucherOffers[0]);
     else world.currentAnteVoucherRedeemed = true;
   }
+  // B1: Adopt publicly observed rotating targets from owned jokers AND shop joker offers
+  adoptObservedRotatingTargets(world);
+  // B4: Hydrate playedCardIdsThisAnte for The Pillar fidelity
+  if (Array.isArray(playedCardSpecsThisAnte) && playedCardSpecsThisAnte.length > 0) {
+    const deckCards = factVal(world.state.observed.deck)?.cards ?? [];
+    const matched = matchPlayedCardSpecsToDeckIds(playedCardSpecsThisAnte, deckCards);
+    if (!matched.ok && bossId === 'the_pillar') {
+      throw new Error(`No se pudo reconstruir el historial de The Pillar: carta no encontrada (${JSON.stringify(matched.unmatchedSpec)}).`);
+    }
+    world.playedCardIdsThisAnte = matched.ids;
+  }
   world.totalHandsPlayed = Number.isSafeInteger(tracker?.handsPlayed) ? tracker.handsPlayed : 0;
   world.totalUnusedDiscards = Number.isSafeInteger(tracker?.unusedDiscards) ? tracker.unusedDiscards : 0;
   return world;
@@ -1569,6 +1674,8 @@ export async function simulateRun({
   tracker: initialTrackerArg = null,
   maxActions = 600,
   initialShopSteps = 0,
+  initialShopConsUses = 0,
+  initialSeenShopAdvice = null,
   stopAfterSingleBlind = false,
   fixedInitialHandIds = null,
 } = {}) {
@@ -1583,16 +1690,17 @@ export async function simulateRun({
 
   const shopActionCounts = { all: {}, a47: {} };
   let shopSteps = Number.isSafeInteger(initialShopSteps) && initialShopSteps >= 0 ? initialShopSteps : 0;
-  let shopConsUses = 0;
+  let shopConsUses = Number.isSafeInteger(initialShopConsUses) && initialShopConsUses >= 0 ? initialShopConsUses : 0;
   let roundConsUses = 0;
   let lastConsRound = -1;
   let verdantSellAttemptedRound = -1;
-  let seenShopAdvice = new Set();
+  let seenShopAdvice = new Set(Array.isArray(initialSeenShopAdvice) ? initialSeenShopAdvice : []);
   let mouthLock;
   let lastRearrangeSig = '';
   let idSeq = 1;
   let step = 0;
   let blindsCleared = 0;
+  let bossesCleared = 0;
   let lastBlindResult = null;
   const p1FirstActions = [];
   const swaps = { recommended: 0, executable: 0, completed: 0, rejectedPreSell: 0, orphanSells: 0, divergences: 0 };
@@ -1615,6 +1723,7 @@ export async function simulateRun({
     } else if (beforeVis.state === 'ROUND_EVAL') {
       const cashRes = world.cashOutRound();
       blindsCleared += 1;
+      if (cashRes.cleared?.kind === 'boss') bossesCleared += 1;
       lastBlindResult = {
         won: true,
         cashoutEarned: cashRes.cashout?.earned ?? 0,
@@ -1817,12 +1926,16 @@ export async function simulateRun({
 
   return {
     worldKey: world.worldKey,
+    rngScope: world.rngScope,
     outcome: world.won ? 'won' : world.lost ? 'lost' : 'aborted',
     won: Boolean(world.won),
+    survivedNextBlind: Boolean(world.won || blindsCleared >= 1),
+    survivedNextBoss: Boolean(world.won || bossesCleared >= 1),
+    blindsCleared,
+    bossesCleared,
     finalAnte: world.ante,
     finalRound: world.roundNum,
     finalMoney: factVal(world.state.observed.money) ?? 0,
-    blindsCleared,
     lastBlindResult,
     p1FirstAction: p1FirstActions[0] ?? null,
     shopActionCounts,

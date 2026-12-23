@@ -1,7 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { ALL_JOKER_FACTS } from '../../../dist/src/catalog/all-joker-facts.js';
 import { freshJokerInstance } from '../../../dist/src/rules/shop.js';
-import { CRN_DOMAINS, createCrnStream } from './crn.mjs';
+import { choosePackPickPi0 } from '../../../dist/src/advisor/shadow22/transition.js';
+import { pickDeterministicPack } from '../../live-policy/sweep.mjs';
+import { CRN_DOMAINS, CRN_SCOPES, createCrnStream } from './crn.mjs';
+import { extractCandidatePrefixes } from './generate-crn-dataset.mjs';
+import { loadShadow22Splits } from '../shadow22-splits.mjs';
 import { applySimConsumableUse, applySimSkipTag } from './sim-effects.mjs';
 import {
   createFreshSimWorld,
@@ -339,5 +346,167 @@ test('Full end-to-end simulateRun with π₀ (A2 + P1-2A.1, initially_unlocked) 
     assert.ok(single.lastBlindResult.cashoutEarned >= 3);
   } finally {
     await advisor.close();
+  }
+});
+
+test('B1/B2/B4/B7/B9 regressions: rotating offers, Hieroglyph Ante, Pillar history, pack parity, RNG scopes, Emperor slots', () => {
+  // 1. B1: Rotating joker shop offers preserve exact public targets on buy and only rotate on round end
+  const wB1 = createFreshSimWorld({ worldKey: 'b1-rot-unit', unlockProfile: 'initially_unlocked' });
+  wB1.state.observed.money = knownFact(80);
+  wB1.state.observed.outOfScope.value.vouchers.push('v_overstock_norm', 'v_overstock_plus');
+  wB1.enterShop({ ante: 1, kind: 'small' });
+  wB1.state.observed.shop.value.cardOffers = [
+    { offerId: 'api-card-501', kind: 'joker', catalogId: 'ancient', label: 'Ancient Joker', edition: knownFact('base'), stickers: knownFact([]), price: knownFact(ALL_JOKER_FACTS.ancient.price), counters: { suit: knownFact(2) } },
+    { offerId: 'api-card-502', kind: 'joker', catalogId: 'castle', label: 'Castle', edition: knownFact('base'), stickers: knownFact([]), price: knownFact(ALL_JOKER_FACTS.castle.price), counters: { suit: knownFact(1), chips: knownFact(0) } },
+    { offerId: 'api-card-503', kind: 'joker', catalogId: 'mail', label: 'Mail-In Rebate', edition: knownFact('base'), stickers: knownFact([]), price: knownFact(ALL_JOKER_FACTS.mail.price), counters: { rank: knownFact(13) } },
+    { offerId: 'api-card-504', kind: 'joker', catalogId: 'todo_list', label: 'To Do List', edition: knownFact('base'), stickers: knownFact([]), price: knownFact(ALL_JOKER_FACTS.todo_list.price), counters: { handIndex: knownFact(6) } },
+  ];
+  wB1.registerApiId('api-card-501', 501);
+  wB1.registerApiId('api-card-502', 502);
+  wB1.registerApiId('api-card-503', 503);
+  wB1.registerApiId('api-card-504', 504);
+  for (let i = 0; i < 4; i++) wB1.stepShop({ method: 'buy', params: { card: 0 } });
+  const ownedB1 = factVal(wB1.state.observed.jokers);
+  assert.equal(factVal(ownedB1.find(j => j.catalogId === 'ancient').counters.suit), 2);
+  assert.equal(factVal(ownedB1.find(j => j.catalogId === 'castle').counters.suit), 1);
+  assert.equal(factVal(ownedB1.find(j => j.catalogId === 'mail').counters.rank), 13);
+  assert.equal(factVal(ownedB1.find(j => j.catalogId === 'todo_list').counters.handIndex), 6);
+
+  // 2. B4: Hydrating playedCardSpecsThisAnte debuffs those exact cards in The Pillar and rejects unmatched specs
+  const wPil = createFreshSimWorld({ worldKey: 'b4-pillar-unit', unlockProfile: 'initially_unlocked' });
+  wPil.ante = 2;
+  wPil.currentBlindKind = 'boss';
+  wPil.currentAnteBossId = 'the_pillar';
+  const pilVis = buildVisibleFromWorld(wPil);
+  const wPilHyd = hydrateSimWorldFromSnapshot({
+    visible: pilVis,
+    worldKey: 'b4-pillar-hyd',
+    unlockProfile: 'initially_unlocked',
+    playedCardSpecsThisAnte: [
+      { rank: 'A', suit: 'S', enhancement: 'none', edition: 'base', seal: 'none', extraChips: 0 },
+      { rank: 'K', suit: 'H', enhancement: 'none', edition: 'base', seal: 'none', extraChips: 0 },
+    ],
+  });
+  assert.equal(wPilHyd.playedCardIdsThisAnte.size, 2);
+  const debuffedIds = [...wPilHyd.playedCardIdsThisAnte];
+  const unplayedId = factVal(wPilHyd.state.observed.deck).cards.find(c => !wPilHyd.playedCardIdsThisAnte.has(c.instanceId)).instanceId;
+  wPilHyd.enterBlind({ fixedInitialHandIds: [debuffedIds[0], debuffedIds[1], unplayedId] });
+  const pilHand = buildVisibleFromWorld(wPilHyd).hand.cards;
+  assert.equal(pilHand[0].state?.debuff, true);
+  assert.equal(pilHand[1].state?.debuff, true);
+  assert.equal(pilHand[2].state?.debuff, false);
+  assert.throws(() => hydrateSimWorldFromSnapshot({
+    visible: pilVis,
+    worldKey: 'b4-pillar-bad',
+    unlockProfile: 'initially_unlocked',
+    playedCardSpecsThisAnte: [{ rank: 'A', suit: 'S', enhancement: 'glass', edition: 'polychrome', seal: 'red', extraChips: 999 }, { rank: 'A', suit: 'S', enhancement: 'none', edition: 'base', seal: 'none', extraChips: 0 }, { rank: 'A', suit: 'S', enhancement: 'none', edition: 'base', seal: 'none', extraChips: 0 }],
+  }), /The Pillar/);
+
+  // 3. B7: choosePackPickPi0 matches sweep.mjs:pickDeterministicPack across all 5 pack families
+  const packFamilies = ['celestial-normal', 'buffoon-normal', 'standard-normal', 'arcana-normal', 'spectral-normal'];
+  for (let i = 0; i < packFamilies.length; i++) {
+    const wp = createFreshSimWorld({ worldKey: `b7-pack-parity-${i}`, unlockProfile: 'initially_unlocked' });
+    wp.state.observed.money = knownFact(20);
+    wp.enterShop({ ante: 1, kind: 'small' });
+    wp.openBoosterPack(packFamilies[i], 'SHOP');
+    const visP = buildVisibleFromWorld(wp);
+    const sweepDec = pickDeterministicPack(visP);
+    const deckById = new Map((factVal(wp.state.observed.deck)?.cards ?? []).map(c => [c.instanceId, c]));
+    const handCards = (wp.openPack.handCardIds ?? []).map(id => deckById.get(id)).filter(Boolean);
+    const tsDec = choosePackPickPi0({ entries: wp.openPack.entries, state: wp.state, handCards });
+    if (sweepDec.params?.skip) {
+      assert.equal(tsDec.action, 'skip', `Mismatch on ${packFamilies[i]}: sweep skipped, TS picked ${tsDec.entryIndex}`);
+    } else {
+      assert.equal(tsDec.action, 'pick', `Mismatch on ${packFamilies[i]}: sweep picked ${sweepDec.params.card}, TS skipped`);
+      assert.equal(tsDec.entryIndex, sweepDec.params.card, `Entry index mismatch on ${packFamilies[i]}`);
+      if (sweepDec.params?.targets) {
+        assert.deepEqual(tsDec.targetHandIndices, sweepDec.params.targets, `Targets mismatch on ${packFamilies[i]}`);
+      }
+    }
+  }
+
+  // 4. B9: CRN_SCOPES streams are strictly separated across TEACHER_CRN, SEARCH_D1, and EVAL_INDEP
+  const sTeacher = createCrnStream('scope-same-key', 3, 7, CRN_DOMAINS.SHOP_OFFERS, 0, CRN_SCOPES.TEACHER_CRN);
+  const sSearch = createCrnStream('scope-same-key', 3, 7, CRN_DOMAINS.SHOP_OFFERS, 0, CRN_SCOPES.SEARCH_D1);
+  const sEval = createCrnStream('scope-same-key', 3, 7, CRN_DOMAINS.SHOP_OFFERS, 0, CRN_SCOPES.EVAL_INDEP);
+  const drawSeq = st => [st.nextFloat(), st.nextFloat(), st.nextFloat()];
+  assert.notDeepEqual(drawSeq(sTeacher), drawSeq(sSearch));
+  assert.notDeepEqual(drawSeq(sTeacher), drawSeq(sEval));
+  assert.notDeepEqual(drawSeq(sSearch), drawSeq(sEval));
+
+  // 5. Using c_emperor in SHOP frees its own consumable slot before generating up to 2 tarots
+  const wEmp = createFreshSimWorld({ worldKey: 'emperor-slot-free', unlockProfile: 'initially_unlocked' });
+  wEmp.enterShop({ ante: 1, kind: 'small' });
+  wEmp.state.observed.jokerContext.value.consumables = knownFact([
+    { instanceId: 'api-consumable-900', catalogId: 'c_emperor', kind: 'tarot', edition: 'base', sellValue: 1 },
+  ]);
+  wEmp.stepShop({ method: 'use', params: { consumable: 0 } });
+  assert.equal(factVal(wEmp.state.observed.jokerContext.value.consumables).length, 2);
+
+  // 6. Real trace regressions (B1 r052:p096, B2 r001:p028, B2 train_cal:r004:p017)
+  const coreDir = resolve('audit/training/runs/tr23-core-100-a2exp');
+  const calDir = resolve('audit/training/runs/tr23-cal-20-a2');
+  if (existsSync(coreDir) && existsSync(calDir)) {
+    const splits = loadShadow22Splits();
+    const seedToFold = new Map();
+    for (const [f, arr] of Object.entries(splits.train_core_folds)) for (const s of arr) seedToFold.set(s, f);
+    const core = extractCandidatePrefixes(coreDir, { splitName: 'train_core', seedToFold, allowedSeeds: new Set(splits.splits.train_core) });
+    const cal = extractCandidatePrefixes(calDir, { splitName: 'train_cal', seedToFold: new Map(), allowedSeeds: new Set(splits.splits.train_cal) });
+
+    // B1 real regression: v1 r052:p096 (Ante 8 Round 20, j_ancient id=462 Diamond suit=2); swapping preserves Diamond!
+    const pAnc = core.candidates.find(p =>
+      p.runKey === 'fold_0:r052'
+      && p.ante === 8
+      && p.round === 20
+      && (p.snapshot.visible.shop?.cards ?? []).some(c => c.key === 'j_ancient'),
+    );
+    assert.ok(pAnc, 'Debe existir el estado r052 A8R20 con j_ancient (v1 p096)');
+    const wAnc = hydrateSimWorldFromSnapshot({ visible: pAnc.snapshot.visible, tracker: pAnc.snapshot.tracker, worldKey: 'reg-b1-r052', unlockProfile: 'initially_unlocked' });
+    const ancOfferIdx = factVal(wAnc.state.observed.shop).cardOffers.findIndex(o => o.catalogId === 'ancient');
+    assert.ok(ancOfferIdx >= 0);
+    assert.equal(factVal(factVal(wAnc.state.observed.shop).cardOffers[ancOfferIdx].counters.suit), 2);
+    wAnc.stepShop({ method: 'sell', params: { joker: 0 } });
+    wAnc.stepShop({ method: 'buy', params: { card: ancOfferIdx } });
+    const acqAnc = factVal(wAnc.state.observed.jokers).find(j => j.catalogId === 'ancient');
+    assert.equal(factVal(acqAnc.counters.suit), 2, 'B1: Ancient Joker debe conservar Diamond (suit=2) tras swap');
+
+    // B2 real regression 1: r001:p028 (Hieroglyph Ante 3, The Hook 4000)
+    const pH1 = core.candidates.find(p => p.prefixId === 'train_core:fold_0:r001:p028');
+    assert.ok(pH1, 'Debe existir train_core:fold_0:r001:p028');
+    const wH1 = hydrateSimWorldFromSnapshot({ visible: pH1.snapshot.visible, tracker: pH1.snapshot.tracker, worldKey: 'reg-b2-r001', unlockProfile: 'initially_unlocked' });
+    assert.equal(wH1.ante, 3);
+    assert.equal(buildVisibleFromWorld(wH1).blinds.boss.score, 4000);
+    wH1.stepShop({ method: 'next_round', params: {} });
+    assert.equal(wH1.ante, 3);
+    assert.equal(buildVisibleFromWorld(wH1).blinds.boss.score, 4000);
+
+    // B2 real regression 2: train_cal:r004:p017 (post-Boss Hieroglyph Ante 2, Small 800, The Club 1600)
+    const pH2 = cal.candidates.find(p => p.prefixId === 'train_cal:train_cal:r004:p017');
+    assert.ok(pH2, 'Debe existir train_cal:train_cal:r004:p017');
+    const wH2 = hydrateSimWorldFromSnapshot({ visible: pH2.snapshot.visible, tracker: pH2.snapshot.tracker, worldKey: 'reg-b2-cal04', unlockProfile: 'initially_unlocked' });
+    assert.equal(wH2.ante, 2);
+    assert.equal(buildVisibleFromWorld(wH2).blinds.small.score, 800);
+    assert.equal(buildVisibleFromWorld(wH2).blinds.boss.score, 1600);
+    wH2.stepShop({ method: 'next_round', params: {} });
+    assert.equal(wH2.ante, 2);
+    assert.equal(buildVisibleFromWorld(wH2).blinds.small.score, 800);
+    assert.equal(buildVisibleFromWorld(wH2).blinds.boss.score, 1600);
+
+    // B2 Hieroglyph minAnte regression: fold_0:r053 A4 The Serpent (minAnte=5 rewound to A4, score=10,000)
+    const pSerp = core.candidates.find(p => p.runKey === 'fold_0:r053' && p.ante === 4 && p.snapshot.visible.blinds?.boss?.name === 'The Serpent');
+    assert.ok(pSerp, 'Debe existir prefijo r053 A4 The Serpent tras Hieroglyph');
+    const wSerp = hydrateSimWorldFromSnapshot({ visible: pSerp.snapshot.visible, tracker: pSerp.snapshot.tracker, worldKey: 'reg-b2-serpent', unlockProfile: 'initially_unlocked' });
+    assert.equal(wSerp.ante, 4);
+    assert.equal(wSerp.currentAnteBossId, 'the_serpent');
+    assert.equal(buildVisibleFromWorld(wSerp).blinds.boss.score, 10000);
+    wSerp.stepShop({ method: 'next_round', params: {} });
+    wSerp.currentBlindKind = 'boss';
+    assert.doesNotThrow(() => wSerp.enterBlind({ enteringFromShop: false }));
+    const handBeforePlay = wSerp.activeRound.round.hand.length;
+    wSerp.stepInRound({ method: 'play', params: { cards: [0] } });
+    // The Serpent draws exactly 3 cards after playing 1 card -> net +2 cards in hand (if round still active)
+    if (wSerp.phase === 'SELECTING_HAND') {
+      assert.equal(wSerp.activeRound.round.hand.length, handBeforePlay + 2);
+    }
   }
 });
