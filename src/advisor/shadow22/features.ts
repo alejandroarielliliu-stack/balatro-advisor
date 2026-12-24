@@ -179,17 +179,29 @@ function canonicalInSet(id: string, set: ReadonlySet<string>): boolean {
   return false;
 }
 
-/** Reconstruct a strictly ID-free synthetic `GameStateV02` from `PublicDecisionState` so we can
- * reuse audited `estimatePartialRunScore` with zero dependence on external IDs or metadata. */
-function buildSyntheticStateForProxy(pub: PublicDecisionState): GameStateV02 {
+let SYNTHETIC_BASE_TEMPLATE: GameStateV02 | null = null;
+
+function getSyntheticBaseTemplate(): GameStateV02 {
+  if (SYNTHETIC_BASE_TEMPLATE) return SYNTHETIC_BASE_TEMPLATE;
   const base = createNewRun({
     runId: 'shadow22-public-synth',
     updatedAt: '2026-01-01T00:00:00Z',
-    deckId: pub.deckId === 'blue' ? 'blue' : 'blue',
+    deckId: 'blue',
     profileConfirmed: true,
   });
   if (!base.ok) throw new Error('Failed to create synthetic base state.');
-  const state = base.value;
+  SYNTHETIC_BASE_TEMPLATE = base.value;
+  return SYNTHETIC_BASE_TEMPLATE;
+}
+
+/** Reconstruct a strictly ID-free synthetic `GameStateV02` from `PublicDecisionState` so we can
+ * reuse audited `estimatePartialRunScore` with zero dependence on external IDs or metadata. */
+function buildSyntheticStateForProxy(pub: PublicDecisionState): GameStateV02 {
+  const tmpl = getSyntheticBaseTemplate();
+  const state: GameStateV02 = {
+    ...tmpl,
+    observed: { ...tmpl.observed },
+  };
 
   state.observed.deckId = known(pub.deckId);
   state.observed.stakeId = known(pub.stakeId);
