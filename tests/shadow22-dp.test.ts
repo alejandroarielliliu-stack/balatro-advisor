@@ -421,3 +421,259 @@ test('shadow-2.2-dp H1 purity: 0.0 exact invariance under ID/seed/deck/shop-orde
     assert.equal(/\bstate\.seed\b|\bstate\.runId\b/.test(src), false, `${file} no debe leer state.seed ni state.runId`);
   }
 });
+
+test('Etapa 2.2c blockers: standalone sell_joker disabled, Hieroglyph visibleAnte/Fast-MC, v_blank/merchants/madness guards, step-free cycle & boughtJokerCatalogIds', () => {
+  // 1. Standalone sell_joker override blocked by default (0 examples in crn-dataset-v2)
+  const stencilState = makeShopState({
+    ante: 4,
+    blindKind: 'small',
+    blindTarget: 6000,
+    money: 35,
+    jokerSlots: 5,
+    jokers: [
+      makeJoker('stencil', { instanceId: 'j-st', sellValue: 4 }),
+      makeJoker('square', { instanceId: 'j-sq', sellValue: 2 }),
+      makeJoker('bull', { instanceId: 'j-bu', sellValue: 3 }),
+      makeJoker('smiley', { instanceId: 'j-sm', sellValue: 2 }),
+      makeJoker('misprint', { instanceId: 'j-mi', sellValue: 2 }),
+    ],
+    cardOffers: [
+      { offerId: 'o-odd', kind: 'joker', catalogId: 'odd_todd', label: 'Odd Todd', edition: known('base'), stickers: known([]), price: known(4) },
+    ],
+  });
+  const sellFavorModel: Shadow22GbdtModelArtifact = {
+    ...SHADOW22_GBDT_MODEL,
+    modelVersion: 'test-sell-favor',
+    baseLogit: 0,
+    learningRate: 1.0,
+    shopLogitOffset: 0,
+    exitLogitOffset: 0,
+    temperature: 1,
+    trees: [{
+      f: [SHADOW22_FEATURE_KEYS.indexOf('freeJokerSlotsNorm'), -1, -1],
+      v: [0.1, -1.0, 2.5], // strongly favors having a free slot (selling a joker!)
+      l: [1, -1, -1],
+      r: [2, -1, -1],
+    }],
+  };
+  const dpNoSell = assessShopShadow22Dp(stencilState, {
+    unlockProfile: 'initially_unlocked',
+    marginTau: 0.01,
+    stochasticSamplesM: 2,
+    budgetMs: 500,
+    model: sellFavorModel,
+  });
+  assert.notEqual(dpNoSell.selectedAction.kind, 'sell_joker', 'sell_joker aislado no debe hacer override por defecto');
+  assert.ok((dpNoSell.domainGuard.reasons.standalone_sell_override_disabled ?? 0) > 0);
+  const dpAllowSell = assessShopShadow22Dp(stencilState, {
+    unlockProfile: 'initially_unlocked',
+    marginTau: 0.01,
+    stochasticSamplesM: 2,
+    budgetMs: 500,
+    model: sellFavorModel,
+    allowStandaloneSellOverride: true,
+  });
+  assert.equal(dpAllowSell.selectedAction.kind, 'sell_joker', 'Con allowStandaloneSellOverride=true debe permitirse sell_joker');
+
+  // 2. Hieroglyph visibleAnte / visibleNextBlindTarget closes train/serve skew + Fast-MC does not reuse stale simById
+  const glyphSkewState = makeShopState({
+    ante: 4, // simulates advice.mjs:57 inflating Ante 3 -> 4 after Hieroglyph!
+    blindKind: 'big',
+    blindTarget: 9000,
+    money: 28,
+    jokers: [makeJoker('half_joker', { instanceId: 'j1' }), makeJoker('jolly', { instanceId: 'j2' })],
+    voucherOffers: [{ offerId: 'v-h', catalogId: 'v_hieroglyph', price: 10 }],
+  });
+  const glyphTrueState = makeShopState({
+    ante: 3,
+    blindKind: 'big',
+    blindTarget: 4200,
+    money: 28,
+    jokers: [makeJoker('half_joker', { instanceId: 'j1' }), makeJoker('jolly', { instanceId: 'j2' })],
+    voucherOffers: [{ offerId: 'v-h', catalogId: 'v_hieroglyph', price: 10 }],
+  });
+  const dpFixed = assessShopShadow22Dp(glyphSkewState, {
+    unlockProfile: 'initially_unlocked',
+    marginTau: 0.04,
+    stochasticSamplesM: 2,
+    budgetMs: 500,
+    visibleAnte: 3,
+    visibleNextBlindTarget: 4200,
+    visibleBossTarget: 8400,
+  });
+  const dpTrue = assessShopShadow22Dp(glyphTrueState, {
+    unlockProfile: 'initially_unlocked',
+    marginTau: 0.04,
+    stochasticSamplesM: 2,
+    budgetMs: 500,
+  });
+  const holdFixed = dpFixed.candidates.find(c => c.action.kind === 'hold')!;
+  const holdTrue = dpTrue.candidates.find(c => c.action.kind === 'hold')!;
+  assert.equal(holdFixed.value, holdTrue.value, 'visibleAnte/visibleNextBlindTarget debe eliminar el skew de Hieroglyph en hold');
+
+  // Verify GLYPH_VOUCHERS skips stale simById from selective-sim (simulated at old Ante target)
+  const glyphVoucherState = makeShopState({
+    ante: 4,
+    blindKind: 'small',
+    blindTarget: 6000,
+    money: 30,
+    jokers: [makeJoker('half_joker', { instanceId: 'j1' })],
+    voucherOffers: [{ offerId: 'v-h1', catalogId: 'v_hieroglyph', price: 10 }],
+  });
+  const voucherFavorModel: Shadow22GbdtModelArtifact = {
+    ...SHADOW22_GBDT_MODEL,
+    modelVersion: 'test-voucher-favor',
+    baseLogit: 0,
+    learningRate: 1.0,
+    shopLogitOffset: 0,
+    exitLogitOffset: 0,
+    temperature: 1,
+    trees: [{
+      f: [SHADOW22_FEATURE_KEYS.indexOf('voucherPowerNorm'), -1, -1],
+      v: [0.01, -1.0, 2.5], // strongly favors buying ANY voucher
+      l: [1, -1, -1],
+      r: [2, -1, -1],
+    }],
+  };
+  const dpGlyphGuard = assessShopShadow22Dp(glyphVoucherState, {
+    unlockProfile: 'initially_unlocked',
+    marginTau: 0.01,
+    stochasticSamplesM: 2,
+    budgetMs: 500,
+    model: voucherFavorModel,
+  });
+  const glyphCand = dpGlyphGuard.candidates.find(c => c.action.kind === 'buy_voucher');
+  assert.ok(glyphCand?.guardrail, 'v_hieroglyph debe evaluarse contra postStateByActionId (no saltar guardrail)');
+  // At Ante 3 Small Blind (2800 vs 6000), post-Hieroglyph Fast-MC win prob must be high (>= baseWin)
+  if (glyphCand?.guardrail?.baseFastMcWin !== null && glyphCand?.guardrail?.candFastMcWin !== null) {
+    assert.ok(
+      glyphCand.guardrail.candFastMcWin >= glyphCand.guardrail.baseFastMcWin - 0.08,
+      `Fast-MC de v_hieroglyph debe evaluarse en Ante-1 (obtenido base=${glyphCand.guardrail.baseFastMcWin}, cand=${glyphCand.guardrail.candFastMcWin})`,
+    );
+  }
+
+  // 3. Domain guards: v_blank (under initially_unlocked), negative CRN vouchers, and Madness on White Stake
+  for (const [vid, expectedReason] of [
+    ['v_blank', 'v_blank_locked_tier2'],
+    ['v_planet_merchant', 'negative_crn_voucher_override'],
+    ['v_tarot_merchant', 'negative_crn_voucher_override'],
+    ['v_magic_trick', 'negative_crn_voucher_override'],
+  ] as const) {
+    const vState = makeShopState({
+      ante: 3,
+      blindKind: 'small',
+      blindTarget: 2000,
+      money: 20, // <= $25 interest cap so π₀ chooses `hold`, making buy_voucher a strict override
+      jokers: [makeJoker('half_joker', { instanceId: 'j1' }), makeJoker('jolly', { instanceId: 'j2' })],
+      voucherOffers: [{ offerId: `vo-${vid}`, catalogId: vid, price: 10 }],
+    });
+    const dpV = assessShopShadow22Dp(vState, {
+      unlockProfile: 'initially_unlocked',
+      marginTau: 0.01,
+      stochasticSamplesM: 2,
+      budgetMs: 500,
+      model: voucherFavorModel,
+    });
+    const vCand = dpV.candidates.find(c => c.action.kind === 'buy_voucher');
+    assert.ok(vCand && !vCand.isPi0, `π₀ no debe elegir ${vid} en este fixture (prueba de override)`);
+    assert.notEqual(dpV.selectedAction.kind, 'buy_voucher', `${vid} debe bloquearse como override`);
+    assert.ok((dpV.domainGuard.reasons[expectedReason] ?? 0) > 0, `Debe registrar motivo ${expectedReason} para ${vid}`);
+  }
+
+  // Madness on White Stake with vulnerable non-eternal jokers MUST be blocked as override
+  const madState = makeShopState({
+    ante: 4,
+    money: 30,
+    jokerSlots: 5,
+    jokers: [
+      makeJoker('half_joker', { instanceId: 'j1' }),
+      makeJoker('jolly', { instanceId: 'j2' }),
+      makeJoker('sly', { instanceId: 'j3' }),
+      makeJoker('wily', { instanceId: 'j4' }),
+      makeJoker('droll', { instanceId: 'j5' }),
+    ],
+    cardOffers: [
+      { offerId: 'o-mad', kind: 'joker', catalogId: 'madness', label: 'Madness', edition: known('base'), stickers: known([]), price: known(7) },
+    ],
+  });
+  const scalingFavorModel: Shadow22GbdtModelArtifact = {
+    ...SHADOW22_GBDT_MODEL,
+    modelVersion: 'test-scaling-favor',
+    baseLogit: 0,
+    learningRate: 1.0,
+    shopLogitOffset: 0,
+    exitLogitOffset: 0,
+    temperature: 1,
+    trees: [{
+      f: [SHADOW22_FEATURE_KEYS.indexOf('scalingPotentialHorizon'), -1, -1],
+      v: [0.05, -1.0, 2.5], // strongly favors buying Madness (scalingPotentialHorizon > 0.05)
+      l: [1, -1, -1],
+      r: [2, -1, -1],
+    }],
+  };
+  const dpMad = assessShopShadow22Dp(madState, {
+    unlockProfile: 'initially_unlocked',
+    marginTau: 0.01,
+    stochasticSamplesM: 2,
+    budgetMs: 500,
+    model: scalingFavorModel,
+  });
+  assert.notEqual(dpMad.structuredPlan.boughtCatalogId, 'madness', 'Madness en White Stake con comodines vulnerables debe bloquearse como override');
+  assert.ok((dpMad.domainGuard.reasons.madness_white_stake_unprotected ?? 0) > 0);
+
+  // 4. Multi-step cycle detection: step-count-free seenStateActionKeys + boughtJokerCatalogIds guard
+  const cycleState = makeShopState({
+    ante: 4,
+    money: 30,
+    jokerSlots: 5,
+    jokers: [
+      makeJoker('green_joker', { instanceId: 'j-bought' }),
+      makeJoker('joker', { instanceId: 'j2' }),
+      makeJoker('jolly', { instanceId: 'j3' }),
+      makeJoker('sly', { instanceId: 'j4' }),
+      makeJoker('wily', { instanceId: 'j5' }),
+    ],
+    cardOffers: [
+      { offerId: 'o-const', kind: 'joker', catalogId: 'constellation', label: 'Constellation', edition: known('base'), stickers: known([]), price: known(6) },
+    ],
+  });
+  // Step 1 at remainingShopSteps = 9
+  const dpStep9 = assessShopShadow22Dp(cycleState, {
+    unlockProfile: 'initially_unlocked',
+    stochasticSamplesM: 2,
+    budgetMs: 500,
+    visitHistory: { remainingShopSteps: 9 },
+  });
+  // Step 2 at remainingShopSteps = 7 (different step count, identical physical state!) -> MUST recognize seenStateActionKeys!
+  const dpStep7 = assessShopShadow22Dp(cycleState, {
+    unlockProfile: 'initially_unlocked',
+    stochasticSamplesM: 2,
+    budgetMs: 500,
+    visitHistory: {
+      remainingShopSteps: 7,
+      seenStateActionKeys: new Set([dpStep9.visitStateActionKey]),
+    },
+  });
+  if (dpStep9.selectedAction.kind !== 'hold') {
+    const repeated = dpStep7.candidates.find(c => c.action.actionId === dpStep9.selectedAction.actionId);
+    assert.equal(repeated?.loopBlocked, true, 'seenStateActionKeys debe detectar ciclo aunque remainingShopSteps haya cambiado');
+    assert.equal(repeated?.loopBlockReason, 'repeat_state_action_loop');
+  }
+  const dpBoughtGuard = assessShopShadow22Dp(cycleState, {
+    unlockProfile: 'initially_unlocked',
+    stochasticSamplesM: 2,
+    budgetMs: 500,
+    visitHistory: {
+      remainingShopSteps: 7,
+      boughtJokerCatalogIds: new Set(['green_joker']),
+    },
+  });
+  const sellBoughtSwaps = dpBoughtGuard.candidates.filter(
+    c => (c.action.kind === 'swap_joker' || c.action.kind === 'sell_joker') && c.action.sellInstanceId === 'j-bought',
+  );
+  assert.ok(sellBoughtSwaps.length > 0);
+  for (const sb of sellBoughtSwaps) {
+    assert.equal(sb.loopBlocked, true, 'No debe permitir vender/swap-out un comodín recién comprado en la misma visita');
+    assert.equal(sb.loopBlockReason, 'sell_bought_joker_cycle');
+  }
+});

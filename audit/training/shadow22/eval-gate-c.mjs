@@ -395,16 +395,28 @@ export function runTrainCalShadowReplay({ marginTau, stochasticSamplesM, budgetM
   let guardrailBlockedTotal = 0;
   let guardrailRevertedToPi0 = 0;
   const blockReasons = {};
+  let domainGuardBlockedTotal = 0;
+  const domainGuardReasons = {};
+  const forbiddenOverrideCounts = {
+    sell_joker: 0,
+    v_blank: 0,
+    madness: 0,
+    v_planet_merchant: 0,
+    v_tarot_merchant: 0,
+    v_magic_trick: 0,
+  };
   const transitionMatrix = {};
   const pi0KindCounts = {};
   const dpKindCounts = {};
   const illegalExamples = [];
 
+  const blindKinds = ['small', 'big', 'boss'];
   let processed = 0;
   for (const [, visitCases] of byVisit.entries()) {
     visitCases.sort((a, b) => (a.context.visitStepIndex ?? 0) - (b.context.visitStepIndex ?? 0));
     const seenKeys = new Set();
     const soldCats = new Set();
+    const boughtCats = new Set();
     let rerolls = 0;
 
     for (let sIdx = 0; sIdx < visitCases.length; sIdx++) {
@@ -418,20 +430,36 @@ export function runTrainCalShadowReplay({ marginTau, stochasticSamplesM, budgetM
 
       try {
         const adapted = adaptLiveState(visible, tracker, { phaseA: PHASE_A2 });
+        const origin = tracker?.lastCleared;
+        const nextKind = origin && blindKinds.includes(origin.kind)
+          ? blindKinds[(blindKinds.indexOf(origin.kind) + 1) % 3]
+          : factVal(adapted.state.observed.nextBlind)?.kind;
+        const expectedAnte = origin && Number.isSafeInteger(origin.ante)
+          ? origin.ante + Number(origin.kind === 'boss')
+          : visible.ante_num;
+        const staleBossPanel = Boolean(
+          origin?.kind === 'boss'
+          && (visible.ante_num !== expectedAnte || !blindKinds.every(k => visible.blinds?.[k]?.status === 'UPCOMING')),
+        );
         const bossName = String(visible.blinds?.boss?.name ?? '').trim().toLowerCase();
-        const visibleBossId = BOSS_BY_NAME_EN.get(bossName);
-        const bossTarget = visible.blinds?.boss?.score;
+        const visibleBossId = !staleBossPanel ? BOSS_BY_NAME_EN.get(bossName) : undefined;
+        const bossTarget = !staleBossPanel ? visible.blinds?.boss?.score : undefined;
+        const nextTarget = !staleBossPanel && nextKind ? visible.blinds?.[nextKind]?.score : undefined;
+        const visibleAnte = !staleBossPanel && Number.isSafeInteger(visible.ante_num) ? visible.ante_num : undefined;
         const dp = assessShopShadow22Dp(adapted.state, {
           unlockProfile: SHADOW22_TARGET_UNLOCK_PROFILE,
           marginTau,
           stochasticSamplesM,
           budgetMs,
+          ...(visibleAnte !== undefined ? { visibleAnte } : {}),
+          ...(Number.isFinite(nextTarget) && nextTarget > 0 ? { visibleNextBlindTarget: nextTarget } : {}),
           ...(visibleBossId ? { visibleBossId } : {}),
-          visibleBossTarget: Number.isFinite(bossTarget) && bossTarget > 0 ? bossTarget : undefined,
+          ...(Number.isFinite(bossTarget) && bossTarget > 0 ? { visibleBossTarget: bossTarget } : {}),
           visitHistory: {
             remainingShopSteps,
             seenStateActionKeys: seenKeys,
             soldJokerCatalogIds: soldCats,
+            boughtJokerCatalogIds: boughtCats,
             rerollsInVisit: rerolls,
           },
         });
@@ -453,6 +481,15 @@ export function runTrainCalShadowReplay({ marginTau, stochasticSamplesM, budgetM
           switchedCount++;
           const key = `${pi0Kind} -> ${dpKind}`;
           transitionMatrix[key] = (transitionMatrix[key] ?? 0) + 1;
+          if (dpKind === 'sell_joker') forbiddenOverrideCounts.sell_joker++;
+          if (dpKind === 'buy_voucher') {
+            const vid = dp.selectedAction.metadata?.catalogId ?? '';
+            if (Object.hasOwn(forbiddenOverrideCounts, vid)) forbiddenOverrideCounts[vid]++;
+          }
+          if (dpKind === 'buy_joker' || dpKind === 'swap_joker') {
+            const bCat = normalizeCanonicalJokerId(dp.structuredPlan.boughtCatalogId ?? dp.selectedAction.metadata?.catalogId ?? '');
+            if (bCat === 'madness') forbiddenOverrideCounts.madness++;
+          }
         }
 
         if (dp.guardrail.evaluatedCount > 0) guardrailEvaluatedVisits++;
@@ -460,6 +497,10 @@ export function runTrainCalShadowReplay({ marginTau, stochasticSamplesM, budgetM
         if (dp.guardrail.blockedByGuardrail) guardrailRevertedToPi0++;
         for (const bc of dp.guardrail.blockedCandidates) {
           blockReasons[bc.blockReason] = (blockReasons[bc.blockReason] ?? 0) + 1;
+        }
+        domainGuardBlockedTotal += dp.domainGuard.blockedCount;
+        for (const [rk, rv] of Object.entries(dp.domainGuard.reasons)) {
+          domainGuardReasons[rk] = (domainGuardReasons[rk] ?? 0) + rv;
         }
 
         const execCheck = verifyExecutableDecision(dp, visible, adapted.state, remainingShopSteps);
@@ -476,6 +517,7 @@ export function runTrainCalShadowReplay({ marginTau, stochasticSamplesM, budgetM
         seenKeys.add(dp.visitStateActionKey);
         if (dp.selectedAction.kind === 'reroll') rerolls++;
         if (dp.structuredPlan.soldCatalogId) soldCats.add(normalizeCanonicalJokerId(dp.structuredPlan.soldCatalogId));
+        if (dp.structuredPlan.boughtCatalogId) boughtCats.add(normalizeCanonicalJokerId(dp.structuredPlan.boughtCatalogId));
       } catch (err) {
         errors++;
         if (illegalExamples.length < 10) {
@@ -556,6 +598,11 @@ export function runTrainCalShadowReplay({ marginTau, stochasticSamplesM, budgetM
       blockedCandidatesTotal: guardrailBlockedTotal,
       revertedToPi0Count: guardrailRevertedToPi0,
       blockReasons,
+    },
+    domainGuard: {
+      blockedCandidatesTotal: domainGuardBlockedTotal,
+      reasons: domainGuardReasons,
+      forbiddenOverrideCounts,
     },
     latencyMs: {
       total: { p50: percentile(sTot, 50), p95: percentile(sTot, 95), p99: percentile(sTot, 99), max: percentile(sTot, 100), mean: Number(meanOf(totalLatencies).toFixed(2)) },
@@ -660,7 +707,7 @@ async function main() {
       + ` (pi0 P95=${rep.latencyMs.pi0.p95}, d1 P95=${rep.latencyMs.d1Search.p95}, fastMC P95=${rep.latencyMs.guardrailFastMc.p95}, M1 P95=${rep.latencyMs.modelM1Eval.p95}, leaves=${rep.latencyMs.meanLeavesEvaluated})`,
     );
     console.log(
-      `  Disagreement vs A2: ${rep.disagreementCount}/${rep.decisionsTotal} (${rep.disagreementRatePct}%) | Guardrail evals=${rep.guardrail.evaluatedDecisions}, blockedCands=${rep.guardrail.blockedCandidatesTotal}, reverted=${rep.guardrail.revertedToPi0Count} | H1=${rep.h1Invariance.violations}/${rep.h1Invariance.checked} (maxDiff=${rep.h1Invariance.maxValueDiff})`,
+      `  Disagreement vs A2: ${rep.disagreementCount}/${rep.decisionsTotal} (${rep.disagreementRatePct}%) | Guardrail evals=${rep.guardrail.evaluatedDecisions}, blockedCands=${rep.guardrail.blockedCandidatesTotal}, reverted=${rep.guardrail.revertedToPi0Count} | DomainGuard blocked=${rep.domainGuard.blockedCandidatesTotal} ${JSON.stringify(rep.domainGuard.reasons)} | Forbidden=${JSON.stringify(rep.domainGuard.forbiddenOverrideCounts)} | H1=${rep.h1Invariance.violations}/${rep.h1Invariance.checked} (maxDiff=${rep.h1Invariance.maxValueDiff})`,
     );
     console.log('  Top transitions:', rep.transitionMatrix);
   }

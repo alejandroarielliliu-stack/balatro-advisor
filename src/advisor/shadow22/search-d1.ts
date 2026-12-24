@@ -84,6 +84,19 @@ const STOCHASTIC_TAROTS: ReadonlySet<string> = new Set([
 ]);
 const OVERSTOCK_VOUCHERS: ReadonlySet<string> = new Set(['v_overstock_norm', 'v_overstock_plus']);
 const GLYPH_VOUCHERS: ReadonlySet<string> = new Set(['v_hieroglyph', 'v_petroglyph']);
+/** Vouchers with confirmed negative causal CRN effect in crn-dataset-v2 (`-0.71` to `-7.54 pp`)
+ * where observational `voucherPowerNorm` confounding causes M1 to over-buy. */
+export const SHADOW22_NEGATIVE_CRN_VOUCHERS: ReadonlySet<string> = new Set([
+  'v_planet_merchant',
+  'v_tarot_merchant',
+  'v_magic_trick',
+]);
+
+export type DomainGuardBlockReason =
+  | 'standalone_sell_override_disabled'
+  | 'v_blank_locked_tier2'
+  | 'negative_crn_voucher_override'
+  | 'madness_white_stake_unprotected';
 
 const factVal = <T>(fact: Fact<T> | undefined): T | undefined => (fact?.status === 'known' ? fact.value : undefined);
 const known = <T>(value: T): Fact<T> => ({ status: 'known', source: 'manual', value });
@@ -91,10 +104,12 @@ const known = <T>(value: T): Fact<T> => ({ status: 'known', source: 'manual', va
 export interface ShopVisitHistory {
   /** Number of actions remaining in this shop visit (`swap_joker` costs 2, others cost 1; `hold` exits). */
   readonly remainingShopSteps?: number | undefined;
-  /** Previously executed `(valueStateHash|actionCanonicalKey)` signatures inside this visit. */
+  /** Previously executed `(cycleStateHash|actionCanonicalKey)` signatures inside this visit (step-count-free). */
   readonly seenStateActionKeys?: ReadonlySet<string> | undefined;
   /** Canonical joker catalogIds sold earlier in this same shop visit (prevents sell/buy-back cycles). */
   readonly soldJokerCatalogIds?: ReadonlySet<string> | undefined;
+  /** Canonical joker catalogIds bought earlier in this same shop visit (prevents buy/sell-back cycles). */
+  readonly boughtJokerCatalogIds?: ReadonlySet<string> | undefined;
   /** Number of rerolls already performed during this shop visit. */
   readonly rerollsInVisit?: number | undefined;
 }
@@ -112,6 +127,11 @@ export interface Shadow22DpOptions {
   readonly rejectNegativeBuyWhenFull?: boolean | undefined;
   /** Reject `buy_use_*` / `buy_consumable` when consumable tray is full (BalatroBot `buy.lua` contract; default `true`). */
   readonly rejectConsumableBuyWhenTrayFull?: boolean | undefined;
+  /** Allow `shadow-2.2-dp` to override `π₀` with standalone `sell_joker` (default `false`: 0 examples in crn-dataset-v2). */
+  readonly allowStandaloneSellOverride?: boolean | undefined;
+  /** Authoritative visible Ante / next-blind target (closes `advice.mjs` Hieroglyph Ante skew without touching A0/A2). */
+  readonly visibleAnte?: number | undefined;
+  readonly visibleNextBlindTarget?: number | undefined;
   /** Authoritative boss override (e.g. `Hieroglyph + The Serpent`). */
   readonly visibleBossId?: string | undefined;
   readonly visibleBossTarget?: number | undefined;
@@ -131,7 +151,21 @@ export interface Shadow22DpCandidateEval {
   readonly legalOk: boolean;
   readonly loopBlocked: boolean;
   readonly loopBlockReason: string | null;
+  readonly domainGuardBlocked: boolean;
+  readonly domainGuardReason: DomainGuardBlockReason | null;
   readonly guardrail: GuardrailEvaluation | null;
+}
+
+export interface Shadow22DpDomainGuardSummary {
+  readonly blockedCount: number;
+  readonly reasons: Readonly<Record<string, number>>;
+  readonly blockedCandidates: readonly {
+    readonly actionId: string;
+    readonly kind: CandidateAction['kind'];
+    readonly value: number;
+    readonly deltaVsPi0: number;
+    readonly reason: DomainGuardBlockReason;
+  }[];
 }
 
 export interface Shadow22DpGuardrailSummary {
@@ -178,6 +212,7 @@ export interface Shadow22DpAssessment {
   readonly stochasticSamplesM: number;
   readonly visitStateActionKey: string;
   readonly guardrail: Shadow22DpGuardrailSummary;
+  readonly domainGuard: Shadow22DpDomainGuardSummary;
   readonly candidates: readonly Shadow22DpCandidateEval[];
   readonly timing: Shadow22DpTiming;
   readonly pi0Assessment: SelectiveShopAssessment;
@@ -282,7 +317,15 @@ export function buildCanonicalActionKey(
   return `${a.kind}:${cat}:$${a.price}`;
 }
 
-function isStochasticCandidate(state: GameStateV02, cand: GeneratedShopCandidate): boolean {
+function isGlyphVoucherCandidate(state: GameStateV02, cand: GeneratedShopCandidate): boolean {
+  if (cand.action.kind !== 'buy_voucher') return false;
+  const shop = factVal(state.observed.shop);
+  const vo = shop?.voucherOffers?.find(v => v.offerId === cand.action.offerId);
+  const vid = vo?.catalogId ?? cand.action.metadata.catalogId ?? '';
+  return GLYPH_VOUCHERS.has(vid);
+}
+
+function isStochasticCandidate(state: GameStateV02, cand: GeneratedShopCandidate, visibleAnte?: number): boolean {
   const kind = cand.action.kind;
   if (kind === 'reroll' || kind === 'open_pack') return true;
   if (kind === 'buy_use_tarot') {
@@ -295,7 +338,7 @@ function isStochasticCandidate(state: GameStateV02, cand: GeneratedShopCandidate
     const vid = vo?.catalogId ?? cand.action.metadata.catalogId ?? '';
     if (OVERSTOCK_VOUCHERS.has(vid)) return true;
     if (GLYPH_VOUCHERS.has(vid)) {
-      const curAnte = factVal(state.observed.nextBlind)?.ante ?? 1;
+      const curAnte = visibleAnte ?? factVal(state.observed.nextBlind)?.ante ?? 1;
       const curBoss = factVal(state.observed.visibleBoss)?.bossId;
       const bossId = curBoss?.status === 'known' ? curBoss.value : 'none';
       if (curAnte > 1 && bossId !== 'none') {
@@ -307,11 +350,56 @@ function isStochasticCandidate(state: GameStateV02, cand: GeneratedShopCandidate
   return false;
 }
 
+function evaluateDomainOverrideGuard(
+  state: GameStateV02,
+  cand: GeneratedShopCandidate,
+  opts: {
+    readonly isPi0: boolean;
+    readonly unlockProfile: UnlockProfile;
+    readonly allowStandaloneSellOverride: boolean;
+  },
+): DomainGuardBlockReason | null {
+  if (opts.isPi0) return null;
+  const a = cand.action;
+  if (a.kind === 'sell_joker' && !opts.allowStandaloneSellOverride) {
+    return 'standalone_sell_override_disabled';
+  }
+  if (a.kind === 'buy_voucher') {
+    const shop = factVal(state.observed.shop);
+    const vo = shop?.voucherOffers?.find(v => v.offerId === a.offerId);
+    const vid = vo?.catalogId ?? a.metadata.catalogId ?? '';
+    if (vid === 'v_blank' && opts.unlockProfile === 'initially_unlocked') {
+      return 'v_blank_locked_tier2';
+    }
+    if (SHADOW22_NEGATIVE_CRN_VOUCHERS.has(vid)) {
+      return 'negative_crn_voucher_override';
+    }
+  }
+  if (a.kind === 'buy_joker' || a.kind === 'swap_joker') {
+    const boughtCat = normalizeCanonicalJokerId(cand.boughtJokerCatalogId ?? a.metadata.catalogId ?? '');
+    if (boughtCat === 'madness') {
+      const stakeId = String(factVal(state.observed.stakeId) ?? 'white').toLowerCase();
+      if (stakeId === 'white') {
+        const owned = factVal(state.observed.jokers) ?? [];
+        const remaining = a.kind === 'swap_joker'
+          ? owned.filter(j => j.instanceId !== a.sellInstanceId)
+          : owned;
+        const hasVulnerable = remaining.some(j => !(factVal(j.stickers) ?? []).includes('eternal'));
+        if (hasVulnerable) {
+          return 'madness_white_stake_unprotected';
+        }
+      }
+    }
+  }
+  return null;
+}
+
 function applyDeterministicShopTransition(
   state: GameStateV02,
   cand: GeneratedShopCandidate,
   poolCtx: Shadow22PoolContext,
   fallbackStream: PoolStream,
+  visibleAnte?: number,
 ): { readonly ok: boolean; readonly postState: GameStateV02 | null; readonly phase: 'SHOP' | 'EXIT' } {
   const a = cand.action;
   if (a.kind === 'hold') {
@@ -346,7 +434,7 @@ function applyDeterministicShopTransition(
     const vo = shop?.voucherOffers?.find(v => v.offerId === a.offerId);
     const vid = vo?.catalogId ?? a.metadata.catalogId ?? '';
     if (GLYPH_VOUCHERS.has(vid)) {
-      const post = applyGlyphVoucherState(state, a.offerId, vid, null);
+      const post = applyGlyphVoucherState(state, a.offerId, vid, null, visibleAnte);
       return post ? { ok: true, postState: post, phase: 'SHOP' } : { ok: false, postState: null, phase: 'SHOP' };
     }
     const proj = cand.projectedState;
@@ -428,6 +516,7 @@ function applyGlyphVoucherState(
   offerId: string,
   voucherId: string,
   rerolledBossId: string | null,
+  visibleAnte?: number,
 ): GameStateV02 | null {
   const next = cloneStateSharingDeck(state);
   const shop = factVal(next.observed.shop);
@@ -457,7 +546,7 @@ function applyGlyphVoucherState(
   const deckId = factVal(next.observed.deckId) ?? 'blue';
   const stakeId = factVal(next.observed.stakeId) ?? 'white';
   if (nb) {
-    const newAnte = Math.max(1, nb.ante - 1);
+    const newAnte = Math.max(1, (visibleAnte ?? nb.ante) - 1);
     const bossId = rerolledBossId ?? (vb?.bossId.status === 'known' ? vb.bossId.value : 'none');
     const nbReq = blindRequirement(newAnte, nb.kind, nb.kind === 'boss' ? bossId : 'none', deckId, stakeId);
     const vbReq = blindRequirement(newAnte, 'boss', bossId, deckId, stakeId);
@@ -488,6 +577,7 @@ function sampleOneStochasticPostState(
   poolCtx: Shadow22PoolContext,
   stream: PoolStream,
   sampleIdx: number,
+  visibleAnte?: number,
 ): GameStateV02 | null {
   const a = cand.action;
 
@@ -560,15 +650,15 @@ function sampleOneStochasticPostState(
       return next;
     }
     if (GLYPH_VOUCHERS.has(vid)) {
-      const curAnte = factVal(state.observed.nextBlind)?.ante ?? 1;
+      const curAnte = visibleAnte ?? factVal(state.observed.nextBlind)?.ante ?? 1;
       const legal = eligibleBossesForAnte(Math.max(1, curAnte - 1), []);
       const newBoss = legal.length ? stream.pickUniform(legal).id : 'the_house';
-      return applyGlyphVoucherState(state, a.offerId, vid, newBoss);
+      return applyGlyphVoucherState(state, a.offerId, vid, newBoss, visibleAnte);
     }
   }
 
   if (a.kind === 'buy_use_tarot' && a.offerId) {
-    const det = applyDeterministicShopTransition(state, cand, poolCtx, stream);
+    const det = applyDeterministicShopTransition(state, cand, poolCtx, stream, visibleAnte);
     return det.ok ? det.postState : null;
   }
 
@@ -645,6 +735,7 @@ export function assessShopShadow22Dp(
   const remainingShopSteps = visit.remainingShopSteps ?? 10;
   const rejectNegativeBuyWhenFull = options.rejectNegativeBuyWhenFull ?? true;
   const rejectConsumableBuyWhenTrayFull = options.rejectConsumableBuyWhenTrayFull ?? true;
+  const allowStandaloneSellOverride = options.allowStandaloneSellOverride ?? false;
 
   // 1. Obtain frozen π₀ (`A2`) assessment & legal shop candidates
   const pi0Started = performance.now();
@@ -665,14 +756,17 @@ export function assessShopShadow22Dp(
   const pi0Ms = Number((performance.now() - pi0Started).toFixed(3));
 
   const searchStarted = performance.now();
-  const searchDeadlineMs = startedAll + budgetMs;
+  // Measure d=1 search budget from the start of d=1 (not including upstream π₀ selective-sim time)
+  // so thermal/2-port load spikes in π₀ never truncate stochastic d=1 rollouts down to m=1.
+  const searchDeadlineMs = searchStarted + budgetMs;
 
   const poolCtx: Shadow22PoolContext = {
     unlockProfile,
     grosMichelExtinct: Boolean(options.grosMichelExtinct),
   };
   const poolHash = canonicalPublicPoolHash(state, poolCtx);
-  const valueStateHash = canonicalValueStateHash(state, { ...poolCtx, remainingShopSteps });
+  // Step-count-free canonical state hash for multi-step visit cycle detection (`remainingShopSteps` intentionally omitted!)
+  const cycleStateHash = canonicalValueStateHash(state, poolCtx);
   const ownedJokers = factVal(state.observed.jokers) ?? [];
   const jctxRoot = factVal(state.observed.jokerContext);
   const consTrayItems = factVal(jctxRoot?.consumables) ?? [];
@@ -682,7 +776,7 @@ export function assessShopShadow22Dp(
   const maxRerolls = hasFlashCard ? SHADOW22_DP_FLASH_MAX_REROLLS_PER_VISIT : SHADOW22_DP_DEFAULT_MAX_REROLLS_PER_VISIT;
   const rerollsInVisit = visit.rerollsInVisit ?? 0;
 
-  const ante = factVal(state.observed.nextBlind)?.ante ?? 1;
+  const ante = options.visibleAnte ?? factVal(state.observed.nextBlind)?.ante ?? 1;
 
   // Assign strictly ID-free, shop-order-invariant canonical keys (sorting identical offers deterministically)
   const withBaseKey = pi0Assessment.ranked.map(entry => ({
@@ -716,10 +810,10 @@ export function assessShopShadow22Dp(
   const evalOrder = [...prepared].sort((a, b) => {
     const aPrio = a.entry.candidate.action.actionId === pi0ActionId ? 0
       : a.entry.candidate.action.kind === 'hold' ? 1
-      : isStochasticCandidate(state, a.entry.candidate) ? 3 : 2;
+      : isStochasticCandidate(state, a.entry.candidate, options.visibleAnte) ? 3 : 2;
     const bPrio = b.entry.candidate.action.actionId === pi0ActionId ? 0
       : b.entry.candidate.action.kind === 'hold' ? 1
-      : isStochasticCandidate(state, b.entry.candidate) ? 3 : 2;
+      : isStochasticCandidate(state, b.entry.candidate, options.visibleAnte) ? 3 : 2;
     return (aPrio - bPrio) || (b.entry.score - a.entry.score);
   });
 
@@ -729,13 +823,20 @@ export function assessShopShadow22Dp(
   const sampledStatesByActionId = new Map<string, GameStateV02[]>();
   const postStateByActionId = new Map<string, GameStateV02>();
 
-  const evalLeafValue = (postState: GameStateV02, phase: 'SHOP' | 'EXIT', nextRemSteps: number): number => {
+  const evalLeafValue = (
+    postState: GameStateV02,
+    phase: 'SHOP' | 'EXIT',
+    nextRemSteps: number,
+    preservePostBlindFacts = false,
+  ): number => {
     const t0 = performance.now();
     const pub = projectPublicDecisionStateFromGameState(postState, {
       phase,
       remainingShopSteps: phase === 'EXIT' ? 0 : nextRemSteps,
-      visibleBossId: options.visibleBossId,
-      visibleBossTarget: options.visibleBossTarget,
+      ...(!preservePostBlindFacts && options.visibleAnte !== undefined ? { visibleAnte: options.visibleAnte } : {}),
+      ...(!preservePostBlindFacts && options.visibleNextBlindTarget !== undefined ? { visibleNextBlindTarget: options.visibleNextBlindTarget } : {}),
+      ...(!preservePostBlindFacts && options.visibleBossId !== undefined ? { visibleBossId: options.visibleBossId } : {}),
+      ...(!preservePostBlindFacts && options.visibleBossTarget !== undefined ? { visibleBossTarget: options.visibleBossTarget } : {}),
       grosMichelExtinct: options.grosMichelExtinct,
     });
     const pred = predictShadow22Value(pub, model);
@@ -750,11 +851,14 @@ export function assessShopShadow22Dp(
     phase: 'SHOP' | 'EXIT';
     isPi0: boolean;
     isStochastic: boolean;
+    isGlyphVoucher: boolean;
     samplesUsed: number;
     value: number;
     legalOk: boolean;
     loopBlocked: boolean;
     loopBlockReason: string | null;
+    domainGuardBlocked: boolean;
+    domainGuardReason: DomainGuardBlockReason | null;
   }[] = [];
 
   for (const { entry, canonicalActionKey } of evalOrder) {
@@ -799,10 +903,11 @@ export function assessShopShadow22Dp(
       }
     }
 
-    // Anti-cycle check: never re-buy a joker catalogId sold earlier in the same shop visit,
-    // never exceed visit reroll cap, and never repeat an identical (stateHash|actionKey) pair.
+    // Anti-cycle check: never re-buy a joker sold earlier in this visit, never sell/swap-out a joker
+    // bought earlier in this visit, never exceed visit reroll cap, and never repeat an identical
+    // step-count-free `(cycleStateHash|actionKey)` pair.
     if (legalOk && !loopBlocked && a.kind !== 'hold') {
-      const stateActionKey = `${valueStateHash}|${canonicalActionKey}`;
+      const stateActionKey = `${cycleStateHash}|${canonicalActionKey}`;
       if (visit.seenStateActionKeys?.has(stateActionKey)) {
         loopBlocked = true;
         loopBlockReason = 'repeat_state_action_loop';
@@ -816,7 +921,23 @@ export function assessShopShadow22Dp(
           loopBlockReason = 'rebuy_sold_joker_cycle';
         }
       }
+      if (!loopBlocked && (a.kind === 'sell_joker' || a.kind === 'swap_joker') && visit.boughtJokerCatalogIds?.size) {
+        const soldJ = ownedJokers.find(j => j.instanceId === a.sellInstanceId);
+        const soldCat = normalizeCanonicalJokerId(cand.soldJokerCatalogId ?? soldJ?.catalogId ?? '');
+        if (soldCat && visit.boughtJokerCatalogIds.has(soldCat)) {
+          loopBlocked = true;
+          loopBlockReason = 'sell_bought_joker_cycle';
+        }
+      }
     }
+
+    const isGlyphVoucher = isGlyphVoucherCandidate(state, cand);
+    const domainGuardReason = evaluateDomainOverrideGuard(state, cand, {
+      isPi0,
+      unlockProfile,
+      allowStandaloneSellOverride,
+    });
+    const domainGuardBlocked = domainGuardReason !== null;
 
     if (!legalOk) {
       rawEvals.push({
@@ -825,22 +946,25 @@ export function assessShopShadow22Dp(
         phase: a.kind === 'hold' ? 'EXIT' : 'SHOP',
         isPi0,
         isStochastic: false,
+        isGlyphVoucher,
         samplesUsed: 0,
         value: -1,
         legalOk: false,
         loopBlocked,
         loopBlockReason,
+        domainGuardBlocked,
+        domainGuardReason,
       });
       continue;
     }
 
     const stepCost = a.kind === 'swap_joker' ? 2 : 1;
     const nextRem = a.kind === 'hold' ? 0 : Math.max(0, remainingShopSteps - stepCost);
-    const stochastic = isStochasticCandidate(state, cand);
+    const stochastic = isStochasticCandidate(state, cand, options.visibleAnte);
 
     if (!stochastic) {
       const detStream = createPoolStream(SHADOW22_SEARCH_D1_SCOPE, poolHash, canonicalActionKey, 0);
-      const trans = applyDeterministicShopTransition(state, cand, poolCtx, detStream);
+      const trans = applyDeterministicShopTransition(state, cand, poolCtx, detStream, options.visibleAnte);
       if (!trans.ok || !trans.postState) {
         rawEvals.push({
           entry,
@@ -848,27 +972,33 @@ export function assessShopShadow22Dp(
           phase: trans.phase,
           isPi0,
           isStochastic: false,
+          isGlyphVoucher,
           samplesUsed: 0,
           value: -1,
           legalOk: false,
           loopBlocked,
           loopBlockReason,
+          domainGuardBlocked,
+          domainGuardReason,
         });
         continue;
       }
       postStateByActionId.set(a.actionId, trans.postState);
-      const val = evalLeafValue(trans.postState, trans.phase, nextRem);
+      const val = evalLeafValue(trans.postState, trans.phase, nextRem, isGlyphVoucher);
       rawEvals.push({
         entry,
         canonicalActionKey,
         phase: trans.phase,
         isPi0,
         isStochastic: false,
+        isGlyphVoucher,
         samplesUsed: 1,
         value: val,
         legalOk: true,
         loopBlocked,
         loopBlockReason,
+        domainGuardBlocked,
+        domainGuardReason,
       });
     } else {
       // Stochastic d=1 rollout under strictly isolated `SHADOW22_SEARCH_D1_SCOPE`
@@ -881,10 +1011,10 @@ export function assessShopShadow22Dp(
           break;
         }
         const stream = createPoolStream(SHADOW22_SEARCH_D1_SCOPE, poolHash, canonicalActionKey, m);
-        const post = sampleOneStochasticPostState(state, cand, poolCtx, stream, m);
+        const post = sampleOneStochasticPostState(state, cand, poolCtx, stream, m, options.visibleAnte);
         if (!post) continue;
         samplesList.push(post);
-        sumVal += evalLeafValue(post, 'SHOP', nextRem);
+        sumVal += evalLeafValue(post, 'SHOP', nextRem, isGlyphVoucher);
         used++;
       }
       if (used === 0) {
@@ -894,11 +1024,14 @@ export function assessShopShadow22Dp(
           phase: 'SHOP',
           isPi0,
           isStochastic: true,
+          isGlyphVoucher,
           samplesUsed: 0,
           value: -1,
           legalOk: false,
           loopBlocked,
           loopBlockReason,
+          domainGuardBlocked,
+          domainGuardReason,
         });
         continue;
       }
@@ -909,11 +1042,14 @@ export function assessShopShadow22Dp(
         phase: 'SHOP',
         isPi0,
         isStochastic: true,
+        isGlyphVoucher,
         samplesUsed: used,
         value: sumVal / used,
         legalOk: true,
         loopBlocked,
         loopBlockReason,
+        domainGuardBlocked,
+        domainGuardReason,
       });
     }
   }
@@ -953,6 +1089,8 @@ export function assessShopShadow22Dp(
 
   const guardrailByActionId = new Map<string, GuardrailEvaluation>();
   const blockedCandidates: Shadow22DpGuardrailSummary['blockedCandidates'][number][] = [];
+  const domainGuardBlockedCandidates: Shadow22DpDomainGuardSummary['blockedCandidates'][number][] = [];
+  const domainGuardReasons: Record<string, number> = {};
   let guardrailEvaluatedCount = 0;
   let chosenEval = pi0Eval;
 
@@ -969,10 +1107,25 @@ export function assessShopShadow22Dp(
       break;
     }
 
+    if (item.domainGuardBlocked && item.domainGuardReason) {
+      const a = item.entry.candidate.action;
+      domainGuardReasons[item.domainGuardReason] = (domainGuardReasons[item.domainGuardReason] ?? 0) + 1;
+      domainGuardBlockedCandidates.push({
+        actionId: a.actionId,
+        kind: a.kind,
+        value: Number(item.value.toFixed(6)),
+        deltaVsPi0: Number(delta.toFixed(6)),
+        reason: item.domainGuardReason,
+      });
+      continue;
+    }
+
     const baseWin = ensureBaseFastMc();
     const a = item.entry.candidate.action;
     let candWin: number | null;
-    if (simulatedSet.has(a.actionId) && simById?.has(a.actionId)) {
+    // Never reuse selective-sim Fast-MC for GLYPH_VOUCHERS (candidate-generator does not decrement Ante/target)
+    // or stochastic actions (must evaluate on postStateByActionId / sampledStatesByActionId).
+    if (!item.isStochastic && !item.isGlyphVoucher && simulatedSet.has(a.actionId) && simById?.has(a.actionId)) {
       candWin = simById.get(a.actionId)!.candidateWinRate;
     } else if (isActionTacticallyInvariantForFastMc(state, a)) {
       candWin = baseWin;
@@ -1050,6 +1203,12 @@ export function assessShopShadow22Dp(
     blockedCandidates,
   };
 
+  const domainGuardSummary: Shadow22DpDomainGuardSummary = {
+    blockedCount: domainGuardBlockedCandidates.length,
+    reasons: domainGuardReasons,
+    blockedCandidates: domainGuardBlockedCandidates,
+  };
+
   const candidatesOut: Shadow22DpCandidateEval[] = rankedEvals.map(item => ({
     action: item.entry.candidate.action,
     canonicalActionKey: item.canonicalActionKey,
@@ -1063,6 +1222,8 @@ export function assessShopShadow22Dp(
     legalOk: item.legalOk,
     loopBlocked: item.loopBlocked,
     loopBlockReason: item.loopBlockReason,
+    domainGuardBlocked: item.domainGuardBlocked,
+    domainGuardReason: item.domainGuardReason,
     guardrail: guardrailByActionId.get(item.entry.candidate.action.actionId) ?? null,
   }));
 
@@ -1095,8 +1256,9 @@ export function assessShopShadow22Dp(
     switchedFromPi0,
     marginTau,
     stochasticSamplesM,
-    visitStateActionKey: `${valueStateHash}|${chosenEval.canonicalActionKey}`,
+    visitStateActionKey: `${cycleStateHash}|${chosenEval.canonicalActionKey}`,
     guardrail: guardrailSummary,
+    domainGuard: domainGuardSummary,
     candidates: candidatesOut,
     timing: {
       totalMs,

@@ -418,14 +418,24 @@ export async function executeStructuredSwap({ mapped, title, execStep, getVisibl
  * v1.5.2 buy.lua:134 also rejects legal NEGATIVE jokers when joker slots are full.
  * Re-consult once without the API-blocked offer so sweeps continue cleanly while
  * logging the original Advisor recommendation separately. */
-export async function consultSweepShop(advisor, visible, tracker, exploreContext = undefined) {
-  const consultOpts = exploreContext ? { exploreContext } : undefined;
+export async function consultSweepShop(advisor, visible, tracker, exploreContext = undefined, dpVisitHistory = undefined) {
+  const consultOpts = (exploreContext || dpVisitHistory)
+    ? {
+        ...(exploreContext ? { exploreContext } : {}),
+        ...(dpVisitHistory ? { dpVisitHistory } : {}),
+      }
+    : undefined;
   const advice = await advisor.consult(visible, tracker, consultOpts);
   const action = advice.action;
   if (advice.status !== 'ready') {
     return { advice, blocked: null, blockedBy: null };
   }
-  const retryOpts = exploreContext ? { exploreContext: { ...exploreContext, disabled: true } } : undefined;
+  const retryOpts = (exploreContext || dpVisitHistory)
+    ? {
+        ...(exploreContext ? { exploreContext: { ...exploreContext, disabled: true } } : {}),
+        ...(dpVisitHistory ? { dpVisitHistory } : {}),
+      }
+    : undefined;
   if (action?.method === 'swap' && action.sell && action.buy) {
     const pre = validateVisibleSwapPreSell(visible, action.sell.id, action.buy.id);
     if (!pre.ok && pre.code === 'executor_negative_full_slot') {
@@ -822,6 +832,12 @@ async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stake, outD
   let lastConsRound = -1;
   let verdantSellAttemptedRound = -1;
   let seenShopAdvice = new Set();
+  let dpVisitState = {
+    seenStateActionKeys: new Set(),
+    soldJokerCatalogIds: new Set(),
+    boughtJokerCatalogIds: new Set(),
+    rerollsInVisit: 0,
+  };
   let skipTagPackActive = false;
   let mouthLock;
   let lastRearrangeSig = '';
@@ -876,6 +892,12 @@ async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stake, outD
       visitExploredCount = 0;
       shopConsUses = 0;
       seenShopAdvice = new Set();
+      dpVisitState = {
+        seenStateActionKeys: new Set(),
+        soldJokerCatalogIds: new Set(),
+        boughtJokerCatalogIds: new Set(),
+        rerollsInVisit: 0,
+      };
       const blind = currentBlind(vis);
       const kind = blind?.[0];
       if (kind === 'boss') {
@@ -988,7 +1010,16 @@ async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stake, outD
             remainingShopSteps: remainingShopStepsNow,
           }
         : undefined;
-      const { advice, blocked, blockedBy } = await consultSweepShop(advisor, vis, tracker, exploreContext);
+      const dpVisitHistory = advisor.policy === 'shadow-2.2-dp'
+        ? {
+            remainingShopSteps: remainingShopStepsNow,
+            seenStateActionKeys: [...dpVisitState.seenStateActionKeys],
+            soldJokerCatalogIds: [...dpVisitState.soldJokerCatalogIds],
+            boughtJokerCatalogIds: [...dpVisitState.boughtJokerCatalogIds],
+            rerollsInVisit: dpVisitState.rerollsInVisit,
+          }
+        : undefined;
+      const { advice, blocked, blockedBy } = await consultSweepShop(advisor, vis, tracker, exploreContext, dpVisitHistory);
       if (blocked) {
         decisions.push({ step, phase: 'SHOP', ante: vis.ante_num, action: blocked.action, status: blocked.status, money: vis.money });
         if (blockedBy === 'api_negative_full_slot') {
@@ -1090,6 +1121,13 @@ async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stake, outD
         continue;
       }
       if (mapped.method === 'swap') {
+        if (advisor.policy === 'shadow-2.2-dp') {
+          if (advice.advice?.shadow?.visitStateActionKey) dpVisitState.seenStateActionKeys.add(advice.advice.shadow.visitStateActionKey);
+          const soldCat = normalizeCanonicalJokerId(mapped.sell.catalogId ?? vis.jokers?.cards?.[mapped.sell.joker]?.key ?? '');
+          const boughtCat = normalizeCanonicalJokerId(mapped.buy.catalogId ?? vis.shop?.cards?.[mapped.buy.card]?.key ?? '');
+          if (soldCat) dpVisitState.soldJokerCatalogIds.add(soldCat);
+          if (boughtCat) dpVisitState.boughtJokerCatalogIds.add(boughtCat);
+        }
         await executeStructuredSwap({
           mapped,
           title,
@@ -1104,6 +1142,22 @@ async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stake, outD
         });
         shopSteps++;
         continue;
+      }
+      if (advisor.policy === 'shadow-2.2-dp') {
+        if (advice.advice?.shadow?.visitStateActionKey) dpVisitState.seenStateActionKeys.add(advice.advice.shadow.visitStateActionKey);
+        if (mapped.method === 'reroll') dpVisitState.rerollsInVisit++;
+        if (mapped.method === 'sell' && Number.isSafeInteger(mapped.params?.joker)) {
+          const soldKey = vis.jokers?.cards?.[mapped.params.joker]?.key ?? '';
+          const soldCat = normalizeCanonicalJokerId(soldKey);
+          if (soldCat) dpVisitState.soldJokerCatalogIds.add(soldCat);
+        }
+        if (mapped.method === 'buy' && Number.isSafeInteger(mapped.params?.card)) {
+          const boughtCard = vis.shop?.cards?.[mapped.params.card];
+          if (boughtCard?.set === 'JOKER') {
+            const boughtCat = normalizeCanonicalJokerId(boughtCard.key ?? '');
+            if (boughtCat) dpVisitState.boughtJokerCatalogIds.add(boughtCat);
+          }
+        }
       }
       const beforeConsIds = new Set((vis.consumables?.cards ?? []).map(c => c.id));
       await execStep({ method: mapped.method, params: mapped.params, reason: resolvedViaSurplus ? `Sweep desempate compare (${resolvedViaSurplus}).` : `Sweep Advisor: ${title || advice.action?.kind}.` }, 'sweep_policy');
@@ -1163,12 +1217,14 @@ export function parseSweepArgs(args = process.argv.slice(2)) {
       'phase-a': { type: 'string' },
       'recover-counters': { type: 'boolean' },
       'structured-swaps': { type: 'boolean' },
+      'dp-tau': { type: 'string' },
+      'dp-samples-m': { type: 'string' },
       'max-actions': { type: 'string' },
       resume: { type: 'boolean' },
     },
   });
   if (!values.output || (!values.lote && !values.seeds)) {
-    throw new Error('Uso: node audit/live-policy/sweep.mjs --output <dir> (--lote <lote.json> | --seeds S1,S2,...) [--port 12346] [--policy utility-2.1-mc|utility-2.1-bt|legacy-1.9|shadow-2.2] [--phase-a A0|A1|A2|A2-cal] [--epsilon 0] [--explore-mode none|targeted] [--deck BLUE] [--stake WHITE] [--max-actions 600] [--resume]');
+    throw new Error('Uso: node audit/live-policy/sweep.mjs --output <dir> (--lote <lote.json> | --seeds S1,S2,...) [--port 12346] [--policy utility-2.1-mc|utility-2.1-bt|legacy-1.9|shadow-2.2|shadow-2.2-dp] [--dp-tau 0.04] [--dp-samples-m 6] [--phase-a A0|A1|A2|A2-cal] [--epsilon 0] [--explore-mode none|targeted] [--deck BLUE] [--stake WHITE] [--max-actions 600] [--resume]');
   }
   const epsilon = values.epsilon ? Number(values.epsilon) : 0;
   if (!Number.isFinite(epsilon) || epsilon < 0 || epsilon > 0.5) {
@@ -1178,12 +1234,26 @@ export function parseSweepArgs(args = process.argv.slice(2)) {
   if (exploreMode !== 'none' && epsilon > 0) {
     throw new Error('No se puede combinar --explore-mode targeted con --epsilon > 0.');
   }
-  const phaseA = resolvePhaseAConfig({
-    arm: values['phase-a'],
-    recoverCounters: values['recover-counters'],
-    structuredSwaps: values['structured-swaps'],
-  });
-  return { ...values, port: parsePort(values.port), policy: values.policy ?? 'utility-2.1-mc', epsilon, exploreMode, phaseA };
+  const dpMarginTau = values['dp-tau'] !== undefined ? Number(values['dp-tau']) : undefined;
+  if (dpMarginTau !== undefined && (!Number.isFinite(dpMarginTau) || dpMarginTau < 0 || dpMarginTau > 0.5)) {
+    throw new Error('--dp-tau debe estar entre 0 y 0.5.');
+  }
+  const dpStochasticM = values['dp-samples-m'] !== undefined ? Number(values['dp-samples-m']) : undefined;
+  if (dpStochasticM !== undefined && (!Number.isSafeInteger(dpStochasticM) || dpStochasticM < 1 || dpStochasticM > 32)) {
+    throw new Error('--dp-samples-m debe ser un entero entre 1 y 32.');
+  }
+  const policy = values.policy ?? 'utility-2.1-mc';
+  const hasExplicitPhaseA = values['phase-a'] !== undefined || values['recover-counters'] !== undefined || values['structured-swaps'] !== undefined;
+  const phaseA = resolvePhaseAConfig(
+    hasExplicitPhaseA
+      ? {
+          arm: values['phase-a'],
+          recoverCounters: values['recover-counters'],
+          structuredSwaps: values['structured-swaps'],
+        }
+      : (policy === 'shadow-2.2-dp' ? { arm: 'A2' } : {}),
+  );
+  return { ...values, port: parsePort(values.port), policy, dpMarginTau, dpStochasticM, epsilon, exploreMode, phaseA };
 }
 
 async function main() {
@@ -1208,7 +1278,10 @@ async function main() {
   const cfgPath = resolve(outDir, 'sweep-config.json');
   const batchConfig = {
     startedAt: new Date().toISOString(),
-    deck, stake, port, policy: values.policy, epsilon: values.epsilon, exploreMode: values.exploreMode, phaseA: values.phaseA, maxActions,
+    deck, stake, port, policy: values.policy,
+    ...(values.dpMarginTau !== undefined ? { dpMarginTau: values.dpMarginTau } : {}),
+    ...(values.dpStochasticM !== undefined ? { dpStochasticM: values.dpStochasticM } : {}),
+    epsilon: values.epsilon, exploreMode: values.exploreMode, phaseA: values.phaseA, maxActions,
     runs: runsSpec,
     version: versionManifest(),
   };
@@ -1231,7 +1304,14 @@ async function main() {
     if (!needsReset) return;
     try { resetToMenu(port); needsReset = false; } catch { /* best effort */ }
   };
-  const advisor = createLiveAdvisor({ policy: values.policy, epsilon: values.epsilon, exploreMode: values.exploreMode, phaseA: values.phaseA });
+  const advisor = createLiveAdvisor({
+    policy: values.policy,
+    ...(values.dpMarginTau !== undefined ? { dpMarginTau: values.dpMarginTau } : {}),
+    ...(values.dpStochasticM !== undefined ? { dpStochasticM: values.dpStochasticM } : {}),
+    epsilon: values.epsilon,
+    exploreMode: values.exploreMode,
+    phaseA: values.phaseA,
+  });
   const summaries = [];
   try {
     for (const spec of runsSpec) {

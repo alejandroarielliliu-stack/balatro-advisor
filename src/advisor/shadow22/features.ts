@@ -181,6 +181,16 @@ function canonicalInSet(id: string, set: ReadonlySet<string>): boolean {
 
 let SYNTHETIC_BASE_TEMPLATE: GameStateV02 | null = null;
 
+function deepFreeze<T>(obj: T): T {
+  if (obj && typeof obj === 'object' && !Object.isFrozen(obj)) {
+    Object.freeze(obj);
+    for (const val of Object.values(obj as Record<string, unknown>)) {
+      deepFreeze(val);
+    }
+  }
+  return obj;
+}
+
 function getSyntheticBaseTemplate(): GameStateV02 {
   if (SYNTHETIC_BASE_TEMPLATE) return SYNTHETIC_BASE_TEMPLATE;
   const base = createNewRun({
@@ -190,7 +200,7 @@ function getSyntheticBaseTemplate(): GameStateV02 {
     profileConfirmed: true,
   });
   if (!base.ok) throw new Error('Failed to create synthetic base state.');
-  SYNTHETIC_BASE_TEMPLATE = base.value;
+  SYNTHETIC_BASE_TEMPLATE = deepFreeze(base.value);
   return SYNTHETIC_BASE_TEMPLATE;
 }
 

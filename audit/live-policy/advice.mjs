@@ -2,10 +2,18 @@
 import { createHash } from 'node:crypto';
 import { isMainThread, parentPort, Worker } from 'node:worker_threads';
 import { ALL_JOKER_FACTS } from '../../dist/src/catalog/all-joker-facts.js';
+import { BOSS_CATALOG } from '../../dist/src/catalog/bosses.js';
 import { validateCurrentState } from '../../dist/src/state/validation.js';
 import { resolvePhaseAConfig } from '../../dist/src/advisor/shadow22/contract.js';
 import { reconcilePublicCounters } from '../../dist/src/advisor/shadow22/public-state.js';
 import { buildStructuredShopPlan } from '../../dist/src/advisor/shadow22/actions.js';
+import { SHADOW22_TARGET_UNLOCK_PROFILE } from '../../dist/src/advisor/shadow22/pool.js';
+import {
+  assessShopShadow22Dp,
+  SHADOW22_DP_DEFAULT_MARGIN_TAU,
+  SHADOW22_DP_DEFAULT_STOCHASTIC_M,
+  SHADOW22_DP_POLICY_VERSION,
+} from '../../dist/src/advisor/shadow22/search-d1.js';
 import { adaptVisibleState, projectBetweenRoundDeckMultiset } from '../../tools/playtest-visible-state.mjs';
 import { matchHandToDeckInstanceIds } from './deck-tracker.mjs';
 import { extractBalatroBotPublicCounters } from './public-counters-adapter.mjs';
@@ -21,6 +29,33 @@ const allowed = ['state','ante_num','round_num','won','money','deck','stake','ro
   'consumables','used_vouchers','blinds','shop','vouchers','packs','pack'];
 const handFields = ['chips','mult','level','played','played_this_round'];
 const blindKinds = ['small','big','boss'];
+const BOSS_BY_NAME_EN = new Map(BOSS_CATALOG.map(b => [b.nameEn.toLowerCase(), b.id]));
+
+function extractDpVisibleContext(visible, tracker) {
+  if (visible?.state !== 'SHOP') return null;
+  const origin = tracker?.lastCleared;
+  const nextKind = origin && blindKinds.includes(origin.kind)
+    ? blindKinds[(blindKinds.indexOf(origin.kind) + 1) % 3]
+    : currentBlind(visible);
+  const expectedAnte = origin && Number.isSafeInteger(origin.ante)
+    ? origin.ante + Number(origin.kind === 'boss')
+    : visible.ante_num;
+  const staleBossPanel = Boolean(
+    origin?.kind === 'boss'
+    && (visible.ante_num !== expectedAnte || !blindKinds.every(k => visible.blinds?.[k]?.status === 'UPCOMING')),
+  );
+  if (staleBossPanel) return null;
+  const bossName = String(visible.blinds?.boss?.name ?? '').trim().toLowerCase();
+  const visibleBossId = BOSS_BY_NAME_EN.get(bossName);
+  const bossScore = visible.blinds?.boss?.score;
+  const nextScore = nextKind ? visible.blinds?.[nextKind]?.score : undefined;
+  return {
+    ...(Number.isSafeInteger(visible.ante_num) ? { visibleAnte: visible.ante_num } : {}),
+    ...(Number.isFinite(nextScore) && nextScore > 0 ? { visibleNextBlindTarget: nextScore } : {}),
+    ...(visibleBossId ? { visibleBossId } : {}),
+    ...(Number.isFinite(bossScore) && bossScore > 0 ? { visibleBossTarget: bossScore } : {}),
+  };
+}
 
 export function visibleState(raw) {
   const result = Object.fromEntries(allowed.filter(key => raw[key] !== undefined)
@@ -244,12 +279,73 @@ async function workerLoop() {
   const { estimateBlindSurvival } = await import('../../dist/src/advisor/next-blind-survival.js');
   const shopEstimate = cachedRunEstimator();
   let shopCallSeq = 0;
-  parentPort.on('message',({state,watchdogMs,policyMode,epsilon,phaseA,exploreMode,exploreContext})=>{
+  parentPort.on('message',({state,watchdogMs,policyMode,epsilon,phaseA,exploreMode,exploreContext,dpOptions})=>{
     try {
       const resolvedPhaseA = resolvePhaseAConfig(phaseA);
       const resolvedExploreMode = resolveExploreMode(exploreContext?.disabled ? 'none' : exploreMode);
       if (state.phase==='shop') {
         shopCallSeq++;
+        if (policyMode === SHADOW22_DP_POLICY_VERSION) {
+          const vhRaw = dpOptions?.visitHistory ?? null;
+          const visitHistory = vhRaw
+            ? {
+                ...(Number.isSafeInteger(vhRaw.remainingShopSteps) ? { remainingShopSteps: vhRaw.remainingShopSteps } : {}),
+                ...(Array.isArray(vhRaw.seenStateActionKeys) ? { seenStateActionKeys: new Set(vhRaw.seenStateActionKeys) } : {}),
+                ...(Array.isArray(vhRaw.soldJokerCatalogIds) ? { soldJokerCatalogIds: new Set(vhRaw.soldJokerCatalogIds) } : {}),
+                ...(Array.isArray(vhRaw.boughtJokerCatalogIds) ? { boughtJokerCatalogIds: new Set(vhRaw.boughtJokerCatalogIds) } : {}),
+                ...(Number.isSafeInteger(vhRaw.rerollsInVisit) ? { rerollsInVisit: vhRaw.rerollsInVisit } : {}),
+              }
+            : undefined;
+          const dp = assessShopShadow22Dp(state, {
+            unlockProfile: SHADOW22_TARGET_UNLOCK_PROFILE,
+            marginTau: Number.isFinite(dpOptions?.marginTau) ? dpOptions.marginTau : SHADOW22_DP_DEFAULT_MARGIN_TAU,
+            stochasticSamplesM: Number.isSafeInteger(dpOptions?.stochasticSamplesM) && dpOptions.stochasticSamplesM > 0
+              ? dpOptions.stochasticSamplesM
+              : SHADOW22_DP_DEFAULT_STOCHASTIC_M,
+            ...(dpOptions?.visibleContext ?? {}),
+            ...(visitHistory ? { visitHistory } : {}),
+          });
+          const pi0Cand = dp.candidates.find(c => c.isPi0);
+          const advice = {
+            diagnosis: { priority: null, reason: dp.shop.reason, next: null, later: null, limitations: [] },
+            shop: dp.shop,
+            structuredPlan: dp.structuredPlan,
+            shadow: {
+              regime: dp.regime,
+              uncertainty: dp.pi0Assessment.uncertainty,
+              modelVersion: dp.modelVersion,
+              phaseA: resolvedPhaseA,
+              selectedActionKind: dp.selectedAction.kind,
+              pi0ActionKind: pi0Cand?.action.kind ?? dp.pi0Assessment.selectedAction.kind,
+              switchedFromPi0: dp.switchedFromPi0,
+              pi0Value: dp.pi0Value,
+              chosenValue: dp.chosenValue,
+              deltaValueOverPi0: dp.deltaValueOverPi0,
+              marginTau: dp.marginTau,
+              stochasticSamplesM: dp.stochasticSamplesM,
+              visitStateActionKey: dp.visitStateActionKey,
+              guardrail: dp.guardrail,
+              domainGuard: dp.domainGuard,
+              dpTiming: dp.timing,
+              exploredActionId: null,
+              selectiveSim: {
+                engine: 'fast-mc',
+                triggered: dp.pi0Assessment.selectiveSim.triggered,
+                simulatedCount: dp.pi0Assessment.selectiveSim.simulatedActionIds.length,
+                baseWinRate: dp.pi0Assessment.selectiveSim.baseWinRate,
+                elapsedMs: dp.pi0Assessment.selectiveSim.elapsedMs,
+                budgetExhausted: dp.pi0Assessment.selectiveSim.budgetExhausted,
+              },
+            },
+          };
+          parentPort.postMessage({
+            status: 'ready',
+            policy: SHADOW22_DP_POLICY_VERSION,
+            action: shopAction(state, dp.shop, dp.structuredPlan),
+            advice,
+          });
+          return;
+        }
         if (policyMode==='utility-2.1-mc' || policyMode==='utility-2.1-bt' || policyMode==='shadow-2.2' || policyMode==='shadow-2.0') {
           const is22 = policyMode==='shadow-2.2';
           const is21Mc = policyMode==='utility-2.1-mc';
@@ -389,13 +485,24 @@ export function createLiveAdvisor(options = {}) {
   if (exploreMode !== 'none' && epsilon > 0) {
     throw new Error('No se puede combinar exploreMode="targeted" con epsilon > 0.');
   }
-  const phaseA = resolvePhaseAConfig(
-    options.phaseA ?? (options.arm !== undefined || options.recoverCounters !== undefined || options.structuredSwaps !== undefined || options.shopCal2B !== undefined
-      ? { arm: options.arm, recoverCounters: options.recoverCounters, structuredSwaps: options.structuredSwaps, shopCal2B: options.shopCal2B }
-      : undefined),
+  const hasExplicitPhaseA = Boolean(
+    options.phaseA
+    || options.arm !== undefined
+    || options.recoverCounters !== undefined
+    || options.structuredSwaps !== undefined
+    || options.shopCal2B !== undefined,
   );
+  // Default remains A0 for all existing policies; shadow-2.2-dp requires A2 public counters & structured swaps.
+  const phaseA = resolvePhaseAConfig(
+    hasExplicitPhaseA
+      ? (options.phaseA ?? { arm: options.arm, recoverCounters: options.recoverCounters, structuredSwaps: options.structuredSwaps, shopCal2B: options.shopCal2B })
+      : (policyMode === SHADOW22_DP_POLICY_VERSION ? { arm: 'A2' } : undefined),
+  );
+  const dpMarginTau = options.dpMarginTau !== undefined ? Number(options.dpMarginTau) : undefined;
+  const dpStochasticM = options.dpStochasticM !== undefined ? Number(options.dpStochasticM) : undefined;
   let worker;
   return {
+    policy: policyMode,
     phaseA,
     exploreMode,
     async consult(visible,tracker,consultOptions = {}) {
@@ -404,6 +511,14 @@ export function createLiveAdvisor(options = {}) {
       catch(error) { return {status:'unavailable',error:String(error),action:null}; }
       const { state,limitations,compatibilityAssumption,counterRecovery } = projection;
       if (!['shop','blind_select'].includes(state.phase)) return {status:'not_applicable',action:null,limitations};
+      const dpOptions = policyMode === SHADOW22_DP_POLICY_VERSION && state.phase === 'shop'
+        ? {
+            ...(Number.isFinite(dpMarginTau) ? { marginTau: dpMarginTau } : {}),
+            ...(Number.isSafeInteger(dpStochasticM) && dpStochasticM > 0 ? { stochasticSamplesM: dpStochasticM } : {}),
+            visibleContext: extractDpVisibleContext(visible, tracker),
+            visitHistory: consultOptions?.dpVisitHistory ?? null,
+          }
+        : null;
       worker ??= new Worker(new URL(import.meta.url),{execArgv:[]});
       const active = worker, watch=15_000;
       const started = performance.now();
@@ -422,7 +537,16 @@ export function createLiveAdvisor(options = {}) {
         const timer=setTimeout(()=>failed(new Error('Tiempo de consulta agotado.')),state.phase==='shop'?watch:2*watch+1000);
         active.once('message',finish);
         active.once('error',failed);
-        active.postMessage({state,watchdogMs:watch,policyMode,epsilon,phaseA,exploreMode,exploreContext:consultOptions?.exploreContext ?? null});
+        active.postMessage({
+          state,
+          watchdogMs: watch,
+          policyMode,
+          epsilon,
+          phaseA,
+          exploreMode,
+          exploreContext: consultOptions?.exploreContext ?? null,
+          ...(dpOptions ? { dpOptions } : {}),
+        });
       });
       const context=value(state.observed.jokerContext);
       const jokers=value(state.observed.jokers);

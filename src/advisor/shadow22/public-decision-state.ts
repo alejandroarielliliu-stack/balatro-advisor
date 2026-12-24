@@ -394,8 +394,11 @@ export function projectPublicDecisionStateFromGameState(
   const nextBlindTarget = ctx.visibleNextBlindTarget
     ?? factVal(nextBlind?.target)
     ?? (nextBlindKind === 'boss' ? computeBossTargetFallback(ante, bossId) : (fallbackNextReq.ok ? fallbackNextReq.target : 300));
+  const staleVisBossTarget = ctx.visibleAnte !== undefined
+    && visBoss?.ante !== undefined
+    && visBoss.ante !== ctx.visibleAnte;
   const bossTarget = ctx.visibleBossTarget
-    ?? factVal(visBoss?.target)
+    ?? (staleVisBossTarget ? undefined : factVal(visBoss?.target))
     ?? (nextBlindKind === 'boss' ? nextBlindTarget : computeBossTargetFallback(ante, bossId));
 
   const money = factVal(state.observed.money) ?? 0;
