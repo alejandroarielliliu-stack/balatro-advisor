@@ -31,6 +31,8 @@ import { mapAdvisorShopAction, validateVisibleSwapPreSell } from '../../live-pol
 import { computeClusteredMeanStats } from './generate-crn-dataset.mjs';
 import { hydrateSimWorldFromSnapshot } from './sim-run.mjs';
 import {
+  buildMonotoneConstraintArray,
+  buildTrainingCrnPairs,
   computeHierarchicalWeights,
   fitGbdt,
   loadAndProjectCrnSplit,
@@ -59,10 +61,12 @@ function meanOf(arr) {
   return arr.length ? arr.reduce((s, x) => s + x, 0) / arr.length : 0;
 }
 
-/** Recompute exact bit-for-bit 5-fold OOF predictions for `M1` using `gate-b-report.json`'s inner-CV configs. */
+/** Recompute exact bit-for-bit 5-fold OOF predictions for the Gate-B winner variant using `gate-b-report.json`'s inner-CV configs. */
 export function computeExactM1OofProbs(core, gateBReport) {
-  const outerConfigs = gateBReport.experiments.M1.outerConfigs;
+  const winnerKey = gateBReport.winnerVariant ?? 'M1';
+  const outerConfigs = gateBReport.experiments[winnerKey].outerConfigs;
   const allFeatIdx = SHADOW22_FEATURE_KEYS.map((_, i) => i);
+  const monoArr = buildMonotoneConstraintArray();
   const oofProbs = new Float64Array(core.rows.length);
 
   for (let fIdx = 0; fIdx < FOLD_NAMES.length; fIdx++) {
@@ -74,13 +78,14 @@ export function computeExactM1OofProbs(core, gateBReport) {
     const fullTrainWeights = computeHierarchicalWeights(core.prefixes, core.rows, trainPrefixSet);
     const trainRowIndices = core.rows.filter(r => trainPrefixSet.has(r.prefixIdx)).map(r => r.rowIdx);
     const valRowIndices = core.rows.filter(r => r.fold === valFold).map(r => r.rowIdx);
+    const crnPairs = (cfg.deltaAuxLambda ?? 0) > 0 ? buildTrainingCrnPairs(core.prefixes, trainPrefixSet) : [];
 
     const model = fitGbdt({
       rows: core.rows,
       trainRowIndices,
       weights: fullTrainWeights,
       featureIndices: allFeatIdx,
-      crnPairs: [],
+      crnPairs,
       numTrees: cfg.numTrees,
       maxDepth: cfg.maxDepth,
       learningRate: cfg.learningRate,
@@ -88,10 +93,13 @@ export function computeExactM1OofProbs(core, gateBReport) {
       minChildWeight: cfg.minChildWeight,
       gammaMinGain: 0.02,
       colSubsample: 0.75,
-      deltaAuxLambda: 0,
+      deltaAuxLambda: cfg.deltaAuxLambda ?? 0,
+      monotoneConstraints: monoArr,
       seed: 1000 + fIdx * 97,
     });
-    model.exitLogitOffset = cfg.exitOffset;
+    model.temperature = cfg.temperature ?? 1;
+    model.shopLogitOffset = cfg.shopOffset ?? 0;
+    model.exitLogitOffset = cfg.exitOffset ?? 0;
 
     for (const ri of valRowIndices) {
       const r = core.rows[ri];
@@ -409,6 +417,8 @@ export function runTrainCalShadowReplay({ marginTau, stochasticSamplesM, budgetM
   const pi0KindCounts = {};
   const dpKindCounts = {};
   const illegalExamples = [];
+  let standardPackOverridesNoHologram = 0;
+  let holdToStandardPackNoHologram = 0;
 
   const blindKinds = ['small', 'big', 'boss'];
   let processed = 0;
@@ -489,6 +499,14 @@ export function runTrainCalShadowReplay({ marginTau, stochasticSamplesM, budgetM
           if (dpKind === 'buy_joker' || dpKind === 'swap_joker') {
             const bCat = normalizeCanonicalJokerId(dp.structuredPlan.boughtCatalogId ?? dp.selectedAction.metadata?.catalogId ?? '');
             if (bCat === 'madness') forbiddenOverrideCounts.madness++;
+          }
+          if (dpKind === 'open_pack') {
+            const pCat = String(dp.structuredPlan.boughtCatalogId ?? dp.selectedAction.metadata?.catalogId ?? '');
+            const hasHolo = (visible.jokers?.cards ?? []).some(j => normalizeCanonicalJokerId(j.key ?? '') === 'hologram');
+            if (pCat.startsWith('standard-') && !hasHolo) {
+              standardPackOverridesNoHologram++;
+              if (pi0Kind === 'hold') holdToStandardPackNoHologram++;
+            }
           }
         }
 
@@ -614,6 +632,8 @@ export function runTrainCalShadowReplay({ marginTau, stochasticSamplesM, budgetM
     },
     pi0KindCounts,
     dpKindCounts,
+    standardPackOverridesNoHologram,
+    holdToStandardPackNoHologram,
     transitionMatrix: Object.fromEntries(Object.entries(transitionMatrix).sort((a, b) => b[1] - a[1])),
     h1Invariance: { checked: h1Checked, violations: h1Violations, maxValueDiff: h1MaxValueDiff },
     illegalExamples,
@@ -651,9 +671,10 @@ async function main() {
   const calNoGuard = evaluateTauCurve(calEnriched, calProbs, tauList, false);
   const calWithGuard = evaluateTauCurve(calEnriched, calProbs, tauList, true);
 
-  // Verify exact OOF parity with Gate B at tau=3pp without guardrail (avoids 1-ULP 1e-16 float64 ties at tau=0)
-  const oofDiff = Math.abs(oofNoGuard.tau3pp.meanGainPp - gateB.experiments.M1.oof.decisionPolicy.tau3pp.meanGainPp);
-  console.log(`[Gate C] OOF M1 parity check vs Gate B (tau=3pp): diff = ${oofDiff.toFixed(4)} pp (expected 0.0000)`);
+  // Verify exact OOF parity with Gate B winner at tau=3pp without guardrail (avoids 1-ULP 1e-16 float64 ties at tau=0)
+  const winnerKey = gateB.winnerVariant ?? 'M1';
+  const oofDiff = Math.abs(oofNoGuard.tau3pp.meanGainPp - gateB.experiments[winnerKey].oof.decisionPolicy.tau3pp.meanGainPp);
+  console.log(`[Gate C] OOF ${winnerKey} parity check vs Gate B (tau=3pp): diff = ${oofDiff.toFixed(4)} pp (expected 0.0000)`);
 
   console.log('\n=== CURVA τ + GUARDRAIL FAST-MC — OOF train_core (592 prefijos / 90 runs) ===');
   for (const t of tauList) {
@@ -707,7 +728,7 @@ async function main() {
       + ` (pi0 P95=${rep.latencyMs.pi0.p95}, d1 P95=${rep.latencyMs.d1Search.p95}, fastMC P95=${rep.latencyMs.guardrailFastMc.p95}, M1 P95=${rep.latencyMs.modelM1Eval.p95}, leaves=${rep.latencyMs.meanLeavesEvaluated})`,
     );
     console.log(
-      `  Disagreement vs A2: ${rep.disagreementCount}/${rep.decisionsTotal} (${rep.disagreementRatePct}%) | Guardrail evals=${rep.guardrail.evaluatedDecisions}, blockedCands=${rep.guardrail.blockedCandidatesTotal}, reverted=${rep.guardrail.revertedToPi0Count} | DomainGuard blocked=${rep.domainGuard.blockedCandidatesTotal} ${JSON.stringify(rep.domainGuard.reasons)} | Forbidden=${JSON.stringify(rep.domainGuard.forbiddenOverrideCounts)} | H1=${rep.h1Invariance.violations}/${rep.h1Invariance.checked} (maxDiff=${rep.h1Invariance.maxValueDiff})`,
+      `  Disagreement vs A2: ${rep.disagreementCount}/${rep.decisionsTotal} (${rep.disagreementRatePct}%) | StdPack(noHolo)=${rep.standardPackOverridesNoHologram} (hold->std=${rep.holdToStandardPackNoHologram}) | Guardrail evals=${rep.guardrail.evaluatedDecisions}, blockedCands=${rep.guardrail.blockedCandidatesTotal}, reverted=${rep.guardrail.revertedToPi0Count} | DomainGuard blocked=${rep.domainGuard.blockedCandidatesTotal} ${JSON.stringify(rep.domainGuard.reasons)} | Forbidden=${JSON.stringify(rep.domainGuard.forbiddenOverrideCounts)} | H1=${rep.h1Invariance.violations}/${rep.h1Invariance.checked} (maxDiff=${rep.h1Invariance.maxValueDiff})`,
     );
     console.log('  Top transitions:', rep.transitionMatrix);
   }

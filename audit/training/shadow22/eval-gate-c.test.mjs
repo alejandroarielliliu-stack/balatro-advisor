@@ -214,10 +214,11 @@ test('Gate C offline report invariants (if generated)', () => {
   const rep = JSON.parse(readFileSync(reportPath, 'utf8'));
   const gateB = JSON.parse(readFileSync(gateBPath, 'utf8'));
 
+  const winnerKey = gateB.winnerVariant ?? 'M1';
   assert.equal(
     rep.calibration.oofNoGuardrail.tau3pp.meanGainPp,
-    gateB.experiments.M1.oof.decisionPolicy.tau3pp.meanGainPp,
-    'OOF M1 parity vs Gate B (tau=3pp) debe ser exactamente 0.0000 pp',
+    gateB.experiments[winnerKey].oof.decisionPolicy.tau3pp.meanGainPp,
+    `OOF ${winnerKey} parity vs Gate B (tau=3pp) debe ser exactamente 0.0000 pp`,
   );
   const oof4 = rep.calibration.oofWithGuardrail.tau4pp;
   assert.equal(oof4.positiveFolds, 5, 'tau=4pp + Fast-MC debe ser positivo en 5/5 folds OOF');

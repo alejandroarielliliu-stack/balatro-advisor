@@ -525,6 +525,115 @@ test('Key mechanical synergies: Flash Card, Supernova, Baseball, Baron, Runner, 
   assert.ok(fCopyStrong.copierFragility > 0);
 });
 
+test('Etapa 2.2d structural fixes: transient Campfire/HitTheRoad isolation, Laplace deck smoothing, xMult vs flat scaling, Ante 8 Boss econ=0, and interestCapDeficitNorm', () => {
+  const baseState = (): GameStateV02 => {
+    const s = newBaseState('fix-22d-test');
+    s.observed.money = known(30);
+    s.observed.nextBlind = known({ ante: 5, kind: 'small', bossId: known('none'), target: known(11000), reward: known(3) });
+    s.observed.visibleBoss = known({ ante: 5, kind: 'boss', bossId: known('the_wall'), target: known(44000), reward: known(5) });
+    s.observed.jokers = known([]);
+    s.observed.deck = makeDeckCards(standardDeck());
+    return s;
+  };
+
+  // 1. Transient xMult reset (Campfire & Hit the Road): current-Ante proxy sees x100, multi-Ante / permanent features ignore it!
+  for (const transientId of ['campfire', 'hit_the_road'] as const) {
+    const sReset = baseState();
+    sReset.observed.jokers = known([makeJoker(transientId, 'j1', { x100: 100 }), makeJoker('blueprint', 'j2'), makeJoker('joker', 'j3')]);
+    const sBoost = baseState();
+    sBoost.observed.jokers = known([makeJoker(transientId, 'j1', { x100: 275 }), makeJoker('blueprint', 'j2'), makeJoker('joker', 'j3')]);
+    const fReset = extractShadow22Features(projectPublicDecisionStateFromGameState(sReset, { phase: 'SHOP' }));
+    const fBoost = extractShadow22Features(projectPublicDecisionStateFromGameState(sBoost, { phase: 'SHOP' }));
+
+    assert.ok(fBoost.logScoreToNextBlind > fReset.logScoreToNextBlind + 0.25, `${transientId} must boost current-Ante score`);
+    assert.ok(fBoost.logScoreToBoss > fReset.logScoreToBoss + 0.25, `${transientId} must boost current-Ante boss score`);
+    assert.equal(fBoost.logScoreToNextAnteBoss, fReset.logScoreToNextAnteBoss, `${transientId} must NOT inflate next-Ante boss`);
+    assert.equal(fBoost.logScoreToAnte8Boss, fReset.logScoreToAnte8Boss, `${transientId} must NOT inflate Ante 8 boss`);
+    assert.equal(fBoost.activeXMultLog2, fReset.activeXMultLog2, `${transientId} must NOT inflate permanent activeXMultLog2`);
+    assert.equal(fBoost.activeXMultCountNorm, fReset.activeXMultCountNorm);
+    assert.equal(fBoost.dormantXMultCountNorm, fReset.dormantXMultCountNorm);
+    assert.equal(fBoost.copierSynergy, fReset.copierSynergy, `${transientId} transient x100 must NOT inflate copierSynergy`);
+    assert.equal(fBoost.scalerCurrentAccumLog, fReset.scalerCurrentAccumLog, `${transientId} must be excluded from scalerCurrentAccumLog`);
+  }
+
+  // 2. Laplace-smoothed deck concentration: 0.0 on 52-card deck AND 0.0 after +1 random Standard Pack card, >0 after Suit Tarot / rank dupes
+  const s52 = baseState();
+  const f52 = extractShadow22Features(projectPublicDecisionStateFromGameState(s52, { phase: 'SHOP' }));
+  assert.equal(f52.deckSuitConcentration, 0);
+  assert.equal(f52.deckRankConcentration, 0);
+
+  const deck53: Card[] = [...standardDeck(), { instanceId: 'std-extra', rank: '7', suit: 'S', enhancement: 'none', edition: 'base', seal: 'none', extraChips: 0 }];
+  const s53 = baseState();
+  s53.observed.deck = makeDeckCards(deck53);
+  const f53 = extractShadow22Features(projectPublicDecisionStateFromGameState(s53, { phase: 'SHOP' }));
+  assert.equal(f53.deckSuitConcentration, 0, '+1 random Standard Pack card must keep deckSuitConcentration at 0.0');
+  assert.equal(f53.deckRankConcentration, 0, '+1 random Standard Pack card must keep deckRankConcentration at 0.0');
+
+  const deckTarot: Card[] = standardDeck().map((c, idx) => (idx >= 13 && idx < 19 ? { ...c, suit: 'S', rank: 'K' } : c));
+  const sTarot = baseState();
+  sTarot.observed.deck = makeDeckCards(deckTarot);
+  const fTarot = extractShadow22Features(projectPublicDecisionStateFromGameState(sTarot, { phase: 'SHOP' }));
+  assert.ok(fTarot.deckSuitConcentration > 0.05, 'Suit Tarot shift must raise deckSuitConcentration');
+  assert.ok(fTarot.deckRankConcentration > 0.05, 'Rank concentration shift must raise deckRankConcentration');
+
+  // 3. Clean scaling split: rocket excluded, money-independent campfire/flash, xMult vs flat separated, 0.0 at Ante 8 Boss
+  const sRocket = baseState();
+  sRocket.observed.jokers = known([makeJoker('rocket', 'j1', { dollars: 3 })]);
+  const fRocket = extractShadow22Features(projectPublicDecisionStateFromGameState(sRocket, { phase: 'SHOP' }));
+  assert.equal(fRocket.scalingPotentialHorizon, 0, 'rocket must NOT contribute to scalingPotentialHorizon');
+  assert.equal(fRocket.flatScalingHorizon, 0, 'rocket must NOT contribute to flatScalingHorizon');
+  assert.ok(fRocket.econEnginePower > 0);
+
+  const sMoneyLow = baseState();
+  sMoneyLow.observed.money = known(5);
+  sMoneyLow.observed.jokers = known([makeJoker('campfire', 'j1'), makeJoker('flash', 'j2')]);
+  const sMoneyHigh = baseState();
+  sMoneyHigh.observed.money = known(95);
+  sMoneyHigh.observed.jokers = known([makeJoker('campfire', 'j1'), makeJoker('flash', 'j2')]);
+  const fLow = extractShadow22Features(projectPublicDecisionStateFromGameState(sMoneyLow, { phase: 'SHOP' }));
+  const fHigh = extractShadow22Features(projectPublicDecisionStateFromGameState(sMoneyHigh, { phase: 'SHOP' }));
+  assert.equal(fLow.scalingPotentialHorizon, fHigh.scalingPotentialHorizon, 'campfire scaling must be independent of money');
+  assert.equal(fLow.flatScalingHorizon, fHigh.flatScalingHorizon, 'flash scaling must be independent of money');
+
+  const sHolo = baseState();
+  sHolo.observed.jokers = known([makeJoker('hologram', 'j1')]);
+  const sGreen = baseState();
+  sGreen.observed.jokers = known([makeJoker('green_joker', 'j1')]);
+  const fHolo = extractShadow22Features(projectPublicDecisionStateFromGameState(sHolo, { phase: 'SHOP' }));
+  const fGreen = extractShadow22Features(projectPublicDecisionStateFromGameState(sGreen, { phase: 'SHOP' }));
+  assert.ok(fHolo.scalingPotentialHorizon > 0 && fHolo.flatScalingHorizon === 0);
+  assert.ok(fGreen.flatScalingHorizon > 0 && fGreen.scalingPotentialHorizon === 0);
+
+  // 4. Ante 8 Boss: futureRoundsNorm === 0 -> econEnginePower, scalingPotentialHorizon, flatScalingHorizon, interestCapDeficitNorm all 0.0
+  const sA8Boss = baseState();
+  sA8Boss.observed.money = known(10);
+  sA8Boss.observed.nextBlind = known({ ante: 8, kind: 'boss', bossId: known('violet_vessel'), target: known(300000), reward: known(8) });
+  sA8Boss.observed.visibleBoss = known({ ante: 8, kind: 'boss', bossId: known('violet_vessel'), target: known(300000), reward: known(8) });
+  sA8Boss.observed.jokers = known([
+    makeJoker('golden_joker', 'j1'),
+    makeJoker('mail', 'j2'),
+    makeJoker('hologram', 'j3'),
+    makeJoker('green_joker', 'j4'),
+  ]);
+  const fA8Boss = extractShadow22Features(projectPublicDecisionStateFromGameState(sA8Boss, { phase: 'SHOP' }));
+  assert.equal(fA8Boss.econEnginePower, 0, 'econEnginePower must be strictly 0.0 at Ante 8 Boss');
+  assert.equal(fA8Boss.scalingPotentialHorizon, 0, 'scalingPotentialHorizon must be strictly 0.0 at Ante 8 Boss');
+  assert.equal(fA8Boss.flatScalingHorizon, 0, 'flatScalingHorizon must be strictly 0.0 at Ante 8 Boss');
+  assert.equal(fA8Boss.interestCapDeficitNorm, 0, 'interestCapDeficitNorm must be strictly 0.0 at Ante 8 Boss');
+
+  // 5. Explicit interestCapDeficitNorm: 0 at/above cap, positive below cap, respects Seed Money ($50 cap)
+  const sBelowCap = baseState();
+  sBelowCap.observed.money = known(15);
+  const sAtCap = baseState();
+  sAtCap.observed.money = known(25);
+  const sSeedMoney = baseState();
+  sSeedMoney.observed.money = known(35);
+  sSeedMoney.observed.outOfScope = known({ vouchers: ['v_seed_money'], consumables: [], pendingTags: [], otherModifiers: [], spectralEffects: [] });
+  assert.ok(Math.abs(extractShadow22Features(projectPublicDecisionStateFromGameState(sBelowCap, { phase: 'SHOP' })).interestCapDeficitNorm - 0.4) < 1e-9);
+  assert.equal(extractShadow22Features(projectPublicDecisionStateFromGameState(sAtCap, { phase: 'SHOP' })).interestCapDeficitNorm, 0);
+  assert.ok(Math.abs(extractShadow22Features(projectPublicDecisionStateFromGameState(sSeedMoney, { phase: 'SHOP' })).interestCapDeficitNorm - 0.6) < 1e-9);
+});
+
 test('Exported TS GBDT model artifact integrity (< 60 KB, schema match, exact vector parity, valid probabilities)', () => {
   const modelPath = resolve(process.cwd(), 'src/advisor/shadow22/gbdt-model.ts');
   const sizeBytes = statSync(modelPath).size;
@@ -532,7 +641,7 @@ test('Exported TS GBDT model artifact integrity (< 60 KB, schema match, exact ve
 
   assert.equal(SHADOW22_GBDT_MODEL.formatVersion, SHADOW22_GBDT_FORMAT_VERSION);
   assert.equal(SHADOW22_GBDT_MODEL.featureSchema, SHADOW22_FEATURE_SCHEMA);
-  assert.equal(SHADOW22_GBDT_MODEL.variant, 'M1');
+  assert.ok(['M0', 'M1', 'M2'].includes(SHADOW22_GBDT_MODEL.variant), `Unexpected variant ${SHADOW22_GBDT_MODEL.variant}`);
   assert.deepEqual(SHADOW22_GBDT_MODEL.featureKeys, SHADOW22_FEATURE_KEYS);
   assert.equal(SHADOW22_GBDT_MODEL.trees.length, SHADOW22_GBDT_MODEL.hyperparams.numTrees);
   assert.ok(SHADOW22_GBDT_MODEL.trees.length > 0 && SHADOW22_GBDT_MODEL.trees.length <= 120);

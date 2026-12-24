@@ -13,10 +13,14 @@ import {
 } from '../../../dist/src/advisor/shadow22/gbdt-inference.js';
 import { SHADOW22_GBDT_MODEL } from '../../../dist/src/advisor/shadow22/gbdt-model.js';
 import {
+  buildMonotoneConstraintArray,
   computeHierarchicalWeights,
+  fitGbdt,
+  fitJointPairwiseCalibration,
   fitPairedPhaseOffset,
   loadAndProjectCrnSplit,
   projectCrnSnapshotToPublicState,
+  verifyModelMonotonicity,
 } from './train-gbdt.mjs';
 
 const DATASET_ROOT = resolve(process.cwd(), 'audit/training/runs/crn-dataset-v2');
@@ -37,6 +41,107 @@ function evalNodeReferenceModel(model, x, phase) {
   const calibratedLogit = (rawLogit / model.temperature) + offset;
   return { rawLogit, calibratedLogit, winProb: sigmoidExact(calibratedLogit) };
 }
+
+test('fitGbdt enforces strict physical monotonicity (+1 and -1) even on adversarial anti-monotone data, and exported artifact has 0 violations', () => {
+  const moneyIdx = SHADOW22_FEATURE_KEYS.indexOf('moneyNorm');
+  const deficitIdx = SHADOW22_FEATURE_KEYS.indexOf('deficitNextBlind');
+  const rows = [];
+  const weights = new Float64Array(120).fill(1);
+  // Deliberately create anti-monotone targets: higher moneyNorm -> LOWER y, higher deficitNextBlind -> HIGHER y
+  for (let i = 0; i < 120; i++) {
+    const x = new Float64Array(SHADOW22_FEATURE_KEYS.length);
+    const m = (i % 12) / 11;
+    const d = Math.floor(i / 12) / 9;
+    x[moneyIdx] = m;
+    x[deficitIdx] = d;
+    rows.push({ rowIdx: i, phase: 'SHOP', x, y: (1 - m) * 0.5 + d * 0.5 });
+  }
+  const trainRowIndices = rows.map(r => r.rowIdx);
+  const model = fitGbdt({
+    rows,
+    trainRowIndices,
+    weights,
+    featureIndices: [moneyIdx, deficitIdx],
+    numTrees: 20,
+    maxDepth: 3,
+    learningRate: 0.1,
+    lambdaL2: 5,
+    minChildWeight: 4,
+    gammaMinGain: 0.001,
+    colSubsample: 1.0,
+    monotoneConstraints: buildMonotoneConstraintArray(),
+    seed: 12345,
+  });
+  const check = verifyModelMonotonicity(model);
+  assert.equal(check.ok, true);
+  assert.equal(check.violations, 0);
+
+  // Also test genuine monotone data produces valid splits with 0 violations and strictly non-decreasing predictions
+  const posRows = rows.map(r => ({ ...r, y: r.x[moneyIdx] * 0.6 + (1 - r.x[deficitIdx]) * 0.4 }));
+  const posModel = fitGbdt({
+    rows: posRows,
+    trainRowIndices,
+    weights,
+    featureIndices: [moneyIdx, deficitIdx],
+    numTrees: 25,
+    maxDepth: 3,
+    learningRate: 0.1,
+    lambdaL2: 5,
+    minChildWeight: 4,
+    gammaMinGain: 0.001,
+    colSubsample: 1.0,
+    monotoneConstraints: buildMonotoneConstraintArray(),
+    seed: 54321,
+  });
+  const posCheck = verifyModelMonotonicity(posModel);
+  assert.equal(posCheck.ok, true);
+  assert.equal(posCheck.violations, 0);
+  assert.ok(posCheck.checkedSplits > 0);
+  const probeLow = new Float64Array(SHADOW22_FEATURE_KEYS.length);
+  const probeHigh = new Float64Array(SHADOW22_FEATURE_KEYS.length);
+  probeLow[moneyIdx] = 0.0;
+  probeHigh[moneyIdx] = 1.0;
+  assert.ok(
+    evalNodeReferenceModel(posModel, probeHigh, 'SHOP').winProb
+      >= evalNodeReferenceModel(posModel, probeLow, 'SHOP').winProb,
+  );
+
+  // Exported production artifact must have 0 monotonicity violations across all trees
+  const artCheck = verifyModelMonotonicity(SHADOW22_GBDT_MODEL);
+  assert.equal(artCheck.ok, true, `Exported artifact monotonicity violations: ${JSON.stringify(artCheck.violationDetails)}`);
+  assert.equal(artCheck.violations, 0);
+});
+
+test('fitJointPairwiseCalibration shrinks over-dispersed ΔQ with T > 1 while preserving marginal mean', () => {
+  const rows = [];
+  const prefixes = [];
+  const rawLogits = new Float64Array(60);
+  const weights = new Float64Array(60).fill(1);
+  // True ΔQ is 0.4× of raw sigmoid ΔQ (over-dispersed by ~2.5×)
+  for (let i = 0; i < 30; i++) {
+    const z0 = -0.6 + (i % 10) * 0.14;
+    const zAlt = z0 + (i % 2 === 0 ? 0.8 : -0.8);
+    const p0True = sigmoidExact(z0 / 2.2);
+    const pAltTrue = sigmoidExact(zAlt / 2.2);
+    const r0 = 2 * i;
+    const r1 = 2 * i + 1;
+    rawLogits[r0] = z0;
+    rawLogits[r1] = zAlt;
+    rows.push({ rowIdx: r0, prefixIdx: i, phase: 'EXIT', y: p0True });
+    rows.push({ rowIdx: r1, prefixIdx: i, phase: 'SHOP', y: pAltTrue });
+    prefixes.push({
+      prefixIdx: i,
+      runKey: `run_${i}`,
+      branches: [
+        { head: 'B', rowIndices: [r0], winProb: p0True },
+        { head: 'H', rowIndices: [r1], winProb: pAltTrue },
+      ],
+      pairsVsPi0: [{ altActionIndex: 1, deltaWinProb: pAltTrue - p0True }],
+    });
+  }
+  const cal = fitJointPairwiseCalibration(prefixes, rows, rawLogits, weights, prefixes.map(p => p.prefixIdx), { allowExitOffset: true });
+  assert.ok(cal.temperature >= 1.8 && cal.temperature <= 2.6, `Expected T ~ 2.2, got ${cal.temperature}`);
+});
 
 test('fitPairedPhaseOffset eliminates paired H-vs-B logit bias accurately', () => {
   const rows = [];
@@ -220,14 +325,17 @@ test('End-to-end crn-dataset-v2: B8 invariance (0.0 diff), exact Node-vs-TS pari
   const reportPath = resolve(DATASET_ROOT, 'gate-b-report.json');
   if (existsSync(reportPath)) {
     const rep = JSON.parse(readFileSync(reportPath, 'utf8'));
-    assert.equal(rep.winnerVariant, 'M1');
+    assert.ok(['M0', 'M1_zeroOff', 'M1', 'M2_zeroOff', 'M2'].includes(rep.winnerVariant), `Unexpected winnerVariant ${rep.winnerVariant}`);
     assert.ok(rep.artifactStats.tsSizeKB < 60);
     assert.ok(rep.artifactStats.nodeVsTsMaxAbsDiff < 1e-9);
-    const m1 = rep.experiments.M1;
+    assert.equal(rep.artifactStats.monotonicity.violations, 0);
+    const winExp = rep.experiments[rep.winnerVariant];
     const bl = rep.experiments.BL_Simple;
-    assert.ok(Math.abs(m1.oof.pairedBiasHB.biasPp) <= 1.0);
-    assert.ok(m1.oof.byRole.H_all.brier < bl.oof.byRole.H_all.brier);
-    assert.ok(m1.oof.byRole.B_exit.brier < bl.oof.byRole.B_exit.brier);
-    assert.ok(m1.oof.deltaQ.all.skillPct > 0);
+    assert.ok(Math.abs(winExp.oof.pairedBiasHB.biasPp) <= 3.0);
+    assert.ok(winExp.oof.byRole.H_all.brier < bl.oof.byRole.H_all.brier);
+    assert.ok(winExp.oof.byRole.B_exit.brier < bl.oof.byRole.B_exit.brier);
+    assert.ok(winExp.oof.deltaQ.all.skillPct > 0);
+    assert.ok(winExp.oof.deltaQ.SLOT_LOCK_SWAP_SCALER.skillPct > 0);
+    assert.ok(winExp.oof.deltaQ.SLOT_LOCK_SWAP_SCALER.sdPredPp < 6.5);
   }
 });

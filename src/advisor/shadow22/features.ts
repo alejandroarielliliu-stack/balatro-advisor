@@ -17,7 +17,7 @@ import {
 import { normalizeCanonicalJokerId } from './contract.js';
 import type { PublicDecisionState, PublicJokerEntry } from './public-decision-state.js';
 
-export const SHADOW22_FEATURE_SCHEMA = 'shadow22-features-1' as const;
+export const SHADOW22_FEATURE_SCHEMA = 'shadow22-features-2' as const;
 
 export const SHOP_ONLY_FEATURE_KEYS = [
   'shopRemainingStepsNorm',
@@ -57,13 +57,14 @@ export const SHADOW22_FEATURE_KEYS = [
   'activeFlatMultLog',
   'activeXMultLog2',
   'oneHandClearRatio',
-  // 4. Roster structure, scalers & key mechanical synergies (16)
+  // 4. Roster structure, scalers & key mechanical synergies (17)
   'jokerFillRatio',
   'freeJokerSlotsNorm',
   'activeXMultCountNorm',
   'dormantXMultCountNorm',
   'decayingJokerRatio',
   'scalingPotentialHorizon',
+  'flatScalingHorizon',
   'scalerCurrentAccumLog',
   'flashCardSynergy',
   'supernovaSynergy',
@@ -82,9 +83,10 @@ export const SHADOW22_FEATURE_KEYS = [
   'deckRankConcentration',
   'topHandLevelNorm',
   'topHandPlayedConcentration',
-  // 6. Economy, interest, vouchers & persistent consumables (8)
+  // 6. Economy, interest, vouchers & persistent consumables (9)
   'moneyNorm',
   'interestEarnedNorm',
+  'interestCapDeficitNorm',
   'excessCashOverCapNorm',
   'debtPressure',
   'econEnginePower',
@@ -112,6 +114,10 @@ export const BASELINE_SIMPLE_FEATURE_KEYS: readonly Shadow22FeatureKey[] = Objec
 const HAND_ORDER = Object.keys(HAND_BASES) as HandId[];
 const SUIT_BY_INDEX: readonly Card['suit'][] = ['S', 'H', 'D', 'C'];
 const DECAYING_SET = new Set(['popcorn', 'ice_cream', 'selzer', 'gros_michel', 'turtle_bean']);
+/** Jokers whose observed `x100` counter resets after the round/boss blind (never permanent multi-Ante xMult). */
+const TRANSIENT_RESET_XMULT_SET = new Set(['campfire', 'hit_the_road']);
+/** Jokers whose `x100` counter must never feed permanent `scalerCurrentAccumLog`. */
+const EXCLUDE_ACCUM_X100_SET = new Set(['ramen', 'campfire', 'hit_the_road']);
 const FACE_RELIANT_SET = new Set([
   'photograph', 'scary_face', 'smiley', 'sock_and_buskin',
   'baron', 'triboulet', 'midas_mask', 'business', 'reserved_parking',
@@ -321,7 +327,7 @@ function estimateSingleCopyablePower(
   const fact = ALL_JOKER_FACTS[id];
   if (!fact || !fact.blueprint) return 0;
   let score = 0;
-  const x100 = j.counters.x100 ?? null;
+  const x100 = TRANSIENT_RESET_XMULT_SET.has(id) ? null : (j.counters.x100 ?? null);
   if (x100 !== null && x100 > 100) score = Math.max(score, Math.log2(x100 / 100) * 3.0);
   if (id === 'cavendish' || id === 'blackboard' || id === 'card_sharp' || id === 'family') score = Math.max(score, 4.5);
   else if (id === 'photograph' || id === 'triboulet' || id === 'baron' || id === 'ancient' || id === 'bloodstone') score = Math.max(score, 3.6);
@@ -348,43 +354,53 @@ function estimateSingleCopyablePower(
   return score;
 }
 
-function scalerGrowthRatePerRound(
+/** Multiplicative (`xMult`) scaler growth potential per future round (strictly independent of transient cash). */
+function xMultScalerGrowthRatePerRound(
   id: string,
   pub: PublicDecisionState,
-  money: number,
-  rerollCost: number,
-  topHandConcentration: number,
   enhancedRatio: number,
+  steelCount: number,
+  deckTotal: number,
 ): number {
   switch (id) {
-    case 'constellation': return 1.15; // xMult scales with planets (very high empirical WR)
-    case 'hologram': return 1.10; // xMult scales with added cards
-    case 'vampire': return 0.70 + 1.2 * Math.min(0.4, enhancedRatio);
-    case 'supernova': return 0.85 * (0.4 + 0.6 * topHandConcentration);
-    case 'green_joker': return 0.80;
-    case 'flash': return 0.55 + 0.55 * clamp((money - 15) / (4 * Math.max(1, rerollCost)), 0, 1);
-    case 'ride_the_bus': return 0.65;
-    case 'fortune_teller': return 0.55;
-    case 'trousers': return 0.65;
-    case 'square': return 0.45;
-    case 'runner': return 0.45;
-    case 'wee': return 0.55;
-    case 'castle': return 0.40;
-    case 'red_card': return 0.45;
-    case 'campfire': return 0.35 + 0.55 * clamp((money - 25) / 35, 0, 1);
-    case 'obelisk': return 0.35;
-    case 'lucky_cat': return 0.25 + 1.1 * Math.min(0.3, (pub.deck?.filter(c => c.enhancement === 'lucky').length ?? 0) / Math.max(1, pub.deck?.length ?? 52));
-    case 'glass': return 0.25 + 1.0 * Math.min(0.25, (pub.deck?.filter(c => c.enhancement === 'glass').length ?? 0) / Math.max(1, pub.deck?.length ?? 52));
-    case 'ceremonial': return 0.40;
-    case 'caino': return 0.85;
+    case 'constellation': return 1.15;
+    case 'hologram': return 1.10;
     case 'yorick': return 1.05;
+    case 'caino': return 0.85;
+    case 'vampire': return 0.70 + 1.2 * Math.min(0.4, enhancedRatio);
     case 'madness': return 0.50;
-    case 'rocket': return 0.45;
+    case 'steel_joker': return 0.20 + 1.1 * Math.min(0.3, steelCount / Math.max(1, deckTotal));
+    case 'obelisk': return 0.35;
+    case 'campfire': return 0.35; // Intrinsic rate without money coupling (avoids $2 phantom jumps)
+    case 'lucky_cat': return 0.25 + 1.1 * Math.min(0.3, (pub.deck?.filter(c => c.enhancement === 'lucky').length ?? 0) / Math.max(1, deckTotal));
+    case 'glass': return 0.25 + 1.0 * Math.min(0.25, (pub.deck?.filter(c => c.enhancement === 'glass').length ?? 0) / Math.max(1, deckTotal));
     default: return 0;
   }
 }
 
-/** Extract the closed 62-feature H1 map strictly from `PublicDecisionState` (B8). */
+/** Additive (`+Mult` / `+Chips`) scaler growth potential per future round (excludes pure economy jokers like `rocket` and money coupling). */
+function flatScalerGrowthRatePerRound(
+  id: string,
+  topHandConcentration: number,
+): number {
+  switch (id) {
+    case 'supernova': return 0.85 * (0.4 + 0.6 * topHandConcentration);
+    case 'green_joker': return 0.60;
+    case 'ride_the_bus': return 0.60;
+    case 'trousers': return 0.60;
+    case 'flash': return 0.55; // Intrinsic rate without money coupling (liquidity lives in `flashCardSynergy`)
+    case 'fortune_teller': return 0.50;
+    case 'wee': return 0.50;
+    case 'red_card': return 0.45;
+    case 'runner': return 0.45;
+    case 'ceremonial': return 0.40;
+    case 'castle': return 0.40;
+    case 'square': return 0.35;
+    default: return 0;
+  }
+}
+
+/** Extract the closed 64-feature H1 map strictly from `PublicDecisionState` (B8). */
 export function extractShadow22Features(pub: PublicDecisionState): Shadow22FeatureMap {
   const synthState = buildSyntheticStateForProxy(pub);
   const proxy = estimatePartialRunScore(synthState, {
@@ -393,6 +409,25 @@ export function extractShadow22Features(pub: PublicDecisionState): Shadow22Featu
     shopCal2B: true,
   });
 
+  // Separate transient reset xMult (Campfire / Hit the Road) from multi-Ante permanent build power.
+  // Only recomputed on the ~3% of shops where Campfire/Hit the Road currently has x100 > 100.
+  const hasActiveTransientXMult = pub.jokers.some(
+    j => TRANSIENT_RESET_XMULT_SET.has(j.catalogId) && (j.counters.x100 ?? 100) > 100,
+  );
+  const permProxy = hasActiveTransientXMult
+    ? estimatePartialRunScore(
+        buildSyntheticStateForProxy({
+          ...pub,
+          jokers: pub.jokers.map(j =>
+            TRANSIENT_RESET_XMULT_SET.has(j.catalogId)
+              ? { ...j, counters: { ...j.counters, x100: 100 } }
+              : j,
+          ),
+        }),
+        { calibrated: true, strictObservedCounters: true, shopCal2B: true },
+      )
+    : proxy;
+
   const isShopPhase = pub.phase === 'SHOP' ? 1 : 0;
   const ante = clamp(pub.ante, 1, 8);
   const anteNorm = (ante - 1) / 7;
@@ -400,6 +435,8 @@ export function extractShadow22Features(pub: PublicDecisionState): Shadow22Featu
   const blindsLeftInAnte = pub.nextBlindKind === 'small' ? 3 : pub.nextBlindKind === 'big' ? 2 : 1;
   const roundsRemaining = (8 - ante) * 3 + blindsLeftInAnte;
   const roundsRemainingNorm = clamp(roundsRemaining / 24, 0, 1);
+  // Strict future scaling/shop opportunities after the upcoming blind (0.0 on Ante 8 Boss!)
+  const futureRoundsNorm = clamp(Math.max(0, roundsRemaining - 1) / 23, 0, 1);
   const blindProgressInAnte = pub.nextBlindKind === 'boss' ? 1 : pub.nextBlindKind === 'big' ? 0.5 : 0;
 
   const logNextBlindTarget = clamp(Math.log10(Math.max(100, pub.nextBlindTarget)) / 6, 0, 1.5);
@@ -500,18 +537,20 @@ export function extractShadow22Features(pub: PublicDecisionState): Shadow22Featu
     bossCounterPenalty = 0;
   }
 
-  // Audited scoring power & horizon gaps
+  // Audited scoring power & horizon gaps:
+  // - Current-Ante features use `proxy` (includes active Campfire / Hit the Road x100).
+  // - Multi-Ante / permanent features use `permProxy` (Campfire / Hit the Road reset to X1.0).
   const nextAnteReq = ante < 8 ? blindRequirement(ante + 1, 'boss', 'the_house', 'blue', 'white') : null;
   const nextAnteBossTarget = nextAnteReq?.ok ? nextAnteReq.target : pub.bossTarget;
   const logScoreToNextBlind = clamp(proxy.logScoreToNextBlind, -2.5, 3.0);
   const logScoreToBoss = clamp(proxy.logScoreToBoss, -2.5, 3.0);
   const logScoreToNextAnteBoss = clamp(
-    Math.log10(Math.max(1, proxy.roundScoreEstimate) / Math.max(1, nextAnteBossTarget)),
+    Math.log10(Math.max(1, permProxy.roundScoreEstimate) / Math.max(1, nextAnteBossTarget)),
     -3.0,
     3.0,
   );
   const logScoreToAnte8Boss = clamp(
-    Math.log10(Math.max(1, proxy.roundScoreEstimate) / 100000),
+    Math.log10(Math.max(1, permProxy.roundScoreEstimate) / 100000),
     -4.0,
     2.5,
   );
@@ -519,7 +558,7 @@ export function extractShadow22Features(pub: PublicDecisionState): Shadow22Featu
   const deficitCurrentBoss = clamp(Math.max(0, -proxy.logScoreToBoss), 0, 2.5);
   const activeChipsLog = clamp(Math.log1p(Math.max(0, proxy.composition.activeChips)) / 6, 0, 1.8);
   const activeFlatMultLog = clamp(Math.log1p(Math.max(0, proxy.composition.activeFlatMult)) / 5, 0, 1.8);
-  const activeXMultLog2 = clamp(Math.log2(Math.max(1, proxy.composition.activeXMultProduct)) / 5, 0, 2.5);
+  const activeXMultLog2 = clamp(Math.log2(Math.max(1, permProxy.composition.activeXMultProduct)) / 5, 0, 2.5);
   const oneHandClearRatio = clamp(
     Math.log10(Math.max(1, proxy.perHandScore) / Math.max(1, pub.nextBlindTarget)),
     -2.5,
@@ -568,16 +607,22 @@ export function extractShadow22Features(pub: PublicDecisionState): Shadow22Featu
     1.5,
   );
   const suitCounts = deckMat ? [deckMat.full.suits.S, deckMat.full.suits.H, deckMat.full.suits.D, deckMat.full.suits.C] : [13, 13, 13, 13];
-  const deckSuitConcentration = clamp(Math.max(...suitCounts) / nonStoneTotal, 0.25, 1);
+  const maxSuit = Math.max(...suitCounts);
+  // Laplace-smoothed excess over uniform (0.0 on 52-card deck AND 0.0 after +1 random Standard Pack card; rises with Suit Tarots / thinning)
+  const deckSuitConcentration = clamp(Math.max(0, (maxSuit - 1) / nonStoneTotal - 0.25) / 0.75, 0, 1);
   const sortedRanks = deckMat ? Object.values(deckMat.full.ranks).sort((a, b) => b - a) : [4, 4];
-  const deckRankConcentration = clamp(((sortedRanks[0] ?? 4) + (sortedRanks[1] ?? 4)) / nonStoneTotal, 0, 1);
+  const deckRankConcentration = clamp(
+    Math.max(0, ((sortedRanks[0] ?? 4) + (sortedRanks[1] ?? 4) - 2) / nonStoneTotal - (2 / 13)) / (11 / 13),
+    0,
+    1,
+  );
 
-  // Roster structure & general scaler signals
+  // Roster structure & general scaler signals (permanent xMult counts exclude transient Campfire/Hit the Road)
   const jokerLimit = Math.max(1, pub.resources.jokerSlots);
   const jokerFillRatio = clamp(jokers.length / jokerLimit, 0, 1.5);
   const freeJokerSlotsNorm = clamp(Math.max(0, jokerLimit - jokers.length) / 3, 0, 2);
-  const activeXMultCountNorm = clamp(proxy.composition.activeXMultCount / 3, 0, 2);
-  const dormantXMultCountNorm = clamp(proxy.composition.dormantXMultCount / 2, 0, 2);
+  const activeXMultCountNorm = clamp(permProxy.composition.activeXMultCount / 3, 0, 2);
+  const dormantXMultCountNorm = clamp(permProxy.composition.dormantXMultCount / 2, 0, 2);
   const decayingCount = jokers.filter(j => DECAYING_SET.has(j.catalogId)).length;
   const decayingJokerRatio = jokers.length > 0 ? decayingCount / jokers.length : 0;
 
@@ -585,12 +630,15 @@ export function extractShadow22Features(pub: PublicDecisionState): Shadow22Featu
   const rerollBase = Math.max(0, 5 - 2 * ['v_reroll_surplus', 'v_reroll_glut'].filter(v => pub.vouchers.includes(v)).length);
   const effRerollCost = pub.shop ? pub.shop.rerollCost : rerollBase;
 
-  let scalingPotentialSum = 0;
+  let xMultScalingSum = 0;
+  let flatScalingSum = 0;
   let scalerAccumRaw = 0;
   for (const j of jokers) {
-    const rate = scalerGrowthRatePerRound(j.catalogId, pub, pub.money, effRerollCost, topHandPlayedConcentration, deckEnhancedRatio);
-    if (rate > 0) scalingPotentialSum += rate * roundsRemainingNorm;
-    if (j.counters.x100 !== undefined && j.counters.x100 !== null && j.counters.x100 > 100 && j.catalogId !== 'ramen') {
+    const xRate = xMultScalerGrowthRatePerRound(j.catalogId, pub, deckEnhancedRatio, steelCount, deckTotal);
+    if (xRate > 0) xMultScalingSum += xRate * futureRoundsNorm;
+    const fRate = flatScalerGrowthRatePerRound(j.catalogId, topHandPlayedConcentration);
+    if (fRate > 0) flatScalingSum += fRate * futureRoundsNorm;
+    if (j.counters.x100 !== undefined && j.counters.x100 !== null && j.counters.x100 > 100 && !EXCLUDE_ACCUM_X100_SET.has(j.catalogId)) {
       scalerAccumRaw += (j.counters.x100 - 100) * 0.35;
     }
     if (j.counters.mult !== undefined && j.counters.mult !== null && j.counters.mult > 0 && !DECAYING_SET.has(j.catalogId)) {
@@ -605,7 +653,8 @@ export function extractShadow22Features(pub: PublicDecisionState): Shadow22Featu
     if (j.catalogId === 'supernova') scalerAccumRaw += topHandPlayed;
     if (j.catalogId === 'fortune_teller') scalerAccumRaw += pub.history.tarotsUsed;
   }
-  const scalingPotentialHorizon = clamp(scalingPotentialSum / 2.0, 0, 2.5);
+  const scalingPotentialHorizon = clamp(xMultScalingSum / 2.0, 0, 2.5);
+  const flatScalingHorizon = clamp(flatScalingSum / 2.0, 0, 2.5);
   const scalerCurrentAccumLog = clamp(Math.log1p(Math.max(0, scalerAccumRaw)) / 5, 0, 2.0);
 
   // Key specific mechanical synergies required by Etapa 2.2a
@@ -748,6 +797,9 @@ export function extractShadow22Features(pub: PublicDecisionState): Shadow22Featu
   const effectiveReserve = (ante === 8 && pub.nextBlindKind === 'boss' && !hasJoker('bull') && !hasJoker('bootstraps'))
     ? 0
     : capDollars;
+  const interestCapDeficitNorm = effectiveReserve > 0
+    ? clamp(Math.max(0, effectiveReserve - pub.money) / 25, 0, 1)
+    : 0;
   const excessCashOverCapNorm = clamp(Math.max(0, pub.money - effectiveReserve) / 40, 0, 2.0);
   const creditLim = jokers.reduce((s, j) => s + (j.catalogId === 'credit_card' ? 20 : 0), 0);
   const debtPressure = creditLim > 0 && pub.money < 0
@@ -766,7 +818,8 @@ export function extractShadow22Features(pub: PublicDecisionState): Shadow22Featu
     else if (j.catalogId === 'trading' || j.catalogId === 'midas_mask' || j.catalogId === 'egg' || j.catalogId === 'gift' || j.catalogId === 'satellite') econPerRound += 3.0;
   }
   econPerRound += Math.min(4, goldCardCount * 0.6);
-  const econEnginePower = clamp((econPerRound * roundsRemainingNorm) / 10, 0, 2.0);
+  // Strictly 0.0 on Ante 8 Boss (zero future shops remain)
+  const econEnginePower = clamp((econPerRound * futureRoundsNorm) / 10, 0, 2.0);
 
   const voucherWeighted = pub.vouchers.reduce((s, vk) => s + (HIGH_VALUE_VOUCHERS[vk] ?? 0.3), 0);
   const voucherPowerNorm = clamp(voucherWeighted / 4.0, 0, 2.0);
@@ -894,6 +947,7 @@ export function extractShadow22Features(pub: PublicDecisionState): Shadow22Featu
     dormantXMultCountNorm,
     decayingJokerRatio,
     scalingPotentialHorizon,
+    flatScalingHorizon,
     scalerCurrentAccumLog,
     flashCardSynergy,
     supernovaSynergy,
@@ -913,6 +967,7 @@ export function extractShadow22Features(pub: PublicDecisionState): Shadow22Featu
     topHandPlayedConcentration,
     moneyNorm,
     interestEarnedNorm,
+    interestCapDeficitNorm,
     excessCashOverCapNorm,
     debtPressure,
     econEnginePower,
