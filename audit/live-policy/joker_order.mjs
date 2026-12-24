@@ -202,6 +202,15 @@ function estimateCopyValue(joker, visible, activeKeys) {
   return 5;
 }
 
+// Keep unrelated positions stable, including the protected Dagger tail.
+function orderMidasBeforeVampire(ordered) {
+  const pair = ordered.filter(x => ['j_midas_mask', 'j_vampire'].includes(x.joker.key));
+  if (pair.length < 2) return;
+  const positions = pair.map(x => ordered.indexOf(x));
+  pair.sort((a, b) => Number(a.joker.key === 'j_vampire') - Number(b.joker.key === 'j_vampire'));
+  positions.forEach((pos, i) => { ordered[pos] = pair[i]; });
+}
+
 /** Compute an optimal 0-based permutation of `visible.jokers.cards` or return `null` if no reorder is needed.
  * Strictly H1-safe: abstains whenever any joker is hidden (e.g. Amber Acorn). */
 export function planJokerOrder(visible, { protectDagger = true } = {}) {
@@ -280,6 +289,7 @@ export function planJokerOrder(visible, { protectDagger = true } = {}) {
     ordered.splice(insertAt, 0, ...brainstorms.map(x => ({ ...x, bucket: bsBucket })));
   }
 
+  orderMidasBeforeVampire(ordered);
   const permutation = ordered.map(x => x.index);
   if (permutation.length !== jokers.length) return null;
   if (permutation.every((oldIdx, newIdx) => oldIdx === newIdx)) return null;
@@ -351,6 +361,7 @@ export function planPreBlindJokerOrder(visible) {
     }
   }
 
+  orderMidasBeforeVampire(ordered);
   const permutation = ordered.map(x => x.index);
   if (permutation.length !== jokers.length) return null;
   if (permutation.every((oldIdx, newIdx) => oldIdx === newIdx)) return null;

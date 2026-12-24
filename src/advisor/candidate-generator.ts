@@ -1,3 +1,4 @@
+import {evaluateBoardConflicts} from './joker-synergies.js';
 import {ALL_JOKER_FACTS} from '../catalog/all-joker-facts.js';
 import {BOOSTER_CATALOG} from '../catalog/booster-catalog.js';
 import {deckDefinition} from '../catalog/decks.js';
@@ -441,6 +442,7 @@ export interface GenerateShopCandidatesOptions {
  /** Paso 2B (`A2-cal`): canonical joker ID matching in `isScalingOrEcon` (`trousers`, `caino`, `golden_joker`).
   * Defaults to `false` so A0/A1/A2 remain strictly without drift. */
  shopCal2B?:boolean|undefined;
+ shop2B?:boolean|undefined;
 }
 
 function isScalingOrEcon(catalogId:string,shopCal2B=false):boolean {
@@ -748,7 +750,8 @@ export function generateShopCandidates(
   });
  }
 
- // 5. Strategic standalone Joker sales (only when freeing Stencil slot, clearing Rental/Egg/Diet Cola, or crossing an interest threshold).
+ // 5. Strategic standalone sales, including hard conflicts in 2B.
+ const conflicts=options.shop2B===true?new Set(evaluateBoardConflicts(owned).flat()):undefined;
  const ownsStencil=owned.some(j=>j.catalogId==='stencil');
  for(const held of owned){
   const stickers=value(held.stickers)??[];
@@ -756,7 +759,7 @@ export function generateShopCandidates(
   const sellVal=value(held.sellValue)??0;
   const crossesInterest=Math.floor((money+sellVal)/5)>Math.floor(money/5)&&money<25;
   const specialSale=stickers.includes('rental')||held.catalogId==='egg'||held.catalogId==='diet_cola'||(ownsStencil&&held.catalogId!=='stencil');
-  if(!specialSale&&!crossesInterest)continue;
+  if(!specialSale&&!crossesInterest&&!conflicts?.has(normalizeCanonicalJokerId(held.catalogId)))continue;
   const proj=projectJokerSell(state,held,sellVal,h2SwapBaseValid,hasTurtleBeanOwned,hasOwnedCampfire,campfiresFastEligible);
   if(!proj)continue;
   candidates.push({

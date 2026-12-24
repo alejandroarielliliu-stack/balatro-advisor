@@ -1,3 +1,4 @@
+import {blocksMysticSummit} from './joker-synergies.js';
 import {ALL_JOKER_FACTS} from '../catalog/all-joker-facts.js';
 import {blindRequirement,SUIT_DEBUFF_BOSSES} from '../catalog/blinds.js';
 import {HAND_BASES} from '../catalog/initial.js';
@@ -49,6 +50,7 @@ export interface PartialScoreProxyOptions {
  /** Paso 2B (`A2-cal`): canonical ID matching in scaling/econ composition sets (`trousers`, `caino`, `golden_joker`).
   * Defaults to `false` so A0/A1/A2 remain strictly without drift. */
  shopCal2B?:boolean|undefined;
+ shop2B?:boolean|undefined;
 }
 
 const DECAYING_IDS=new Set(['popcorn','ice_cream','selzer','gros_michel']);
@@ -244,6 +246,7 @@ interface JokerHandBonus {
 }
 
 interface CalibratedJokerContext {
+ blockSummit:boolean;
  calibrated:boolean;
  strictObservedCounters:boolean;
  repeatFactor:number;
@@ -309,7 +312,7 @@ function evaluateSingleJokerForHand(
   case 'gros_michel': mult+=15; break;
   case 'popcorn': mult+=cMult!==undefined?Math.max(0,cMult):(strict?0:12); break;
   case 'ice_cream': chips+=cChips!==undefined?Math.max(0,cChips):(strict?0:60); break;
-  case 'mystic_summit': mult+=isNeedle?10:15; break;
+  case 'mystic_summit': if(!cal?.blockSummit)mult+=isNeedle?10:15; break;
   case 'misprint': mult+=11.5; break;
   case 'raised_fist': mult+=8; break;
   case 'banner': chips+=30*Math.max(0,discardsPerRound-1); break;
@@ -559,6 +562,7 @@ export function estimatePartialRunScore(
  const strictObservedCounters=Boolean(options.strictObservedCounters);
  const shopCal2B=Boolean(options.shopCal2B);
  const jokers=value(state.observed.jokers)??[];
+ const blockSummit=options.shop2B===true&&blocksMysticSummit(jokers);
  const nextBlind=value(state.observed.nextBlind);
  const visibleBoss=value(state.observed.visibleBoss);
  const ante=nextBlind?.ante??1;
@@ -652,8 +656,8 @@ export function estimatePartialRunScore(
   let bestCopyBonus:JokerHandBonus|null=null;
   let handUnknownCounters=0;
 
-  const calCtx:CalibratedJokerContext|undefined=(calibrated||strictObservedCounters)
-   ?{calibrated,strictObservedCounters,repeatFactor:repeat,debuffedSuit,debuffedSuitRatio,darkSuitRatio}
+  const calCtx:CalibratedJokerContext|undefined=(calibrated||strictObservedCounters||blockSummit)
+   ?{blockSummit,calibrated,strictObservedCounters,repeatFactor:repeat,debuffedSuit,debuffedSuitRatio,darkSuitRatio}
    :undefined;
 
   for(const joker of physicalScoring){
