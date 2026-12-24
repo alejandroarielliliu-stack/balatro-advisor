@@ -352,12 +352,14 @@ async function workerLoop() {
           const is21 = policyMode==='utility-2.1-bt' || is21Mc;
           const strictObservedCounters = resolvedPhaseA.recoverCounters;
           const shopCal2B = Boolean(resolvedPhaseA.shopCal2B);
+          const shop2B = Boolean(resolvedPhaseA.shop2B);
           const shadow = assessShopWithSelectiveSim(state, {
             ...(is22 ? { model: UTILITY_MODEL_V2_2, valueModel: VALUE_MODEL_V2_2 } : {}),
             ...(is21 ? { model: UTILITY_MODEL_V2_1_BT } : {}),
             ...(is21Mc ? { calibrated: true, mcRegime: true } : {}),
             ...(strictObservedCounters ? { strictObservedCounters: true } : {}),
             ...(shopCal2B ? { shopCal2B: true } : {}),
+            ...(shop2B ? { shop2B: true } : {}),
             selectiveSim: is21Mc
               ? {
                   engine: 'fast-mc',

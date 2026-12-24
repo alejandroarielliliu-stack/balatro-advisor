@@ -205,6 +205,8 @@ export interface ShadowShopOptions {
  strictObservedCounters?:boolean|undefined;
  /** Paso 2B (`A2-cal`): opt-in 2B shop fidelity/calibration flag. Defaults to `false` (A0/A1/A2 zero drift). */
  shopCal2B?:boolean|undefined;
+ /** Bloque 2B (`A2-2b`): opt-in analytical shop improvements. Defaults to `false` (A0/A1/A2/A2-cal zero drift). */
+ shop2B?:boolean|undefined;
  /** Internal optimization: reuse pre-generated candidates when `packCtx` is unchanged (e.g. second pass of `assessShopWithSelectiveSim`). */
  pregeneratedCandidates?:readonly GeneratedShopCandidate[]|undefined;
 }
@@ -235,6 +237,7 @@ export function assessShopShadow(
  const mcRegime=Boolean(options.mcRegime);
  const strictObservedCounters=Boolean(options.strictObservedCounters);
  const shopCal2B=Boolean(options.shopCal2B);
+ const shop2B=Boolean(options.shop2B);
  const simSurvivalCutoff=mcRegime?0.65:0.85;
  const proxyOpts=(calibrated||strictObservedCounters||shopCal2B)
   ?{...(calibrated?{calibrated:true}:{}),...(strictObservedCounters?{strictObservedCounters:true}:{}),...(shopCal2B?{shopCal2B:true}:{})}
@@ -261,7 +264,8 @@ export function assessShopShadow(
    });
 
  const candidates=options.pregeneratedCandidates??generateShopCandidates(state,packCtx,shopCal2B?{shopCal2B:true}:undefined);
- const extracted=candidates.map(candidate=>{
+ const eligible=shop2B?candidates.filter(c=>c.soldJokerCatalogId!=='stencil'):candidates;
+ const extracted=eligible.map(candidate=>{
   const features=extractStrategicFeatures(state,candidate,{
    baseProxy,
    baseHorizonCash,
@@ -272,6 +276,7 @@ export function assessShopShadow(
    ...(mcRegime?{mcRegime:true}:{}),
    ...(strictObservedCounters?{strictObservedCounters:true}:{}),
    ...(shopCal2B?{shopCal2B:true}:{}),
+   ...(shop2B?{shop2B:true}:{}),
   });
   const score=scoreFeatureVector(features,model);
   return {candidate,features,score};

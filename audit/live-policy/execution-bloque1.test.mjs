@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { applyJokerOrderToVisible, planJokerOrder, planPreBlindJokerOrder } from './joker_order.mjs';
 import { pickDeterministicPack } from './sweep.mjs';
+import { planVerdantLeafSell } from './verdant_leaf.mjs';
 
 test('Bloque 1 (joker_order): comodines +Mult on-scored/on-held siempre quedan a la izquierda de xMult on-scored/on-held (ej. [photograph, greedy_joker, smiley])', () => {
   const mkJ = (id, key, edition = 'BASE', effect = '', state = {}) => ({
@@ -218,4 +219,67 @@ test('Bloque 1 (pickDeterministicPack con Red Card): skipea sobres de relleno (+
     pack: { cards: [{ set: 'JOKER', key: 'j_devious' }, { set: 'JOKER', key: 'j_cavendish' }] },
   };
   assert.deepEqual(pickDeterministicPack(bufTop).params, { card: 1 });
+});
+
+test('Verdant Leaf: prioriza vender j_luchador (idx 4) y conserva j_erosion con [j_baseball, j_erosion, j_bull, j_ramen, j_luchador]', () => {
+  const baseHands = {
+    'High Card': { level: 4, chips: 35, mult: 4, played: 26, played_this_round: 0 },
+    Pair: { level: 2, chips: 25, mult: 3, played: 8, played_this_round: 0 },
+    'Two Pair': { level: 1, chips: 20, mult: 2, played: 2, played_this_round: 0 },
+    'Three of a Kind': { level: 1, chips: 30, mult: 3, played: 0, played_this_round: 0 },
+    Straight: { level: 1, chips: 30, mult: 4, played: 0, played_this_round: 0 },
+    Flush: { level: 1, chips: 35, mult: 4, played: 0, played_this_round: 0 },
+    'Full House': { level: 4, chips: 115, mult: 10, played: 1, played_this_round: 0 },
+    'Four of a Kind': { level: 1, chips: 60, mult: 7, played: 0, played_this_round: 0 },
+    'Straight Flush': { level: 1, chips: 100, mult: 8, played: 0, played_this_round: 0 },
+    'Five of a Kind': { level: 1, chips: 120, mult: 12, played: 0, played_this_round: 0 },
+    'Flush House': { level: 1, chips: 140, mult: 14, played: 0, played_this_round: 0 },
+    'Flush Five': { level: 1, chips: 160, mult: 16, played: 0, played_this_round: 0 },
+  };
+  const vis = {
+    state: 'SELECTING_HAND', ante_num: 8, round_num: 23, won: false, money: 27, deck: 'BLUE', stake: 'WHITE',
+    round: { hands_left: 6, discards_left: 4, chips: 0, hands_played: 0, discards_used: 0 },
+    blinds: { boss: { status: 'CURRENT', type: 'BOSS', name: 'Verdant Leaf', score: 100000 } },
+    hand: {
+      highlighted_limit: 5,
+      cards: [
+        { id: 1, value: { rank: 'A', suit: 'S' }, modifier: { enhancement: 'MULT' }, state: { debuff: true } },
+        { id: 2, value: { rank: 'K', suit: 'H' }, modifier: { enhancement: 'BONUS' }, state: { debuff: true } },
+        { id: 3, value: { rank: 'Q', suit: 'D' }, modifier: { enhancement: 'STEEL' }, state: { debuff: true } },
+        { id: 4, value: { rank: 'Q', suit: 'C' }, modifier: {}, state: { debuff: true } },
+        { id: 5, value: { rank: '9', suit: 'S' }, modifier: {}, state: { debuff: true } },
+        { id: 6, value: { rank: '7', suit: 'H' }, modifier: {}, state: { debuff: true } },
+        { id: 7, value: { rank: '5', suit: 'D' }, modifier: {}, state: { debuff: true } },
+        { id: 8, value: { rank: '3', suit: 'C' }, modifier: {}, state: { debuff: true } },
+      ],
+    },
+    jokers: {
+      limit: 5,
+      cards: [
+        { id: 10, key: 'j_baseball', label: 'Baseball Card', value: { effect: 'Uncommon Jokers each give X1.5 Mult' }, modifier: {}, state: {}, cost: { sell: 4 } },
+        { id: 11, key: 'j_erosion', label: 'Erosion', value: { effect: '+4 Mult for each card below 52 (Currently +12 Mult)' }, modifier: {}, state: {}, cost: { sell: 3 } },
+        { id: 12, key: 'j_bull', label: 'Bull', value: { effect: '+2 Chips for each $1 you have (Currently +54 Chips)' }, modifier: {}, state: {}, cost: { sell: 3 } },
+        { id: 13, key: 'j_ramen', label: 'Ramen', value: { effect: 'X1.37 Mult, loses X0.01 Mult per card discarded' }, modifier: {}, state: {}, cost: { sell: 3 } },
+        { id: 14, key: 'j_luchador', label: 'Luchador', value: { effect: 'Sell this card to disable the current Boss Blind' }, modifier: {}, state: {}, cost: { sell: 2 } },
+      ],
+    },
+    consumables: { limit: 2, cards: [] },
+    used_vouchers: {},
+    hands: baseHands,
+  };
+  const plan = planVerdantLeafSell(vis);
+  assert.ok(plan, 'Debe recomendar vender un comodín en Verdant Leaf.');
+  assert.equal(plan.method, 'sell');
+  assert.equal(plan.params.joker, 4, 'Debe vender j_luchador (idx 4) y conservar j_erosion (idx 1).');
+  assert.equal(plan.diagnostics.soldKey, 'j_luchador');
+
+  // General tiebreak without Luchador: pure econ/utility (j_golden) sells before active scoring (j_erosion).
+  const visNoLuchador = structuredClone(vis);
+  visNoLuchador.jokers.cards[4] = {
+    id: 15, key: 'j_golden', label: 'Golden Joker', value: { effect: 'Earn $4 at end of round' }, modifier: {}, state: {}, cost: { sell: 3 },
+  };
+  visNoLuchador.jokers.cards[1].value.effect = '+4 Mult for each card below 52 (Currently +0 Mult)';
+  const planEcon = planVerdantLeafSell(visNoLuchador);
+  assert.ok(planEcon);
+  assert.equal(planEcon.diagnostics.soldKey, 'j_golden', 'Sin Luchador, debe sacrificar utilidad/econ pura (j_golden) antes que j_erosion.');
 });

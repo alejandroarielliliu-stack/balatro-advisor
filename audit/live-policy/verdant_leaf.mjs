@@ -13,6 +13,28 @@ const PROTECT_PRIORITY = new Set([
   'j_family', 'j_order', 'j_tribe', 'j_drivers_license', 'j_acrobat',
 ]);
 
+// Pure sacrifice / utility / end-of-round economy jokers with zero direct in-round scoring:
+// in Ante 8 Verdant Leaf these should always be sacrificed before active +Mult/+Chips/xMult jokers.
+const PURE_SACRIFICE_OR_ECON_KEYS = new Set([
+  'j_diet_cola', 'j_mr_bones', 'j_invisible', 'j_egg', 'j_gift',
+  'j_golden', 'j_cloud_9', 'j_rocket', 'j_to_the_moon', 'j_delayed_grat',
+  'j_mail', 'j_todo_list', 'j_reserved_parking', 'j_business', 'j_faceless',
+  'j_chaos', 'j_credit_card', 'j_astronomer', 'j_cartomancer', 'j_hallucination',
+  'j_riff_raff', 'j_burglar', 'j_drunkard', 'j_juggler', 'j_troubadour',
+  'j_turtle_bean', 'j_four_fingers', 'j_shortcut', 'j_smeared', 'j_splash',
+  'j_pareidolia', 'j_showman', 'j_ring_master', 'j_chicot', 'j_vagabond',
+  'j_seance', 'j_sixth_sense', 'j_8_ball', 'j_superposition', 'j_space',
+  'j_dna', 'j_trading', 'j_midas_mask', 'j_marble', 'j_certificate',
+  'j_hiker', 'j_matador', 'j_oops',
+]);
+
+function sacrificeTier(key) {
+  if (key === 'j_luchador') return 0;
+  if (PURE_SACRIFICE_OR_ECON_KEYS.has(key)) return 1;
+  if (PROTECT_PRIORITY.has(key)) return 3;
+  return 2;
+}
+
 function isCardDebuffed(card) {
   if (!card) return false;
   if (Array.isArray(card.state) && card.state.includes('DEBUFF')) return true;
@@ -125,17 +147,23 @@ export function planVerdantLeafSell(visible, adapted = null, mouthLock = null, d
       finishesNow: afterScore >= remaining,
       meetsPace: afterRoundProjected >= remaining,
       isProtected,
+      tier: sacrificeTier(joker.key),
       sellValue,
     });
   }
 
   candidates.sort((a, b) => {
+    // Luchador disables Verdant Leaf directly while preserving every scoring joker (even under Baseball Card).
+    if ((a.key === 'j_luchador') !== (b.key === 'j_luchador')) {
+      return a.key === 'j_luchador' ? -1 : 1;
+    }
     if (a.finishesNow !== b.finishesNow) return Number(b.finishesNow) - Number(a.finishesNow);
-    // Within 3% projected round score band, prefer sacrificing non-protected / cheaper joker.
+    // Within 3% projected round score band, prefer sacrificing pure utility/econ jokers before active scoring sources.
     const maxS = Math.max(a.afterRoundProjected, b.afterRoundProjected, 1);
     if (Math.abs(a.afterRoundProjected - b.afterRoundProjected) / maxS > 0.03) {
       return b.afterRoundProjected - a.afterRoundProjected;
     }
+    if (a.tier !== b.tier) return a.tier - b.tier;
     if (a.isProtected !== b.isProtected) return Number(a.isProtected) - Number(b.isProtected);
     if (a.sellValue !== b.sellValue) return a.sellValue - b.sellValue;
     return b.afterScore - a.afterScore || a.idx - b.idx;

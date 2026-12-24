@@ -4,14 +4,16 @@ import type { CandidateAction } from '../decision-contract.js';
  * - A0 (Control): exact 7f41dd1 behavior (no recovered counters, legacy swap path).
  * - A1 (Observability): public counter recovery + canonical ID/unknown-counter fidelity, legacy swaps.
  * - A2 (Full Fase A): public counter recovery + structured executable swaps with pre/post validation.
- * - A2-cal (Paso 2B opt-in): A2 + explicit 2B shop fidelity/calibration flag (zero drift on A0/A1/A2). */
-export type PhaseAArm = 'A0' | 'A1' | 'A2' | 'A2-cal';
+ * - A2-cal (Paso 2B.1 opt-in): A2 + explicit 2B.1 shop fidelity flag (zero drift on A0/A1/A2).
+ * - A2-2b (Bloque 2B opt-in): A2 + deterministic analytical improvements (Stencil dead-weight sell, off-build planet guard, smooth reroll cap). */
+export type PhaseAArm = 'A0' | 'A1' | 'A2' | 'A2-cal' | 'A2-2b';
 
 export interface PhaseAOptions {
   arm?: PhaseAArm | undefined;
   recoverCounters?: boolean | undefined;
   structuredSwaps?: boolean | undefined;
   shopCal2B?: boolean | undefined;
+  shop2B?: boolean | undefined;
 }
 
 export interface ResolvedPhaseAConfig {
@@ -19,6 +21,7 @@ export interface ResolvedPhaseAConfig {
   readonly recoverCounters: boolean;
   readonly structuredSwaps: boolean;
   readonly shopCal2B?: true | undefined;
+  readonly shop2B?: true | undefined;
 }
 
 const ARM_DEFAULTS: Readonly<Record<PhaseAArm, ResolvedPhaseAConfig>> = Object.freeze({
@@ -26,6 +29,7 @@ const ARM_DEFAULTS: Readonly<Record<PhaseAArm, ResolvedPhaseAConfig>> = Object.f
   A1: Object.freeze({ arm: 'A1', recoverCounters: true, structuredSwaps: false }),
   A2: Object.freeze({ arm: 'A2', recoverCounters: true, structuredSwaps: true }),
   'A2-cal': Object.freeze({ arm: 'A2-cal', recoverCounters: true, structuredSwaps: true, shopCal2B: true }),
+  'A2-2b': Object.freeze({ arm: 'A2-2b', recoverCounters: true, structuredSwaps: true, shop2B: true }),
 });
 
 /** Resolve Fase A / Paso 2B experimental isolation flags. Rejects unknown arm names explicitly.
@@ -36,9 +40,10 @@ export function resolvePhaseAConfig(input?: PhaseAOptions | PhaseAArm | null): R
     const raw = input.trim();
     const upper = raw.toUpperCase();
     if (upper === 'A2-CAL' || upper === 'A2_CAL') return ARM_DEFAULTS['A2-cal'];
+    if (upper === 'A2-2B' || upper === 'A2_2B') return ARM_DEFAULTS['A2-2b'];
     const key = upper as PhaseAArm;
     if (!Object.hasOwn(ARM_DEFAULTS, key)) {
-      throw new Error(`Brazo experimental de Fase A desconocido: "${input}". Usa A0, A1, A2 o A2-cal.`);
+      throw new Error(`Brazo experimental de Fase A desconocido: "${input}". Usa A0, A1, A2, A2-cal o A2-2b.`);
     }
     return ARM_DEFAULTS[key];
   }
@@ -46,15 +51,23 @@ export function resolvePhaseAConfig(input?: PhaseAOptions | PhaseAArm | null): R
   const recoverCounters = input.recoverCounters ?? base.recoverCounters;
   const structuredSwaps = input.structuredSwaps ?? base.structuredSwaps;
   const shopCal2B = input.shopCal2B ?? Boolean(base.shopCal2B);
-  if (!shopCal2B) {
+  const shop2B = input.shop2B ?? Boolean(base.shop2B);
+  if (!shopCal2B && !shop2B) {
     if (!recoverCounters && !structuredSwaps) return ARM_DEFAULTS.A0;
     if (recoverCounters && !structuredSwaps) return ARM_DEFAULTS.A1;
     if (recoverCounters && structuredSwaps) return ARM_DEFAULTS.A2;
     // Allow explicit custom flag combination while keeping arm metadata transparent.
     return Object.freeze({ arm: base.arm, recoverCounters, structuredSwaps });
   }
-  if (recoverCounters && structuredSwaps) return ARM_DEFAULTS['A2-cal'];
-  return Object.freeze({ arm: base.arm, recoverCounters, structuredSwaps, shopCal2B: true });
+  if (shopCal2B && !shop2B && recoverCounters && structuredSwaps) return ARM_DEFAULTS['A2-cal'];
+  if (shop2B && !shopCal2B && recoverCounters && structuredSwaps) return ARM_DEFAULTS['A2-2b'];
+  return Object.freeze({
+    arm: base.arm,
+    recoverCounters,
+    structuredSwaps,
+    ...(shopCal2B ? { shopCal2B: true as const } : {}),
+    ...(shop2B ? { shop2B: true as const } : {}),
+  });
 }
 
 /** Canonical joker ID aliases mapping external/legacy strings onto ALL_JOKER_FACTS catalog keys. */

@@ -1396,7 +1396,7 @@ export function parseSweepArgs(args = process.argv.slice(2)) {
     },
   });
   if (!values.output || (!values.lote && !values.seeds)) {
-    throw new Error('Uso: node audit/live-policy/sweep.mjs --output <dir> (--lote <lote.json> | --seeds S1,S2,...) [--port 12346] [--policy utility-2.1-mc|utility-2.1-bt|legacy-1.9|shadow-2.2|shadow-2.2-dp] [--dp-tau 0.04] [--dp-samples-m 6] [--phase-a A0|A1|A2|A2-cal] [--epsilon 0] [--explore-mode none|targeted] [--deck BLUE] [--stake WHITE] [--max-actions 600] [--resume]');
+    throw new Error('Uso: node audit/live-policy/sweep.mjs --output <dir> (--lote <lote.json> | --seeds S1,S2,...) [--port 12346] [--policy utility-2.1-mc|utility-2.1-bt|legacy-1.9|shadow-2.2|shadow-2.2-dp] [--dp-tau 0.04] [--dp-samples-m 6] [--phase-a A0|A1|A2|A2-cal|A2-2b] [--epsilon 0] [--explore-mode none|targeted] [--deck BLUE] [--stake WHITE] [--max-actions 600] [--resume]');
   }
   const epsilon = values.epsilon ? Number(values.epsilon) : 0;
   if (!Number.isFinite(epsilon) || epsilon < 0 || epsilon > 0.5) {
