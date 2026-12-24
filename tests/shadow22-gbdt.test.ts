@@ -634,6 +634,64 @@ test('Etapa 2.2d structural fixes: transient Campfire/HitTheRoad isolation, Lapl
   assert.ok(Math.abs(extractShadow22Features(projectPublicDecisionStateFromGameState(sSeedMoney, { phase: 'SHOP' })).interestCapDeficitNorm - 0.6) < 1e-9);
 });
 
+test('Etapa 2.2e conditional deck scalers: 0-prerequisite Vampire/Steel/LuckyCat/Glass/DriversLicense/Canio get 0 scaling & 0 dormantXMult, unlocked by deck/Tarot engines', () => {
+  const mkState = (jokers: JokerInstance[], deckCards: Card[] = standardDeck()): GameStateV02 => {
+    const s = newBaseState('cond-22e-test');
+    s.observed.money = known(15);
+    s.observed.nextBlind = known({ ante: 2, kind: 'small', bossId: known('none'), target: known(800), reward: known(3) });
+    s.observed.visibleBoss = known({ ante: 2, kind: 'boss', bossId: known('the_hook'), target: known(1600), reward: known(5) });
+    s.observed.jokers = known(jokers);
+    s.observed.deck = makeDeckCards(deckCards);
+    return s;
+  };
+
+  // 1. Vampire with 0/52 enhanced cards & no Tarot engine -> scalingPotentialHorizon === 0 AND dormantXMultCountNorm === 0
+  const fVamp0 = extractShadow22Features(projectPublicDecisionStateFromGameState(mkState([makeJoker('vampire', 'j1', { x100: 100 })]), { phase: 'SHOP' }));
+  assert.equal(fVamp0.scalingPotentialHorizon, 0, 'Vampire with 0 enhanced cards & no Tarot engine must have 0 scalingPotentialHorizon');
+  assert.equal(fVamp0.dormantXMultCountNorm, 0, 'Vampire with 0 enhanced cards & no Tarot engine must NOT count as viable dormant xMult');
+
+  // Vampire with 6 enhanced cards -> positive scaling AND counts as dormant xMult
+  const deckEnh6: Card[] = standardDeck().map((c, idx) => (idx < 6 ? { ...c, enhancement: 'bonus' } : c));
+  const fVampEnh = extractShadow22Features(projectPublicDecisionStateFromGameState(mkState([makeJoker('vampire', 'j1', { x100: 100 })], deckEnh6), { phase: 'SHOP' }));
+  assert.ok(fVampEnh.scalingPotentialHorizon > 0.2, 'Vampire with 6 enhanced cards must gain scalingPotentialHorizon');
+  assert.ok(fVampEnh.dormantXMultCountNorm > 0, 'Vampire with 6 enhanced cards is a viable dormant xMult');
+
+  // Vampire with 0 enhanced cards BUT Midas Mask on board -> unlocked scaling!
+  const fVampMidas = extractShadow22Features(projectPublicDecisionStateFromGameState(
+    mkState([makeJoker('vampire', 'j1', { x100: 100 }), makeJoker('midas_mask', 'j2')]),
+    { phase: 'SHOP' },
+  ));
+  assert.ok(fVampMidas.scalingPotentialHorizon > 0.2, 'Vampire + Midas Mask must unlock scalingPotentialHorizon');
+
+  // 2. Steel Joker, Lucky Cat, Glass Joker, Drivers License with 0 prerequisite -> 0 scaling & 0 dormantXMult
+  for (const id of ['steel_joker', 'lucky_cat', 'glass', 'drivers_license'] as const) {
+    const f0 = extractShadow22Features(projectPublicDecisionStateFromGameState(mkState([makeJoker(id, 'j1', { x100: 100 })]), { phase: 'SHOP' }));
+    assert.equal(f0.scalingPotentialHorizon, 0, `${id} with 0 prerequisite must have 0 scalingPotentialHorizon`);
+    assert.equal(f0.dormantXMultCountNorm, 0, `${id} with 0 prerequisite must have 0 dormantXMultCountNorm`);
+  }
+
+  // With Steel/Lucky/Glass cards present, they unlock cleanly
+  const deckSpecial: Card[] = standardDeck().map((c, idx) =>
+    idx < 4 ? { ...c, enhancement: 'steel' } : idx < 8 ? { ...c, enhancement: 'lucky' } : idx < 11 ? { ...c, enhancement: 'glass' } : c,
+  );
+  for (const id of ['steel_joker', 'lucky_cat', 'glass'] as const) {
+    const fOk = extractShadow22Features(projectPublicDecisionStateFromGameState(mkState([makeJoker(id, 'j1', { x100: 100 })], deckSpecial), { phase: 'SHOP' }));
+    assert.ok(fOk.scalingPotentialHorizon > 0.05, `${id} with prerequisite cards must have positive scalingPotentialHorizon`);
+  }
+
+  // 3. Canio with 0 face cards -> 0 scaling & 0 dormant; standard 12-face deck -> full scaling
+  const noFaceDeck: Card[] = standardDeck().filter(c => !['J', 'Q', 'K'].includes(c.rank));
+  const fCanio0 = extractShadow22Features(projectPublicDecisionStateFromGameState(mkState([makeJoker('caino', 'j1', { x100: 100 })], noFaceDeck), { phase: 'SHOP' }));
+  const fCanio12 = extractShadow22Features(projectPublicDecisionStateFromGameState(mkState([makeJoker('caino', 'j1', { x100: 100 })]), { phase: 'SHOP' }));
+  assert.equal(fCanio0.scalingPotentialHorizon, 0);
+  assert.equal(fCanio0.dormantXMultCountNorm, 0);
+  assert.ok(fCanio12.scalingPotentialHorizon > 0.3);
+
+  // 4. Unconditional shop scalers (Hologram, Constellation) remain unaffected
+  const fHolo = extractShadow22Features(projectPublicDecisionStateFromGameState(mkState([makeJoker('hologram', 'j1', { x100: 100 })]), { phase: 'SHOP' }));
+  assert.ok(fHolo.scalingPotentialHorizon > 0.3 && fHolo.dormantXMultCountNorm > 0);
+});
+
 test('Exported TS GBDT model artifact integrity (< 60 KB, schema match, exact vector parity, valid probabilities)', () => {
   const modelPath = resolve(process.cwd(), 'src/advisor/shadow22/gbdt-model.ts');
   const sizeBytes = statSync(modelPath).size;

@@ -118,6 +118,10 @@ const DECAYING_SET = new Set(['popcorn', 'ice_cream', 'selzer', 'gros_michel', '
 const TRANSIENT_RESET_XMULT_SET = new Set(['campfire', 'hit_the_road']);
 /** Jokers whose `x100` counter must never feed permanent `scalerCurrentAccumLog`. */
 const EXCLUDE_ACCUM_X100_SET = new Set(['ramen', 'campfire', 'hit_the_road']);
+/** Board engines that actively generate Tarots or enhanced cards (unlocking Vampire scaling even before deck enhancements accumulate). */
+const TAROT_OR_ENHANCE_ENGINE_SET = new Set([
+  'midas_mask', 'marble', 'cartomancer', 'vagabond', 'hallucination', '8_ball', 'superposition',
+]);
 const FACE_RELIANT_SET = new Set([
   'photograph', 'scary_face', 'smiley', 'sock_and_buskin',
   'baron', 'triboulet', 'midas_mask', 'business', 'reserved_parking',
@@ -354,26 +358,70 @@ function estimateSingleCopyablePower(
   return score;
 }
 
-/** Multiplicative (`xMult`) scaler growth potential per future round (strictly independent of transient cash). */
-function xMultScalerGrowthRatePerRound(
-  id: string,
-  pub: PublicDecisionState,
-  enhancedRatio: number,
-  steelCount: number,
-  deckTotal: number,
-): number {
+interface DeckScalerContext {
+  readonly deckKnown: boolean;
+  readonly deckTotal: number;
+  readonly enhancedCount: number;
+  readonly enhancedRatio: number;
+  readonly steelCount: number;
+  readonly luckyCount: number;
+  readonly glassCount: number;
+  readonly effectiveFaceCount: number;
+  readonly hasTarotEngine: boolean;
+  readonly hasMidas: boolean;
+  readonly hasOops: boolean;
+  readonly discardsPerRound: number;
+}
+
+/** True when a conditional deck-dependent xMult joker has ZERO deck/board prerequisite (pure dead slot at X1.0). */
+function hasUnmetDeckXMultPrerequisite(id: string, ctx: DeckScalerContext): boolean {
+  if (!ctx.deckKnown) return false; // H1: never assume 0 when deck is unknown
+  switch (id) {
+    case 'vampire': return ctx.enhancedCount === 0 && !ctx.hasTarotEngine;
+    case 'steel_joker': return ctx.steelCount === 0;
+    case 'lucky_cat': return ctx.luckyCount === 0;
+    case 'glass': return ctx.glassCount === 0;
+    case 'drivers_license': return ctx.enhancedCount === 0;
+    case 'caino': return ctx.effectiveFaceCount === 0;
+    default: return false;
+  }
+}
+
+/** Multiplicative (`xMult`) scaler growth potential per future round (strictly independent of transient cash
+ * and gated on real deck/board prerequisites so 0-prerequisite conditional scalers never get phantom credit). */
+function xMultScalerGrowthRatePerRound(id: string, ctx: DeckScalerContext): number {
   switch (id) {
     case 'constellation': return 1.15;
     case 'hologram': return 1.10;
-    case 'yorick': return 1.05;
-    case 'caino': return 0.85;
-    case 'vampire': return 0.70 + 1.2 * Math.min(0.4, enhancedRatio);
+    case 'yorick': return ctx.discardsPerRound > 0 ? 1.05 : 0;
+    case 'caino': {
+      if (ctx.deckKnown && ctx.effectiveFaceCount === 0) return 0;
+      return 0.85 * clamp(ctx.effectiveFaceCount / 8, 0.2, 1.0);
+    }
+    case 'vampire': {
+      if (ctx.deckKnown && ctx.enhancedCount === 0 && !ctx.hasTarotEngine) return 0;
+      const enhPart = ctx.enhancedCount > 0
+        ? (clamp(ctx.enhancedCount / 10, 0.10, 1.0) * 0.85 + Math.min(0.4, ctx.enhancedRatio) * 1.0)
+        : 0;
+      const enginePart = ctx.hasMidas ? 0.65 : ctx.hasTarotEngine ? 0.25 : 0;
+      return Math.min(1.25, enhPart + enginePart);
+    }
     case 'madness': return 0.50;
-    case 'steel_joker': return 0.20 + 1.1 * Math.min(0.3, steelCount / Math.max(1, deckTotal));
+    case 'steel_joker': {
+      if (ctx.deckKnown && ctx.steelCount === 0) return 0;
+      return Math.min(0.25, 0.08 * ctx.steelCount) + 1.1 * Math.min(0.3, ctx.steelCount / Math.max(1, ctx.deckTotal));
+    }
     case 'obelisk': return 0.35;
     case 'campfire': return 0.35; // Intrinsic rate without money coupling (avoids $2 phantom jumps)
-    case 'lucky_cat': return 0.25 + 1.1 * Math.min(0.3, (pub.deck?.filter(c => c.enhancement === 'lucky').length ?? 0) / Math.max(1, deckTotal));
-    case 'glass': return 0.25 + 1.0 * Math.min(0.25, (pub.deck?.filter(c => c.enhancement === 'glass').length ?? 0) / Math.max(1, deckTotal));
+    case 'lucky_cat': {
+      if (ctx.deckKnown && ctx.luckyCount === 0) return 0;
+      const base = Math.min(0.30, 0.08 * ctx.luckyCount) + 1.1 * Math.min(0.3, ctx.luckyCount / Math.max(1, ctx.deckTotal));
+      return (ctx.hasOops ? 1.5 : 1.0) * base;
+    }
+    case 'glass': {
+      if (ctx.deckKnown && ctx.glassCount === 0) return 0;
+      return Math.min(0.30, 0.10 * ctx.glassCount) + 1.0 * Math.min(0.25, ctx.glassCount / Math.max(1, ctx.deckTotal));
+    }
     default: return 0;
   }
 }
@@ -583,24 +631,49 @@ export function extractShadow22Features(pub: PublicDecisionState): Shadow22Featu
   let enhancedCount = 0;
   let steelCount = 0;
   let glassCount = 0;
+  let luckyCount = 0;
   let goldCardCount = 0;
   let blueSealCount = 0;
   let redSealCount = 0;
+  let purpleSealCount = 0;
   let kingsCount = 0;
   let steelKingsCount = 0;
+  let faceCount = 12;
   if (deckMat) {
     for (const [enh, n] of Object.entries(deckMat.full.enhancements)) {
       if (enh !== 'none') enhancedCount += n;
     }
     steelCount = deckMat.full.enhancements.steel ?? 0;
     glassCount = deckMat.full.enhancements.glass ?? 0;
+    luckyCount = deckMat.full.enhancements.lucky ?? 0;
     goldCardCount = deckMat.full.enhancements.gold ?? 0;
     blueSealCount = deckMat.full.seals.blue ?? 0;
     redSealCount = deckMat.full.seals.red ?? 0;
+    purpleSealCount = deckMat.full.seals.purple ?? 0;
     kingsCount = deckMat.full.ranks.K ?? 0;
     steelKingsCount = deckMat.full.steelKings ?? 0;
+    faceCount = deckMat.full.faces;
   }
   const deckEnhancedRatio = clamp(enhancedCount / Math.max(1, deckTotal), 0, 1);
+  const effectiveFaceCount = hasPareidolia ? nonStoneTotal : faceCount;
+  const hasMidas = hasJoker('midas_mask');
+  const hasTarotEngine = hasMidas
+    || purpleSealCount > 0
+    || jokers.some(j => TAROT_OR_ENHANCE_ENGINE_SET.has(j.catalogId));
+  const deckScalerCtx: DeckScalerContext = {
+    deckKnown: deckMat !== null,
+    deckTotal,
+    enhancedCount,
+    enhancedRatio: deckEnhancedRatio,
+    steelCount,
+    luckyCount,
+    glassCount,
+    effectiveFaceCount,
+    hasTarotEngine,
+    hasMidas,
+    hasOops: hasJoker('oops'),
+    discardsPerRound: pub.resources.discardsPerRound,
+  };
   const deckSteelGlassPower = clamp(
     (2.0 * steelCount + 1.5 * glassCount + 1.2 * blueSealCount + 1.0 * redSealCount) / Math.max(10, deckTotal),
     0,
@@ -617,12 +690,21 @@ export function extractShadow22Features(pub: PublicDecisionState): Shadow22Featu
     1,
   );
 
-  // Roster structure & general scaler signals (permanent xMult counts exclude transient Campfire/Hit the Road)
+  // Roster structure & general scaler signals (permanent xMult counts exclude transient Campfire/Hit the Road
+  // and dormantXMultCount excludes conditional deck-dependent xMult jokers whose deck prerequisite is 0).
   const jokerLimit = Math.max(1, pub.resources.jokerSlots);
   const jokerFillRatio = clamp(jokers.length / jokerLimit, 0, 1.5);
   const freeJokerSlotsNorm = clamp(Math.max(0, jokerLimit - jokers.length) / 3, 0, 2);
   const activeXMultCountNorm = clamp(permProxy.composition.activeXMultCount / 3, 0, 2);
-  const dormantXMultCountNorm = clamp(permProxy.composition.dormantXMultCount / 2, 0, 2);
+  let unmetPrerequisiteDormantCount = 0;
+  for (const j of jokers) {
+    const x100 = j.counters.x100 ?? 100;
+    if (x100 <= 101 && hasUnmetDeckXMultPrerequisite(j.catalogId, deckScalerCtx)) {
+      unmetPrerequisiteDormantCount++;
+    }
+  }
+  const effectiveDormantXMultCount = Math.max(0, permProxy.composition.dormantXMultCount - unmetPrerequisiteDormantCount);
+  const dormantXMultCountNorm = clamp(effectiveDormantXMultCount / 2, 0, 2);
   const decayingCount = jokers.filter(j => DECAYING_SET.has(j.catalogId)).length;
   const decayingJokerRatio = jokers.length > 0 ? decayingCount / jokers.length : 0;
 
@@ -634,7 +716,7 @@ export function extractShadow22Features(pub: PublicDecisionState): Shadow22Featu
   let flatScalingSum = 0;
   let scalerAccumRaw = 0;
   for (const j of jokers) {
-    const xRate = xMultScalerGrowthRatePerRound(j.catalogId, pub, deckEnhancedRatio, steelCount, deckTotal);
+    const xRate = xMultScalerGrowthRatePerRound(j.catalogId, deckScalerCtx);
     if (xRate > 0) xMultScalingSum += xRate * futureRoundsNorm;
     const fRate = flatScalerGrowthRatePerRound(j.catalogId, topHandPlayedConcentration);
     if (fRate > 0) flatScalingSum += fRate * futureRoundsNorm;
@@ -871,9 +953,11 @@ export function extractShadow22Features(pub: PublicDecisionState): Shadow22Featu
       if (o.kind === 'joker') {
         const canBuy = o.price <= (jokers.length < jokerLimit || o.edition === 'negative' ? buyBudget : swapBudget);
         if (!canBuy) continue;
+        const normOfferId = normalizeCanonicalJokerId(o.catalogId);
+        const unmetPrereq = hasUnmetDeckXMultPrerequisite(normOfferId, deckScalerCtx);
         let pot = 0.25;
-        if (canonicalInSet(o.catalogId, TIER3_XMULT_JOKERS)) pot = 0.95;
-        else if (canonicalInSet(o.catalogId, TIER2_SCALING_JOKERS)) pot = 0.65 + 0.45 * roundsRemainingNorm;
+        if (!unmetPrereq && canonicalInSet(o.catalogId, TIER3_XMULT_JOKERS)) pot = 0.95;
+        else if (!unmetPrereq && canonicalInSet(o.catalogId, TIER2_SCALING_JOKERS)) pot = 0.65 + 0.45 * roundsRemainingNorm;
         else if (canonicalInSet(o.catalogId, ECON_JOKERS) || canonicalInSet(o.catalogId, UNMODELED_ACTIVE_ECON_JOKERS)) pot = 0.45 + 0.35 * roundsRemainingNorm;
         if (o.edition === 'polychrome') pot += 0.45;
         else if (o.edition === 'holographic') pot += 0.25;

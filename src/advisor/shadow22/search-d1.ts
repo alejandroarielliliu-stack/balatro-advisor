@@ -362,6 +362,17 @@ function evaluateDomainOverrideGuard(
   if (opts.isPi0) return null;
   const a = cand.action;
   if (a.kind === 'sell_joker' && !opts.allowStandaloneSellOverride) {
+    // Etapa 2.2e Stencil exception: selling a non-Stencil joker directly increases Stencil's XMult
+    // (still subject to margin τ and Fast-MC guardrail; never allowed to sell Stencil itself).
+    const owned = factVal(state.observed.jokers) ?? [];
+    const hasStencil = owned.some(j => normalizeCanonicalJokerId(j.catalogId) === 'stencil');
+    if (hasStencil) {
+      const soldJ = owned.find(j => j.instanceId === a.sellInstanceId);
+      const soldCat = normalizeCanonicalJokerId(cand.soldJokerCatalogId ?? soldJ?.catalogId ?? '');
+      if (soldCat && soldCat !== 'stencil') {
+        return null;
+      }
+    }
     return 'standalone_sell_override_disabled';
   }
   if (a.kind === 'buy_voucher') {

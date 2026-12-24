@@ -422,16 +422,16 @@ test('shadow-2.2-dp H1 purity: 0.0 exact invariance under ID/seed/deck/shop-orde
   }
 });
 
-test('Etapa 2.2c blockers: standalone sell_joker disabled, Hieroglyph visibleAnte/Fast-MC, v_blank/merchants/madness guards, step-free cycle & boughtJokerCatalogIds', () => {
-  // 1. Standalone sell_joker override blocked by default (0 examples in crn-dataset-v2)
-  const stencilState = makeShopState({
+test('Etapa 2.2c blockers: standalone sell_joker disabled (non-Stencil), Hieroglyph visibleAnte/Fast-MC, v_blank/merchants/madness guards, step-free cycle & boughtJokerCatalogIds', () => {
+  // 1. Standalone sell_joker override blocked by default on non-Stencil boards (0 examples in crn-dataset-v2)
+  const nonStencilSellState = makeShopState({
     ante: 4,
     blindKind: 'small',
     blindTarget: 6000,
-    money: 35,
+    money: 18, // crosses $20 interest threshold when selling a $2+ joker
     jokerSlots: 5,
     jokers: [
-      makeJoker('stencil', { instanceId: 'j-st', sellValue: 4 }),
+      makeJoker('half_joker', { instanceId: 'j-hf', sellValue: 3 }),
       makeJoker('square', { instanceId: 'j-sq', sellValue: 2 }),
       makeJoker('bull', { instanceId: 'j-bu', sellValue: 3 }),
       makeJoker('smiley', { instanceId: 'j-sm', sellValue: 2 }),
@@ -456,16 +456,16 @@ test('Etapa 2.2c blockers: standalone sell_joker disabled, Hieroglyph visibleAnt
       r: [2, -1, -1],
     }],
   };
-  const dpNoSell = assessShopShadow22Dp(stencilState, {
+  const dpNoSell = assessShopShadow22Dp(nonStencilSellState, {
     unlockProfile: 'initially_unlocked',
     marginTau: 0.01,
     stochasticSamplesM: 2,
     budgetMs: 500,
     model: sellFavorModel,
   });
-  assert.notEqual(dpNoSell.selectedAction.kind, 'sell_joker', 'sell_joker aislado no debe hacer override por defecto');
+  assert.notEqual(dpNoSell.selectedAction.kind, 'sell_joker', 'sell_joker aislado no debe hacer override por defecto sin Stencil');
   assert.ok((dpNoSell.domainGuard.reasons.standalone_sell_override_disabled ?? 0) > 0);
-  const dpAllowSell = assessShopShadow22Dp(stencilState, {
+  const dpAllowSell = assessShopShadow22Dp(nonStencilSellState, {
     unlockProfile: 'initially_unlocked',
     marginTau: 0.01,
     stochasticSamplesM: 2,
@@ -676,4 +676,104 @@ test('Etapa 2.2c blockers: standalone sell_joker disabled, Hieroglyph visibleAnt
     assert.equal(sb.loopBlocked, true, 'No debe permitir vender/swap-out un comodín recién comprado en la misma visita');
     assert.equal(sb.loopBlockReason, 'sell_bought_joker_cycle');
   }
+});
+
+test('Etapa 2.2e: Vampire with 0/52 enhanced cards gets no phantom scaling override, and Stencil enables sell_joker override on non-Stencil jokers only', () => {
+  // 1. Vampire with 0/52 enhanced cards & no Tarot engine must NOT trigger scaling/dormant xMult override over hold
+  const vampState = makeShopState({
+    ante: 1,
+    blindKind: 'boss',
+    blindTarget: 600,
+    money: 8,
+    jokerSlots: 5,
+    jokers: [
+      makeJoker('supernova', { instanceId: 'j-sup' }),
+      makeJoker('photograph', { instanceId: 'j-pho' }),
+    ],
+    cardOffers: [
+      { offerId: 'o-vamp', kind: 'joker', catalogId: 'vampire', label: 'Vampire', edition: known('base'), stickers: known([]), price: known(7) },
+    ],
+  });
+  const scalingAndDormantModel: Shadow22GbdtModelArtifact = {
+    ...SHADOW22_GBDT_MODEL,
+    modelVersion: 'test-vamp-prereq',
+    baseLogit: 0,
+    learningRate: 1.0,
+    shopLogitOffset: 0,
+    exitLogitOffset: 0,
+    temperature: 1,
+    trees: [
+      {
+        f: [SHADOW22_FEATURE_KEYS.indexOf('scalingPotentialHorizon'), -1, -1],
+        v: [0.05, 0, 2.0],
+        l: [1, -1, -1],
+        r: [2, -1, -1],
+      },
+      {
+        f: [SHADOW22_FEATURE_KEYS.indexOf('dormantXMultCountNorm'), -1, -1],
+        v: [0.1, 0, 2.0],
+        l: [1, -1, -1],
+        r: [2, -1, -1],
+      },
+    ],
+  };
+  const dpVamp0 = assessShopShadow22Dp(vampState, {
+    unlockProfile: 'initially_unlocked',
+    marginTau: 0.04,
+    stochasticSamplesM: 2,
+    budgetMs: 500,
+    model: scalingAndDormantModel,
+  });
+  assert.notEqual(dpVamp0.structuredPlan.boughtCatalogId, 'vampire', 'Vampire con 0/52 cartas mejoradas no debe recibir override fantasma');
+
+  // 2. Stencil exception: with Stencil on board, standalone sell_joker is allowed for non-Stencil jokers, NEVER for Stencil itself!
+  const stencilBoard = makeShopState({
+    ante: 4,
+    blindKind: 'small',
+    blindTarget: 6000,
+    money: 16, // crosses $20 interest when selling Stencil ($4), so candidate-generator emits sell_joker for Stencil too!
+    jokerSlots: 5,
+    jokers: [
+      makeJoker('stencil', { instanceId: 'j-st', sellValue: 4 }),
+      makeJoker('mystic_summit', { instanceId: 'j-ms', sellValue: 2 }),
+      makeJoker('red_card', { instanceId: 'j-rc', sellValue: 2, counters: { mult: known(0) } }),
+      makeJoker('devious', { instanceId: 'j-dv', sellValue: 2 }),
+      makeJoker('joker', { instanceId: 'j-jk', sellValue: 1 }),
+    ],
+    cardOffers: [],
+  });
+  const freeSlotModel: Shadow22GbdtModelArtifact = {
+    ...SHADOW22_GBDT_MODEL,
+    modelVersion: 'test-stencil-sell',
+    baseLogit: 0,
+    learningRate: 1.0,
+    shopLogitOffset: 0,
+    exitLogitOffset: 0,
+    temperature: 1,
+    trees: [{
+      f: [SHADOW22_FEATURE_KEYS.indexOf('freeJokerSlotsNorm'), -1, -1],
+      v: [0.1, -1.0, 2.5],
+      l: [1, -1, -1],
+      r: [2, -1, -1],
+    }],
+  };
+  const dpStencil = assessShopShadow22Dp(stencilBoard, {
+    unlockProfile: 'initially_unlocked',
+    marginTau: 0.01,
+    stochasticSamplesM: 2,
+    budgetMs: 500,
+    model: freeSlotModel,
+  });
+  const sellStencilCand = dpStencil.candidates.find(c => c.action.kind === 'sell_joker' && c.action.sellInstanceId === 'j-st');
+  assert.ok(sellStencilCand, 'El generador emite sell_joker sobre stencil al cruzar umbral de interés');
+  assert.equal(sellStencilCand.domainGuardBlocked, true, 'Nunca debe permitirse override sell_joker vendiendo al propio Stencil');
+  assert.equal(sellStencilCand.domainGuardReason, 'standalone_sell_override_disabled');
+
+  const sellNonStencilCands = dpStencil.candidates.filter(c => c.action.kind === 'sell_joker' && c.action.sellInstanceId !== 'j-st');
+  assert.ok(sellNonStencilCands.length >= 1, 'Debe haber candidatos sell_joker sobre otros comodines');
+  for (const c of sellNonStencilCands) {
+    assert.equal(c.domainGuardBlocked, false, `Con Stencil en mesa, sell_joker sobre ${c.canonicalActionKey} debe estar habilitado`);
+  }
+  assert.equal(dpStencil.selectedAction.kind, 'sell_joker', 'Con Stencil en mesa debe poder ejecutar override sell_joker sobre otro comodín');
+  assert.notEqual(dpStencil.structuredPlan.soldCatalogId, 'stencil', 'Nunca debe vender Stencil');
 });

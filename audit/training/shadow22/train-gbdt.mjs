@@ -1869,13 +1869,60 @@ function serializeArtifactToTs(artifact) {
   return [
     `import type { Shadow22GbdtModelArtifact } from './gbdt-inference.js';`,
     ``,
-    `/** Etapa 2.2d Shadow 2.2 DP shared H(s)/B(y) GBDT value model (${artifact.modelVersion}).`,
+    `/** Etapa 2.2e Shadow 2.2 DP shared H(s)/B(y) GBDT value model (${artifact.modelVersion}).`,
     ` * Trained strictly on crn-dataset-v2/train_core (592 prefixes / 90 runs / 5,163 rows) with`,
     ` * physical monotonicity constraints and inner-OOF joint calibration;`,
     ` * train_cal, dev-20, val-50, val_new, and exam-100 were strictly excluded from training & tuning. */`,
     `export const SHADOW22_GBDT_MODEL: Shadow22GbdtModelArtifact = ${json};`,
     ``,
   ].join('\n');
+}
+
+function buildModelArtifact(variantKey, expRes, core) {
+  const artifactVariant = variantKey.startsWith('M2') ? 'M2' : variantKey.startsWith('M1') ? 'M1' : 'M0';
+  return {
+    formatVersion: SHADOW22_GBDT_FORMAT_VERSION,
+    modelVersion: `shadow22-gbdt-2.2e-${variantKey.toLowerCase()}`,
+    featureSchema: SHADOW22_FEATURE_SCHEMA,
+    variant: artifactVariant,
+    trainedAt: new Date().toISOString(),
+    datasetVersion: 'shadow22-crn-dataset-2',
+    corpusHash: core.corpusHash,
+    featureKeys: [...SHADOW22_FEATURE_KEYS],
+    baseLogit: expRes.finalModel.baseLogit,
+    learningRate: expRes.finalModel.learningRate,
+    shopLogitOffset: expRes.finalModel.shopLogitOffset,
+    exitLogitOffset: expRes.finalModel.exitLogitOffset,
+    temperature: expRes.finalModel.temperature,
+    trees: expRes.finalModel.trees,
+    hyperparams: {
+      numTrees: expRes.finalHyperparams.numTrees,
+      maxDepth: expRes.finalHyperparams.maxDepth,
+      learningRate: expRes.finalHyperparams.learningRate,
+      lambdaL2: expRes.finalHyperparams.lambdaL2,
+      minChildWeight: expRes.finalHyperparams.minChildWeight,
+      deltaAuxLambda: expRes.finalHyperparams.deltaAuxLambda,
+    },
+    metrics: {
+      trainCorePrefixes: core.prefixes.length,
+      trainCoreRuns: new Set(core.prefixes.map(p => p.runKey)).size,
+      trainCoreRows: core.rows.length,
+      oofBrierH: expRes.oofEval.byRole.H_all.brier,
+      oofBrierB: expRes.oofEval.byRole.B_exit.brier,
+      oofLogLossH: expRes.oofEval.byRole.H_all.logLoss,
+      oofLogLossB: expRes.oofEval.byRole.B_exit.logLoss,
+      oofPairedBiasHB_pp: expRes.oofEval.pairedBiasHB.biasPp,
+      oofDeltaMse: expRes.oofEval.deltaQ.all.mse,
+      oofDeltaMseZero: expRes.oofEval.deltaQ.all.mseZero,
+      oofDeltaCorr: expRes.oofEval.deltaQ.all.pearson,
+      oofDecisionGainPp: expRes.oofEval.decisionPolicy.tau0.meanGainPp,
+      oofDecisionGainClusterSePp: expRes.oofEval.decisionPolicy.tau0.clusterSePp,
+      calBrierH: expRes.calEval.byRole.H_all.brier,
+      calBrierB: expRes.calEval.byRole.B_exit.brier,
+      calDeltaCorr: expRes.calEval.deltaQ.all.pearson,
+      calDecisionGainPp: expRes.calEval.decisionPolicy.tau0.meanGainPp,
+    },
+  };
 }
 
 async function main() {
@@ -1886,6 +1933,7 @@ async function main() {
       out: { type: 'string' },
       'export-ts': { type: 'string' },
       export: { type: 'boolean' },
+      'export-candidate': { type: 'string' },
     },
   });
 
@@ -1893,6 +1941,51 @@ async function main() {
   const calDir = resolve(values.cal ?? 'audit/training/runs/crn-dataset-v2/train_cal');
   const reportDir = resolve(values.out ?? 'audit/training/runs/crn-dataset-v2');
   const exportTsPath = resolve(values['export-ts'] ?? 'src/advisor/shadow22/gbdt-model.ts');
+
+  // Fast export-only switch from already-trained Gate E candidates (avoids re-running 12-min nested CV)
+  if (values['export-candidate']) {
+    const key = values['export-candidate'];
+    const candPath = resolve(reportDir, 'gate-e-candidates.json');
+    const reportPath = resolve(reportDir, 'gate-b-report.json');
+    const cands = JSON.parse(readFileSync(candPath, 'utf8'));
+    const rep = JSON.parse(readFileSync(reportPath, 'utf8'));
+    const entry = cands[key];
+    if (!entry) throw new Error(`Unknown candidate ${key} in ${candPath}`);
+    const core = loadAndProjectCrnSplit(coreDir);
+    const cal = loadAndProjectCrnSplit(calDir);
+    const artifact = entry.artifact;
+    let maxAbsDiff = 0;
+    for (const r of [...core.rows, ...cal.rows]) {
+      const pNode = predictShadow22ValueFromVector(r.x, r.phase, artifact).winProb;
+      const pTs = predictShadow22Value(r.publicState, artifact).winProb;
+      const diff = Math.abs(pNode - pTs);
+      if (diff > maxAbsDiff) maxAbsDiff = diff;
+    }
+    const tsSource = serializeArtifactToTs(artifact);
+    const artifactSizeBytes = Buffer.byteLength(tsSource, 'utf8');
+    writeFileSync(exportTsPath, tsSource, 'utf8');
+    rep.winnerVariant = key;
+    rep.artifactVariant = artifact.variant;
+    rep.selectionRule = 'Etapa 2.2e Gate E: strictly train_core 5-fold OOF ΔQ / SLOT_LOCK_SWAP_SCALER + action-distribution safety gate (Standard Pack no-Hologram <= 2 in tr23-cal-20-a2 at tau=4pp; train_cal labels untouched)';
+    rep.artifactStats = {
+      ...rep.artifactStats,
+      modelVersion: artifact.modelVersion,
+      tsSizeBytes: artifactSizeBytes,
+      tsSizeKB: +(artifactSizeBytes / 1024).toFixed(2),
+      treesCount: artifact.trees.length,
+      hyperparams: artifact.hyperparams,
+      temperature: artifact.temperature,
+      shopLogitOffset: artifact.shopLogitOffset,
+      exitLogitOffset: artifact.exitLogitOffset,
+      phaseDeltaExit: round6(artifact.exitLogitOffset - artifact.shopLogitOffset),
+      monotonicity: entry.monotonicity,
+      nodeVsTsMaxAbsDiff: maxAbsDiff,
+    };
+    rep.top15Features = entry.top15Features;
+    writeFileSync(reportPath, JSON.stringify(rep, null, 2) + '\n');
+    console.log(`EXPORTED_CANDIDATE=${key} version=${artifact.modelVersion} size=${(artifactSizeBytes / 1024).toFixed(2)}KB maxAbsDiff=${maxAbsDiff} mono=${entry.monotonicity.violations}`);
+    return;
+  }
 
   const t0 = performance.now();
   const core = loadAndProjectCrnSplit(coreDir);
@@ -1958,51 +2051,17 @@ async function main() {
   console.log('\nOOF candidate ranking (strictly train_core, zero train_cal peeking):', scoredCandidates);
   const winnerKey = scoredCandidates[0].key;
   const winner = experiments[winnerKey];
-  const artifactVariant = winnerKey.startsWith('M2') ? 'M2' : winnerKey.startsWith('M1') ? 'M1' : 'M0';
+  const artifact = buildModelArtifact(winnerKey, winner, core);
+  const artifactVariant = artifact.variant;
 
-  const artifact = {
-    formatVersion: SHADOW22_GBDT_FORMAT_VERSION,
-    modelVersion: `shadow22-gbdt-2.2d-${winnerKey.toLowerCase()}`,
-    featureSchema: SHADOW22_FEATURE_SCHEMA,
-    variant: artifactVariant,
-    trainedAt: new Date().toISOString(),
-    datasetVersion: 'shadow22-crn-dataset-2',
-    corpusHash: core.corpusHash,
-    featureKeys: [...SHADOW22_FEATURE_KEYS],
-    baseLogit: winner.finalModel.baseLogit,
-    learningRate: winner.finalModel.learningRate,
-    shopLogitOffset: winner.finalModel.shopLogitOffset,
-    exitLogitOffset: winner.finalModel.exitLogitOffset,
-    temperature: winner.finalModel.temperature,
-    trees: winner.finalModel.trees,
-    hyperparams: {
-      numTrees: winner.finalHyperparams.numTrees,
-      maxDepth: winner.finalHyperparams.maxDepth,
-      learningRate: winner.finalHyperparams.learningRate,
-      lambdaL2: winner.finalHyperparams.lambdaL2,
-      minChildWeight: winner.finalHyperparams.minChildWeight,
-      deltaAuxLambda: winner.finalHyperparams.deltaAuxLambda,
-    },
-    metrics: {
-      trainCorePrefixes: core.prefixes.length,
-      trainCoreRuns: new Set(core.prefixes.map(p => p.runKey)).size,
-      trainCoreRows: core.rows.length,
-      oofBrierH: winner.oofEval.byRole.H_all.brier,
-      oofBrierB: winner.oofEval.byRole.B_exit.brier,
-      oofLogLossH: winner.oofEval.byRole.H_all.logLoss,
-      oofLogLossB: winner.oofEval.byRole.B_exit.logLoss,
-      oofPairedBiasHB_pp: winner.oofEval.pairedBiasHB.biasPp,
-      oofDeltaMse: winner.oofEval.deltaQ.all.mse,
-      oofDeltaMseZero: winner.oofEval.deltaQ.all.mseZero,
-      oofDeltaCorr: winner.oofEval.deltaQ.all.pearson,
-      oofDecisionGainPp: winner.oofEval.decisionPolicy.tau0.meanGainPp,
-      oofDecisionGainClusterSePp: winner.oofEval.decisionPolicy.tau0.clusterSePp,
-      calBrierH: winner.calEval.byRole.H_all.brier,
-      calBrierB: winner.calEval.byRole.B_exit.brier,
-      calDeltaCorr: winner.calEval.deltaQ.all.pearson,
-      calDecisionGainPp: winner.calEval.decisionPolicy.tau0.meanGainPp,
-    },
-  };
+  // Save M2_zeroOff and M2 candidate artifacts for side-by-side Gate E verification (untracked runs/ dir)
+  const gateECandidates = Object.fromEntries(
+    ['M2_zeroOff', 'M2'].map(k => [k, {
+      artifact: buildModelArtifact(k, experiments[k], core),
+      monotonicity: experiments[k].monotonicity,
+      top15Features: experiments[k].featureImportance.slice(0, 15),
+    }]),
+  );
 
   // Parity verification: Node trainer vector evaluator vs pure TS end-to-end `predictShadow22Value(publicState, artifact)`
   let maxAbsDiff = 0;
@@ -2071,6 +2130,7 @@ async function main() {
   };
 
   mkdirSync(reportDir, { recursive: true });
+  writeFileSync(resolve(reportDir, 'gate-e-candidates.json'), JSON.stringify(gateECandidates, null, 2) + '\n');
   writeFileSync(resolve(reportDir, 'gate-b-report.json'), JSON.stringify(gateBReport, null, 2) + '\n');
   console.log(`\nWINNER=${winnerKey} size=${gateBReport.artifactStats.tsSizeKB}KB maxAbsDiff=${maxAbsDiff} leafMs=${gateBReport.artifactStats.fullLeafLatencyMs}ms (tree=${gateBReport.artifactStats.treeOnlyLatencyMs}ms)`);
   console.log('Top 10 features:', gateBReport.top15Features.slice(0, 10));
