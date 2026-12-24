@@ -558,19 +558,113 @@ export function resolveSurplusCompareFallback(advice, visible) {
   return null;
 }
 
+const RED_CARD_TOP_BUFFOON_JOKERS = new Set([
+  'j_blueprint', 'j_brainstorm', 'j_triboulet', 'j_yorick', 'j_canio', 'j_caino', 'j_chicot', 'j_perkeo',
+  'j_cavendish', 'j_hologram', 'j_constellation', 'j_card_sharp', 'j_blackboard', 'j_baseball', 'j_ramen',
+  'j_stencil', 'j_drivers_license', 'j_steel_joker', 'j_lucky_cat', 'j_glass', 'j_acrobat',
+  'j_duo', 'j_trio', 'j_family', 'j_order', 'j_tribe', 'j_throwback', 'j_campfire',
+  'j_ancient', 'j_bloodstone', 'j_baron', 'j_photograph', 'j_hanging_chad', 'j_sock_and_buskin',
+]);
+
+const RED_CARD_SOLID_OPEN_SLOT_JOKERS = new Set([
+  'j_supernova', 'j_fortune_teller', 'j_green_joker', 'j_ride_the_bus', 'j_red_card',
+  'j_spare_trousers', 'j_trousers', 'j_flash', 'j_bootstraps', 'j_swashbuckler',
+  'j_castle', 'j_runner', 'j_wee', 'j_blue_joker', 'j_stuntman', 'j_bull',
+  'j_gros_michel', 'j_abstract', 'j_mystic_summit', 'j_half', 'j_misprint',
+  'j_fibonacci', 'j_onyx_agate', 'j_arrowhead',
+]);
+
+const RED_CARD_EARLY_ECON_JOKERS = new Set([
+  'j_golden', 'j_rocket', 'j_mail', 'j_cloud_9', 'j_to_the_moon', 'j_delayed_grat', 'j_trading',
+]);
+
+const RED_CARD_EARLY_SURVIVAL_JOKERS = new Set([
+  'j_popcorn', 'j_jolly', 'j_mad', 'j_zany', 'j_droll', 'j_crazy',
+  'j_even_steven', 'j_smiley', 'j_scholar', 'j_riff_raff',
+]);
+
+function hasActiveVisibleJoker(visible, ...keys) {
+  const target = new Set(keys);
+  return (visible?.jokers?.cards ?? []).some(
+    j => j && target.has(j.key)
+      && !j.state?.hidden
+      && !(Array.isArray(j.state) && j.state.includes('HIDDEN'))
+      && !j.state?.debuff
+      && !(Array.isArray(j.state) && j.state.includes('DEBUFF'))
+      && !/All abilities are disabled/i.test(String(j.value?.effect ?? '')),
+  );
+}
+
+function buildHandsForRedCard(visible) {
+  const entries = Object.entries(visible?.hands ?? {}).map(([name, h]) => ({
+    name,
+    level: Number(h?.level ?? 1),
+    played: Number(h?.played ?? 0),
+  }));
+  if (!entries.length) return new Set();
+  entries.sort((a, b) => (b.level - a.level) || (b.played - a.played));
+  const onBuild = new Set();
+  const top1 = entries[0];
+  if (top1 && (top1.level >= 2 || top1.played >= 2)) {
+    onBuild.add(top1.name);
+  }
+  const top2 = entries[1];
+  if (top2 && (top2.level >= 2 || top2.played >= 4 || ((top1?.level ?? 1) <= 2 && top2.played >= 3))) {
+    onBuild.add(top2.name);
+  }
+  return onBuild;
+}
+
+function scoreStandardPackCard(c) {
+  let s = 0;
+  const seal = String(c?.modifier?.seal ?? 'NONE').toUpperCase();
+  const enh = String(c?.modifier?.enhancement ?? 'NONE').toUpperCase();
+  const ed = String(c?.modifier?.edition ?? 'NONE').toUpperCase();
+  if (seal === 'BLUE') s += 100;
+  else if (seal === 'PURPLE') s += 80;
+  else if (seal === 'RED') s += 75;
+  else if (seal === 'GOLD') s += 55;
+  if (enh === 'STEEL') s += 50;
+  else if (enh === 'GLASS') s += 45;
+  else if (enh === 'LUCKY' || enh === 'MULT') s += 20;
+  if (ed === 'POLYCHROME') s += 60;
+  else if (ed === 'HOLO' || ed === 'HOLOGRAPHIC') s += 35;
+  else if (ed === 'FOIL') s += 20;
+  return s;
+}
+
 /** Deterministic zero-token booster pack chooser for Tier-0 White Stake sweeps. */
 export function pickDeterministicPack(visible) {
   const packCards = visible.pack?.cards ?? [];
   const hand = visible.hand?.cards ?? [];
   if (!packCards.length) return { method: 'pack', params: { skip: true }, reason: 'Sweep: sobre vacío, omitir.' };
 
+  const hasRedCard = hasActiveVisibleJoker(visible, 'j_red_card', 'red_card');
+
   const blackHole = packCards.findIndex(c => c.key === 'c_black_hole' && !c.state?.hidden);
   if (blackHole >= 0) return { method: 'pack', params: { card: blackHole }, reason: 'Agujero negro visible. Sube un nivel a todas las manos.' };
   const firstSet = packCards[0]?.set;
-  // 1. Celestial Pack: choose planet matching highest-leveled/played hand.
+  // 1. Celestial Pack: choose planet matching highest-leveled/played hand (or skip off-build for Red Card +3 Mult).
   if (packCards.every(c => c.set === 'PLANET')) {
     const rankedHands = Object.entries(visible.hands ?? {})
       .sort((a, b) => (b[1].level - a[1].level) || (b[1].played - a[1].played));
+    if (hasRedCard && !hasActiveVisibleJoker(visible, 'j_constellation', 'constellation')) {
+      const onBuildHands = buildHandsForRedCard(visible);
+      let bestIdx = -1, bestScore = -1;
+      for (let i = 0; i < packCards.length; i++) {
+        const hName = PLANET_TO_HAND[packCards[i].key];
+        if (!onBuildHands.has(hName)) continue;
+        const rankPos = rankedHands.findIndex(([n]) => n === hName);
+        const h = visible.hands?.[hName];
+        const score = (h ? h.level * 10 + h.played * 3 : 0) + (rankPos === 0 ? 50 : 0)
+          + (['Two Pair', 'Pair', 'Flush', 'Full House'].includes(hName) ? 4 : 0);
+        if (score > bestScore) { bestScore = score; bestIdx = i; }
+      }
+      if (bestIdx < 0) {
+        return { method: 'pack', params: { skip: true }, reason: 'Sweep Celestial (Red Card): sin planeta principal/secundario del build, omitir (+3 Mult).' };
+      }
+      return { method: 'pack', params: { card: bestIdx }, reason: `Sweep Celestial: ${packCards[bestIdx].label || packCards[bestIdx].key}.` };
+    }
     let bestIdx = 0, bestScore = -1;
     for (let i = 0; i < packCards.length; i++) {
       const hName = PLANET_TO_HAND[packCards[i].key];
@@ -588,9 +682,27 @@ export function pickDeterministicPack(visible) {
   if (packCards.every(c => c.set === 'JOKER')) {
     const curJokers = visible.jokers?.cards?.length ?? 0;
     const limit = visible.jokers?.limit ?? 5;
-    const eligible = packCards.map((c, idx) => ({ c, idx }))
-      .filter(({ c }) => curJokers < limit);
+    let eligible = packCards.map((c, idx) => ({ c, idx }))
+      .filter(() => curJokers < limit);
     if (!eligible.length) return { method: 'pack', params: { skip: true }, reason: 'Sweep Buffoon: ranuras de comodín llenas.' };
+    if (hasRedCard) {
+      const ownsStencil = hasActiveVisibleJoker(visible, 'j_stencil', 'stencil');
+      const ante = Number(visible.ante_num ?? 1);
+      eligible = eligible.filter(({ c }) => {
+        const ed = String(c.modifier?.edition ?? 'NONE').toUpperCase();
+        if (ed === 'POLYCHROME' || ed === 'NEGATIVE') return true;
+        if (RED_CARD_TOP_BUFFOON_JOKERS.has(c.key)) return true;
+        if (ownsStencil) return false;
+        if (ed === 'HOLO' || ed === 'HOLOGRAPHIC') return true;
+        if (RED_CARD_SOLID_OPEN_SLOT_JOKERS.has(c.key)) return true;
+        if (ante <= 5 && RED_CARD_EARLY_ECON_JOKERS.has(c.key)) return true;
+        if (ante <= 2 && curJokers <= 2 && RED_CARD_EARLY_SURVIVAL_JOKERS.has(c.key)) return true;
+        return false;
+      });
+      if (!eligible.length) {
+        return { method: 'pack', params: { skip: true }, reason: 'Sweep Buffoon (Red Card): sin comodín que supere +3 Mult permanente, omitir.' };
+      }
+    }
     eligible.sort((a, b) => {
       const pa = HIGH_PRIORITY_JOKERS.indexOf(a.c.key);
       const pb = HIGH_PRIORITY_JOKERS.indexOf(b.c.key);
@@ -602,35 +714,30 @@ export function pickDeterministicPack(visible) {
     return { method: 'pack', params: { card: pick.idx }, reason: `Sweep Buffoon: ${pick.c.label || pick.c.key}.` };
   }
 
-  // 3. Standard Pack: take seals or strong enhancements/editions, else skip to avoid diluting deck.
+  // 3. Standard Pack: take seals or strong enhancements/editions, else skip to avoid diluting deck (stricter with Red Card unless Hologram is active).
   if (packCards.every(c => ['DEFAULT', 'ENHANCED'].includes(c.set))) {
-    const scoreStd = c => {
-      let s = 0;
-      const seal = String(c.modifier?.seal ?? 'NONE').toUpperCase();
-      const enh = String(c.modifier?.enhancement ?? 'NONE').toUpperCase();
-      const ed = String(c.modifier?.edition ?? 'NONE').toUpperCase();
-      if (seal === 'BLUE') s += 100;
-      else if (seal === 'PURPLE') s += 80;
-      else if (seal === 'RED') s += 75;
-      else if (seal === 'GOLD') s += 55;
-      if (enh === 'STEEL') s += 50;
-      else if (enh === 'GLASS') s += 45;
-      else if (enh === 'LUCKY' || enh === 'MULT') s += 20;
-      if (ed === 'POLYCHROME') s += 60;
-      else if (ed === 'HOLO' || ed === 'HOLOGRAPHIC') s += 35;
-      else if (ed === 'FOIL') s += 20;
-      return s;
-    };
-    const ranked = packCards.map((c, idx) => ({ c, idx, s: scoreStd(c) })).sort((a, b) => b.s - a.s);
-    if (ranked[0].s >= 35) {
+    const ranked = packCards.map((c, idx) => ({ c, idx, s: scoreStandardPackCard(c) })).sort((a, b) => b.s - a.s);
+    const minScore = hasRedCard && !hasActiveVisibleJoker(visible, 'j_hologram', 'hologram') ? 95 : 35;
+    if (ranked[0].s >= minScore) {
       return { method: 'pack', params: { card: ranked[0].idx }, reason: `Sweep Standard: valor ${ranked[0].s}.` };
     }
-    return { method: 'pack', params: { skip: true }, reason: 'Sweep Standard: sin sello ni mejora prioritaria, omitir.' };
+    return {
+      method: 'pack',
+      params: { skip: true },
+      reason: hasRedCard
+        ? 'Sweep Standard (Red Card): sin Hologram ni carta crítica, omitir (+3 Mult).'
+        : 'Sweep Standard: sin sello ni mejora prioritaria, omitir.',
+    };
   }
 
   // Helper indices for hand-targeting Tarots / Spectrals.
-  const handRanked = hand.map((c, idx) => ({ c, idx, rank: cardRankNum(c), plain: isPlainCard(c) }))
-    .filter(x => !x.c.state?.hidden);
+  const handRanked = hand.map((c, idx) => ({
+    c,
+    idx,
+    rank: cardRankNum(c),
+    plain: isPlainCard(c),
+    modScore: scoreStandardPackCard(c),
+  })).filter(x => !x.c.state?.hidden);
   const lowPlain = [...handRanked].sort((a, b) => (b.plain - a.plain) || (a.rank - b.rank));
   const highPlain = [...handRanked].sort((a, b) => (b.plain - a.plain) || (b.rank - a.rank));
   const jokersCount = visible.jokers?.cards?.length ?? 0;
@@ -639,8 +746,73 @@ export function pickDeterministicPack(visible) {
 
   // 4. Arcana / Spectral Packs.
   if (firstSet === 'TAROT' || firstSet === 'SPECTRAL') {
-    const findKey = key => packCards.findIndex(c => c.key === key);
+    const findKey = key => packCards.findIndex(c => c.key === key && !c.state?.hidden);
     let idx;
+    if (hasRedCard) {
+      const moneyNow = visible.money ?? 10;
+      const sellSum = (visible.jokers?.cards ?? []).reduce((s, j) => s + Number(j?.cost?.sell ?? 4), 0);
+      const ownsStencil = hasActiveVisibleJoker(visible, 'j_stencil', 'stencil');
+      if ((idx = findKey('c_soul')) >= 0 && jokersCount < jokerLimit) {
+        return { method: 'pack', params: { card: idx }, reason: 'Sweep Spectral: The Soul.' };
+      }
+      if ((idx = findKey('c_immolate')) >= 0) {
+        return { method: 'pack', params: { card: idx }, reason: 'Sweep Spectral: Immolate (+$20, adelgaza).' };
+      }
+      if ((idx = findKey('c_hermit')) >= 0 && moneyNow >= 8) {
+        return { method: 'pack', params: { card: idx }, reason: 'Sweep Arcana: The Hermit.' };
+      }
+      if ((idx = findKey('c_temperance')) >= 0 && jokersCount >= 2 && sellSum >= 8) {
+        return { method: 'pack', params: { card: idx }, reason: 'Sweep Arcana: Temperance.' };
+      }
+      if ((idx = findKey('c_trance')) >= 0 && lowPlain.length >= 1) {
+        return { method: 'pack', params: { card: idx, targets: [lowPlain[0].idx] }, reason: 'Sweep Spectral: Blue Seal.' };
+      }
+      if ((idx = findKey('c_deja_vu')) >= 0 && highPlain.length >= 1) {
+        return { method: 'pack', params: { card: idx, targets: [highPlain[0].idx] }, reason: 'Sweep Spectral: Red Seal.' };
+      }
+      if ((idx = findKey('c_cryptid')) >= 0) {
+        const bestMod = [...handRanked].sort((a, b) => (b.modScore - a.modScore) || (b.rank - a.rank))[0];
+        if (bestMod && bestMod.modScore >= 45) {
+          return { method: 'pack', params: { card: idx, targets: [bestMod.idx] }, reason: 'Sweep Spectral: Cryptid.' };
+        }
+      }
+      if ((idx = findKey('c_death')) >= 0 && handRanked.length >= 2) {
+        // In Balatro 1.0.1o, Death converts the LEFTmost selected hand card into the RIGHTmost selected hand card.
+        let bestPair = null, bestGain = 5;
+        for (let i = 0; i < handRanked.length; i++) {
+          const left = handRanked[i];
+          if (!left.plain) continue;
+          const leftVal = left.rank + left.modScore;
+          for (let j = i + 1; j < handRanked.length; j++) {
+            const right = handRanked[j];
+            if (right.idx <= left.idx) continue;
+            const gain = (right.rank + right.modScore) - leftVal;
+            if (gain > bestGain) {
+              bestGain = gain;
+              bestPair = [left.idx, right.idx];
+            }
+          }
+        }
+        if (bestPair) {
+          return { method: 'pack', params: { card: idx, targets: bestPair }, reason: 'Sweep Arcana: Death.' };
+        }
+      }
+      if ((idx = findKey('c_hanged_man')) >= 0 && lowPlain.length >= 2 && lowPlain[0].plain && lowPlain[1].plain) {
+        return { method: 'pack', params: { card: idx, targets: lowPlain.slice(0, 2).map(x => x.idx) }, reason: 'Sweep Arcana: The Hanged Man.' };
+      }
+      if ((idx = findKey('c_chariot')) >= 0 && lowPlain.length >= 1
+        && hasActiveVisibleJoker(visible, 'j_steel_joker', 'steel_joker', 'j_mime', 'mime', 'j_baron', 'baron')) {
+        return { method: 'pack', params: { card: idx, targets: [lowPlain[0].idx] }, reason: 'Sweep Arcana: The Chariot (Steel).' };
+      }
+      if ((idx = findKey('c_justice')) >= 0 && highPlain.length >= 1
+        && hasActiveVisibleJoker(visible, 'j_glass', 'glass')) {
+        return { method: 'pack', params: { card: idx, targets: [highPlain[0].idx] }, reason: 'Sweep Arcana: Justice (Glass).' };
+      }
+      if ((idx = findKey('c_judgement')) >= 0 && !ownsStencil && Number(visible.ante_num ?? 1) <= 2 && (jokerLimit - jokersCount) >= 2) {
+        return { method: 'pack', params: { card: idx }, reason: 'Sweep Arcana: Judgement.' };
+      }
+      return { method: 'pack', params: { skip: true }, reason: 'Sweep Arcana/Spectral (Red Card): sin Tarot/Espectral de alto impacto, omitir (+3 Mult).' };
+    }
     if ((idx = findKey('c_immolate')) >= 0) return { method: 'pack', params: { card: idx }, reason: 'Sweep Spectral: Immolate (+$20, adelgaza).' };
     if ((idx = findKey('c_hermit')) >= 0 && (visible.money ?? 0) >= 8) return { method: 'pack', params: { card: idx }, reason: 'Sweep Arcana: The Hermit.' };
     if ((idx = findKey('c_temperance')) >= 0 && jokersCount >= 2) return { method: 'pack', params: { card: idx }, reason: 'Sweep Arcana: Temperance.' };
