@@ -70,9 +70,9 @@ export function runSelectiveShopSimulation(
 ):SelectiveSimResult {
  const isFastMc=options.engine==='fast-mc';
  const threshold=options.uncertaintyThreshold??(isFastMc?0:SELECTIVE_SIM_UNCERTAINTY_THRESHOLD);
- const budgetMs=options.budgetMs??(isFastMc&&options.shop2B===true?9:undefined)??(isFastMc?FAST_MC_SELECTIVE_BUDGET_MS:SELECTIVE_SIM_BUDGET_MS);
+ const budgetMs=options.budgetMs??(isFastMc&&options.shop2B===true?12:undefined)??(isFastMc?FAST_MC_SELECTIVE_BUDGET_MS:SELECTIVE_SIM_BUDGET_MS);
  const maxCandidates=options.maxCandidates??(isFastMc&&options.shop2B===true?2:undefined)??(isFastMc?FAST_MC_SELECTIVE_MAX_CANDIDATES:SELECTIVE_SIM_MAX_CANDIDATES);
- const samples=options.samples??(isFastMc&&options.shop2B===true?16:undefined)??(isFastMc?FAST_MC_SELECTIVE_SAMPLES:SELECTIVE_SIM_SAMPLES);
+ const samples=options.samples??(isFastMc?FAST_MC_SELECTIVE_SAMPLES:SELECTIVE_SIM_SAMPLES);
 
  if(state.observed.deck.status!=='known'||initial.uncertainty<threshold||budgetMs<=0){
   return {
@@ -89,14 +89,12 @@ export function runSelectiveShopSimulation(
  const deadlineMs=started+budgetMs;
 
  // Simulate only the binding blind. The proxy still measures the other one.
- const bindingBoss=isFastMc&&!options.estimate&&options.shop2B===true&&initial.baseProxy.logScoreToBoss<initial.baseProxy.logScoreToNextBlind
+ const bindingBoss=options.shop2B===true&&initial.baseProxy.logScoreToBoss<initial.baseProxy.logScoreToNextBlind
   &&!!bossScenario(state);
- const bossCompared=bindingBoss||(isFastMc&&!options.estimate&&options.shop2B===true
-  &&state.observed.nextBlind.status==='known'&&state.observed.nextBlind.value.kind==='boss');
  let baseRates:{winRate:number;spareHandRate:number};
  const evaluateOne=(candState:GameStateV02,losesBoss=false):{winRate:number;spareHandRate:number}|null=>{
   if(isFastMc&&!options.estimate){
-   const est=estimateFastBlindMc(bossCompared?(bossScenario(candState,losesBoss)??candState):candState,{
+   const est=estimateFastBlindMc(bindingBoss?(bossScenario(candState,losesBoss)??candState):candState,{
     samples,
     deadlineMs,
     ...(options.strictObservedCounters?{strictObservedCounters:true}:{}),
@@ -132,7 +130,6 @@ export function runSelectiveShopSimulation(
  baseRates=baseEval;
 
  const baseSignal:SimulationSignal={
-  ...(bossCompared?{bossWinRate:baseRates.winRate}:{}),
   baseWinRate:baseRates.winRate,
   candidateWinRate:baseRates.winRate,
   candidateSpareHandRate:baseRates.spareHandRate,
@@ -168,7 +165,6 @@ export function runSelectiveShopSimulation(
   map.set(item.candidate.action.actionId,{
    baseWinRate:baseRates.winRate,
    candidateWinRate:candRates.winRate,
-   ...(bossCompared?{bossWinRate:baseRates.winRate,candidateBossWinRate:candRates.winRate}:{}),
    candidateSpareHandRate:candRates.spareHandRate,
   });
   simulatedActionIds.push(item.candidate.action.actionId);
