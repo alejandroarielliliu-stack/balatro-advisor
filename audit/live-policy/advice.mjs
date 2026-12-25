@@ -363,10 +363,8 @@ async function workerLoop() {
             selectiveSim: is21Mc
               ? {
                   engine: 'fast-mc',
-                  samples: FAST_MC_SELECTIVE_SAMPLES,
-                  maxCandidates: FAST_MC_SELECTIVE_MAX_CANDIDATES,
+                  ...(shop2B ? {} : { samples: FAST_MC_SELECTIVE_SAMPLES, maxCandidates: FAST_MC_SELECTIVE_MAX_CANDIDATES, budgetMs: FAST_MC_SELECTIVE_BUDGET_MS }),
                   uncertaintyThreshold: 0,
-                  budgetMs: FAST_MC_SELECTIVE_BUDGET_MS,
                   ...(strictObservedCounters ? { strictObservedCounters: true } : {}),
                 }
               : (is21 || is22)

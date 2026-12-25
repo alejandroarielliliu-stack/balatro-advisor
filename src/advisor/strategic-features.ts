@@ -27,9 +27,16 @@ const UNIVERSAL_SCALING_XMULT=new Set([
 ]);
 
 export interface SimulationSignal {
+ bossWinRate?:number;
+ candidateBossWinRate?:number;
  baseWinRate:number;
  candidateWinRate:number;
  candidateSpareHandRate:number;
+}
+
+export function bossDanger(margin:number,bossWinRate?:number){
+ return {deficit:margin<0||(bossWinRate!==undefined&&bossWinRate<0.5),
+  severe:margin<=-0.2||(bossWinRate!==undefined&&bossWinRate<=0.2)};
 }
 
 export interface FeatureExtractionContext {
@@ -54,6 +61,7 @@ export interface FeatureExtractionContext {
   * smooth reroll over-cap curve). Defaults to `false` so A0/A1/A2/A2-cal remain strictly bit-for-bit identical. */
  shop2B?:boolean|undefined;
  luchadorGain?:number|undefined;
+ bossRerollAllowed?:boolean;
  afterProxy?:PartialScoreProxyEstimate|undefined;
 }
 
@@ -371,8 +379,12 @@ export function extractStrategicFeatures(
    reserve=Math.min(baseReserve,ante>=7?15:20);
   }
  }
- const bossRescue=shop2B&&baseProxy.logScoreToBoss<0
-  &&(deltaLogBoss>0.05||context.luchadorGain!==undefined&&context.luchadorGain>0);
+ const danger=shop2B?bossDanger(baseProxy.logScoreToBoss,context.simByActionId?.get('hold')?.bossWinRate):undefined;
+ const canRefill=candidate.action.moneyAfter!==null&&moneyAfter>=6;
+ const rescueReroll=danger?.severe===true&&context.bossRerollAllowed===true&&canRefill&&candidate.action.kind==='reroll';
+ const mcImproves=sim?.candidateBossWinRate!==undefined&&sim.bossWinRate!==undefined&&sim.candidateBossWinRate-sim.bossWinRate>=0.125;
+ const bossRescue=danger?.deficit===true
+  &&(rescueReroll||deltaLogBoss>0.05||mcImproves||(context.luchadorGain??0)>0);
  if(bossRescue)reserve=Math.min(reserve,5);
  const surplusBefore=Math.max(0,moneyBefore-reserve);
  const holdExcessCashBase=!ownsCashScaler
@@ -421,6 +433,7 @@ export function extractStrategicFeatures(
    }
   }
  }
+ if(rescueReroll)rerollOverCapValue=Math.max(rerollOverCapValue,0.9);
  const rerollCostPenalty=candidate.action.kind==='reroll'
   ?clamp(candidate.action.price/5,0,2.5)+(ownsChaos&&candidate.action.price>=6&&regime!=='survival'?0.6:0)
   :0;

@@ -1,3 +1,12 @@
+const handId = name => name.toLowerCase().replaceAll(' ', '_').replace(/^(three|four|five)_of_a_kind$/, '$1_kind');
+
+export function recordRoundTelemetry(telemetry, writeRow, { id, before, decision, after, origin }) {
+  telemetry.observe(before, decision, after, origin);
+  if (before.state === 'SELECTING_HAND' && ['ROUND_EVAL', 'GAME_OVER', 'SHOP', 'BLIND_SELECT'].includes(after.state)) {
+    writeRow({ type: 'round_telemetry', id, ...telemetry.snapshot(after) });
+  }
+}
+
 export function createRoundTelemetry() {
   let round;
   const levels = new Map();
@@ -5,7 +14,7 @@ export function createRoundTelemetry() {
   const targets = new Set();
   const rememberLevels = visible => {
     for (const [handType, hand] of Object.entries(visible.hands ?? {})) {
-      if (Number.isFinite(hand.level)) levels.set(handType, hand.level);
+      if (Number.isFinite(hand.level)) levels.set(handId(handType), hand.level);
     }
   };
   return {
@@ -19,12 +28,13 @@ export function createRoundTelemetry() {
       }
       if (!round || before.state !== 'SELECTING_HAND') return;
       rememberLevels(after);
-      if (origin === 'hand_tool' && decision.best?.hand) targets.add(decision.best.hand);
+      if (origin === 'hand_tool' && decision.best?.hand) targets.add(handId(decision.best.hand));
       if (decision.method === 'play') {
         for (const [handType, hand] of Object.entries(after.hands ?? {})) {
           const previous = before.hands?.[handType]?.played;
           if (Number.isFinite(previous) && hand.played > previous) {
-            played.set(handType, (played.get(handType) ?? 0) + hand.played - previous);
+            const id = handId(handType);
+            played.set(id, (played.get(id) ?? 0) + hand.played - previous);
           }
         }
       }

@@ -1,5 +1,5 @@
 import { planTacticalLuchador } from './tactical-luchador.mjs';
-import { createRoundTelemetry } from './round-telemetry.mjs';
+import { createRoundTelemetry, recordRoundTelemetry } from './round-telemetry.mjs';
 /** Tier-0 zero-token White Stake sweep: lets Advisor itself drive BLIND_SELECT and SHOP
  * across a frozen seed batch, paired with the deterministic chooseHand pilot.
  * Surfaces crashes, timeouts (incomplete_calc), compare/tradeoff stalls, hold-with-excess-cash,
@@ -104,6 +104,15 @@ const visibleCreditLimit = (jokerCards, excludeIdx = -1) =>
   (jokerCards ?? []).reduce((sum, c, idx) => sum + (idx !== excludeIdx && c?.key === 'j_credit_card' ? 20 : 0), 0);
 
 /** Validate full pre-sell swap legality against live visible BalatroBot state + executor caps. */
+export function shopStepCost(method, shop2B) {
+  if (!shop2B) return 1;
+  return method === 'next_round' ? 0 : method === 'swap' ? 2 : 1;
+}
+
+export function shopVisitLimit(shop2B) {
+  return shop2B === true ? 24 : 10;
+}
+
 export function validateVisibleSwapPreSell(visible, sellId, buyId, options = {}) {
   const remainingShopSteps = options.remainingShopSteps;
   const rejectNegativeBuyWhenFull = options.rejectNegativeBuyWhenFull !== false;
@@ -999,6 +1008,8 @@ async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stake, outD
     byTrigger: { SLOT_LOCK_5_5: 0, OVERCAP_SPEND: 0 },
     events: [],
   };
+  const shop2B = advisor.phaseA?.shop2B === true;
+  const shopLimit = shopVisitLimit(shop2B);
   let shopSteps = 0;
   let visitExploredCount = 0;
   let shopConsUses = 0;
@@ -1048,6 +1059,7 @@ async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stake, outD
     const scoreDelta = decision.method === 'play' && Number.isFinite(after.round?.chips)
       && Number.isFinite(vis.round?.chips) ? after.round.chips - vis.round.chips : null;
     writeRow({ type: 'applied', id, visible: after, tracker: nextTracker, scoreDelta });
+    recordRoundTelemetry(roundTelemetry, writeRow, { id, before: vis, decision, after, origin });
     vis = after;
     tracker = nextTracker;
     return { id, scoreDelta };
@@ -1177,7 +1189,7 @@ async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stake, outD
         await execStep({ method: 'next_round', params: {}, reason }, 'sweep_policy');
       };
 
-      const remainingShopStepsNow = Math.max(0, 10 - shopSteps);
+      const remainingShopStepsNow = Math.max(0, shopLimit - shopSteps);
       const exploreContext = exploration.mode !== 'none'
         ? {
             runCount: exploration.total,
@@ -1235,7 +1247,7 @@ async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stake, outD
         }
       }
 
-      const remainingShopSteps = Math.max(0, 10 - shopSteps);
+      const remainingShopSteps = Math.max(0, shopLimit - shopSteps);
       let adaptedForSwap = null;
       if (advice.action?.method === 'swap') {
         swaps.recommended++;
@@ -1265,8 +1277,8 @@ async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stake, outD
         ...(advice.advice?.shadow ? { shadow: advice.advice.shadow } : {}),
         ...(blocked && { retry: blockedBy === 'api_negative_full_slot' ? 'without_negative_joker_offers' : 'without_consumable_offers' }) });
       if (!mapped && advice.action?.method) anomalies.push({ kind:'unmapped_action', step, ante:vis.ante_num, money:vis.money, detail:advice.action.kind });
-      if (!mapped || isLoop || ++shopSteps > 10) {
-        if (shopSteps > 10) anomalies.push({ kind:'shop_step_limit', step, ante:vis.ante_num, money:vis.money, detail:'Límite de diez acciones por visita.' });
+      if (!mapped || isLoop || (shopSteps += shopStepCost(mapped.method, shop2B)) > shopLimit) {
+        if (shopSteps > shopLimit) anomalies.push({ kind:'shop_step_limit', step, ante:vis.ante_num, money:vis.money, detail:shop2B ? 'Límite de 24 acciones efectivas por visita.' : 'Límite de diez acciones por visita.' });
         if (isLoop) anomalies.push({ kind: 'shop_loop_guard', step, ante: vis.ante_num, money: vis.money, detail: `Repetición de ${loopKey}` });
         await exitShopToBlind(`Sweep salida de tienda (${mapped ? 'guardia de bucle' : advice.action?.kind ?? advice.status}).`);
         continue;
@@ -1316,7 +1328,7 @@ async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stake, outD
           step,
           swaps,
         });
-        shopSteps++;
+        if (!shop2B) shopSteps++;
         continue;
       }
       if (advisor.policy === 'shadow-2.2-dp') {
