@@ -135,15 +135,15 @@ function jokerFallbackTier(catalogId:string,state:GameStateV02,ante:number|null)
  return 1;
 }
 
-export function effectiveInterestReserve(state:GameStateV02, endless=false):number|null {
- if(!endless&&isFinalBossShop(state)&&!ownsCashScalingJoker(state))return 0;
+export function effectiveInterestReserve(state:GameStateV02):number|null {
+ if(isFinalBossShop(state)&&!ownsCashScalingJoker(state))return 0;
  const deck=deckDefinition(value(state.observed.deckId)??'');
  const ownedVouchers=value(state.observed.outOfScope)?.vouchers;
  return deck?.income.interest&&ownedVouchers?5*interestCap(ownedVouchers):null;
 }
 
-export function interestLost(state:GameStateV02,before:number,after:number,endless=false):number {
- if(!endless&&isFinalBossShop(state)&&!ownsCashScalingJoker(state))return 0;
+export function interestLost(state:GameStateV02,before:number,after:number):number {
+ if(isFinalBossShop(state)&&!ownsCashScalingJoker(state))return 0;
  const deck=deckDefinition(value(state.observed.deckId)??'');
  const ownedVouchers=value(state.observed.outOfScope)?.vouchers;
  if(!deck?.income.interest||!ownedVouchers)return 0;

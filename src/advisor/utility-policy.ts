@@ -1,4 +1,3 @@
-import {evaluateSynergyDelta} from './joker-synergies.js';
 import type {GameStateV02} from '../state/model.js';
 import {generateShopCandidates} from './candidate-generator.js';
 import type {GeneratedShopCandidate} from './candidate-generator.js';
@@ -9,9 +8,8 @@ import type {PartialScoreProxyEstimate} from './partial-score-proxy.js';
 import type {PackEvContext} from './pack-ev.js';
 import type {ShopPlan} from './shop-context.js';
 import type {ShopRecommendation,VisiblePurchaseKind} from './shop-fallback.js';
-import {projectEconomicHorizon,TIER2_SCALING_JOKERS,TIER3_XMULT_JOKERS} from './shop-fallback.js';
-import {normalizeCanonicalJokerId} from './shadow22/contract.js';
-import {extractStrategicFeatures,shopHorizon} from './strategic-features.js';
+import {projectEconomicHorizon} from './shop-fallback.js';
+import {extractStrategicFeatures} from './strategic-features.js';
 import type {SimulationSignal} from './strategic-features.js';
 import {predictStateValue} from './value-estimator.js';
 import type {ValueEstimatorArtifact} from './value-estimator.js';
@@ -209,7 +207,6 @@ export interface ShadowShopOptions {
  shopCal2B?:boolean|undefined;
  /** Bloque 2B (`A2-2b`): opt-in analytical shop improvements. Defaults to `false` (A0/A1/A2/A2-cal zero drift). */
  shop2B?:boolean|undefined;
- runGoal?:'ante8'|'endless'|undefined;
  /** Internal optimization: reuse pre-generated candidates when `packCtx` is unchanged (e.g. second pass of `assessShopWithSelectiveSim`). */
  pregeneratedCandidates?:readonly GeneratedShopCandidate[]|undefined;
 }
@@ -240,10 +237,10 @@ export function assessShopShadow(
  const mcRegime=Boolean(options.mcRegime);
  const strictObservedCounters=Boolean(options.strictObservedCounters);
  const shopCal2B=Boolean(options.shopCal2B);
- const shop2B=options.shop2B===true;
+ const shop2B=Boolean(options.shop2B);
  const simSurvivalCutoff=mcRegime?0.65:0.85;
- const proxyOpts=(calibrated||strictObservedCounters||shopCal2B||shop2B)
-  ?{...(calibrated?{calibrated:true}:{}),...(strictObservedCounters?{strictObservedCounters:true}:{}),...(shopCal2B?{shopCal2B:true}:{}),...(shop2B?{shop2B:true}:{})}
+ const proxyOpts=(calibrated||strictObservedCounters||shopCal2B)
+  ?{...(calibrated?{calibrated:true}:{}),...(strictObservedCounters?{strictObservedCounters:true}:{}),...(shopCal2B?{shopCal2B:true}:{})}
   :undefined;
  const baseProxy=estimatePartialRunScore(state,proxyOpts);
  const moneyNow=state.observed.money.status==='known'?state.observed.money.value:0;
@@ -252,7 +249,6 @@ export function assessShopShadow(
   ?predictStateValue(state,options.valueModel,{proxy:baseProxy,horizonCash3R:baseHorizonCash})
   :undefined;
  const simHold=options.simByActionId?.get('hold');
- const horizon=shop2B?shopHorizon(state,options.runGoal,baseProxy,simHold?.baseWinRate):undefined;
  // Under calibrated mode, avoid the abrupt packEv cliff when selective-sim triggers
  // with a stable board (baseWinRate >= cutoff): only pass simulated instability when baseWinRate < cutoff.
  const packCtx:PackEvContext=options.packContext??(calibrated
@@ -267,7 +263,7 @@ export function assessShopShadow(
     ...(objective?{objective}:{}),
    });
 
- const candidates=options.pregeneratedCandidates??generateShopCandidates(state,packCtx,{shopCal2B,shop2B});
+ const candidates=options.pregeneratedCandidates??generateShopCandidates(state,packCtx,shopCal2B?{shopCal2B:true}:undefined);
  const eligible=shop2B?candidates.filter(c=>c.soldJokerCatalogId!=='stencil'):candidates;
  const extracted=eligible.map(candidate=>{
   const features=extractStrategicFeatures(state,candidate,{
@@ -280,24 +276,15 @@ export function assessShopShadow(
    ...(mcRegime?{mcRegime:true}:{}),
    ...(strictObservedCounters?{strictObservedCounters:true}:{}),
    ...(shopCal2B?{shopCal2B:true}:{}),
-   ...(shop2B?{shop2B:true,horizon}:{}),
+   ...(shop2B?{shop2B:true}:{}),
   });
-  let score=scoreFeatureVector(features,model);
-  if(horizon&&(candidate.boughtJokerCatalogId||candidate.soldJokerCatalogId)&&state.observed.jokers.status==='known'){
-   const sim=options.simByActionId?.get(candidate.action.actionId);
-   const slots=candidate.projectedState.observed.resources.jokerSlots;
-   // No positive speculative credit on missing MC coverage, lethal odds or a survival regression.
-   const safe=!options.simByActionId||(!!sim&&sim!==simHold&&sim.candidateWinRate>=simSurvivalCutoff&&sim.candidateWinRate>=sim.baseWinRate);
-   const delta=evaluateSynergyDelta(state.observed.jokers.value,candidate.boughtJokerCatalogId,candidate.soldJokerCatalogId,
-    {...horizon,slots:slots.status==='known'?slots.value:0,safe});
-   score+=delta;
-  }
+  const score=scoreFeatureVector(features,model);
   return {candidate,features,score};
  });
 
  const holdEntry=extracted.find(e=>e.candidate.action.kind==='hold')??extracted[0]!;
  const regime=holdEntry.features.regime;
- const holdThreshold=horizon?.spend?0:model.regimes[regime].holdThreshold;
+ const holdThreshold=model.regimes[regime].holdThreshold;
 
  const scored:ScoredShadowCandidate[]=extracted.map(entry=>({
   candidate:entry.candidate,
@@ -311,15 +298,6 @@ export function assessShopShadow(
  const reserve=objective?.purchaseReserve;
  const fitsObjective=(item:ScoredShadowCandidate)=>{
   if(objective?.need==='save')return false;
-  // A scaling label alone must not displace a stronger engine.
-  const {action,soldJokerCatalogId:sold,boughtJokerCatalogId:bought}=item.candidate;
-  if(horizon?.lateFull&&action.kind==='swap_joker'&&sold&&bought&&TIER3_XMULT_JOKERS.has(normalizeCanonicalJokerId(bought))){
-   const id=normalizeCanonicalJokerId(sold);
-   const v=item.features.values;
-   const protectedEngine=id==='trousers'||id==='caino'||TIER2_SCALING_JOKERS.has(id)||TIER3_XMULT_JOKERS.has(id);
-   if(protectedEngine
-    &&(v.deltaProxyLogScore??0)<=0&&(v.deltaProxyLogBoss??0)<=0&&(v.deltaSimWinRate??0)<=0)return false;
-  }
   if(reserve===undefined)return true;
   const act=item.candidate.action;
   if(act.price===0||(item.candidate.immediateNetCashGain??-1)>=0)return true;

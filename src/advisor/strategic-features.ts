@@ -1,4 +1,3 @@
-import {evaluateBoardConflicts} from './joker-synergies.js';
 import {ALL_JOKER_FACTS} from '../catalog/all-joker-facts.js';
 import type {HandId} from '../catalog/initial.js';
 import type {Fact,GameStateV02} from '../state/model.js';
@@ -10,7 +9,7 @@ import type {PartialScoreProxyEstimate} from './partial-score-proxy.js';
 import {
  ECON_JOKERS,ECON_VOUCHERS,PERSISTENT_RESOURCE_VOUCHERS,SURPLUS_SCALING_VOUCHERS,
  TIER0_UTILITY_JOKERS,TIER2_SCALING_JOKERS,TIER3_XMULT_JOKERS,UNMODELED_ACTIVE_ECON_JOKERS,
- effectiveInterestReserve,interestLost,isFinalBossShop,ownsCashScalingJoker,projectEconomicHorizon,shopAnte,
+ effectiveInterestReserve,isFinalBossShop,ownsCashScalingJoker,projectEconomicHorizon,shopAnte,
 } from './shop-fallback.js';
 import {inferPrimaryHand} from './skip-tag-strategy.js';
 import {normalizeCanonicalJokerId} from './shadow22/contract.js';
@@ -31,22 +30,6 @@ export interface SimulationSignal {
  baseWinRate:number;
  candidateWinRate:number;
  candidateSpareHandRate:number;
-}
-
-const FLAT_COMMONS=new Set([
- 'joker','sly','wily','clever','devious','crafty','jolly','zany','mad','crazy','droll','smiley',
-]);
-const PURE_INCOME=new Set([...ECON_JOKERS,...UNMODELED_ACTIVE_ECON_JOKERS,'egg','gift']);
-export function shopHorizon(state:GameStateV02,goal:'ante8'|'endless'='ante8',proxy:PartialScoreProxyEstimate,winRate?:number){
- const next=value(state.observed.nextBlind);
- const ante=next?.ante??shopAnte(state)??1;
- const isEndless=goal==='endless'||ante>8;
- // Future shops after this one, assuming no further skips. The boss has no usable payout.
- const remaining=isEndless?Infinity:(8-ante)*3+(next?.kind==='boss'?0:next?.kind==='big'?1:2);
- const tight=proxy.logScoreToNextBlind<0.12||proxy.logScoreToBoss<0.20||(winRate!==undefined&&winRate<0.85);
- const slots=value(state.observed.resources.jokerSlots);
- const lateFull=ante>=5&&ante<=8&&slots!==undefined&&(value(state.observed.jokers)?.length??0)>=slots;
- return {ante,isEndless,remaining,remainingRounds:remaining+1,lateFull,spend:remaining<=5&&(remaining<=2||tight)&&!ownsCashScalingJoker(state)};
 }
 
 export interface FeatureExtractionContext {
@@ -70,7 +53,6 @@ export interface FeatureExtractionContext {
  /** Bloque 2B (`A2-2b`): opt-in analytical improvements (Stencil dead-weight sell, off-build planet guard,
   * smooth reroll over-cap curve). Defaults to `false` so A0/A1/A2/A2-cal remain strictly bit-for-bit identical. */
  shop2B?:boolean|undefined;
- horizon?:ReturnType<typeof shopHorizon>|undefined;
 }
 
 function topHandsByLevel(state:GameStateV02):{primary:HandId|null;tiedTop:Set<HandId>;mostPlayed:HandId|null} {
@@ -148,9 +130,9 @@ export function extractStrategicFeatures(
  const mcRegime=Boolean(context.mcRegime);
  const strictObservedCounters=Boolean(context.strictObservedCounters);
  const shopCal2B=Boolean(context.shopCal2B);
- const shop2B=context.shop2B===true;
- const proxyOpts=(calibrated||strictObservedCounters||shopCal2B||shop2B)
-  ?{...(calibrated?{calibrated:true}:{}),...(strictObservedCounters?{strictObservedCounters:true}:{}),...(shopCal2B?{shopCal2B:true}:{}),...(shop2B?{shop2B:true}:{})}
+ const shop2B=Boolean(context.shop2B);
+ const proxyOpts=(calibrated||strictObservedCounters||shopCal2B)
+  ?{...(calibrated?{calibrated:true}:{}),...(strictObservedCounters?{strictObservedCounters:true}:{}),...(shopCal2B?{shopCal2B:true}:{})}
   :undefined;
  const baseProxy=context.baseProxy??estimatePartialRunScore(state,proxyOpts);
  const afterProxy=candidate.action.kind==='hold'?baseProxy:estimatePartialRunScore(candidate.projectedState,proxyOpts);
@@ -169,9 +151,7 @@ export function extractStrategicFeatures(
  const ante=shopAnte(state)??1;
  const moneyBefore=value(state.observed.money)??0;
  const moneyAfter=candidate.action.moneyAfter??moneyBefore;
- const horizon=shop2B?context.horizon??shopHorizon(state,'ante8',baseProxy,sim?.baseWinRate):undefined;
- const finalShop=!horizon?.isEndless&&isFinalBossShop(state);
- const baseReserve=effectiveInterestReserve(state,horizon?.isEndless)??25;
+ const baseReserve=effectiveInterestReserve(state)??25;
  const owned=value(state.observed.jokers)??[];
  const slots=value(state.observed.resources.jokerSlots)??5;
  const openSlots=Math.max(0,slots-owned.length);
@@ -242,18 +222,11 @@ export function extractStrategicFeatures(
  const soldScalingVal=isSellOrSwap&&!!soldId
   ?(inSet(soldId,UNIVERSAL_SCALING_XMULT)?1.2:(inSet(soldId,TIER2_SCALING_JOKERS)||inSet(soldId,TIER3_XMULT_JOKERS)?0.8:0))
   :0;
- const remaining=horizon?.remaining??Infinity;
- const closing=remaining<=5;
- const retention=clamp((remaining-2)/4,0,1);
- const income=(id:string|undefined)=>!!id&&PURE_INCOME.has(normalizeCanonicalJokerId(id));
- const supportsSwash=closing&&owned.some(j=>j.catalogId==='swashbuckler')&&(soldId==='egg'||soldId==='gift');
- const upgrade=!supportsSwash&&closing&&candidate.action.kind==='swap_joker'&&income(soldId)
-  &&(sim?sim.candidateWinRate>sim.baseWinRate||(sim.candidateWinRate===sim.baseWinRate&&deltaLogNext>0):deltaLogNext>0);
- const boughtEconVal=closing&&income(boughtId)?(isBuyOrSwap&&!boughtIsRental?0.6*retention:0):isBuyOrSwap&&!!boughtId&&!boughtIsRental&&!finalShop
+ const boughtEconVal=isBuyOrSwap&&!!boughtId&&!boughtIsRental&&!isFinalBossShop(state)
   &&(inSet(boughtId,ECON_JOKERS)||inSet(boughtId,UNMODELED_ACTIVE_ECON_JOKERS))
   ?(ante<=3?1.1:0.6)
   :0;
- const soldEconVal=supportsSwash?0.6:closing&&income(soldId)?(upgrade?0:0.6*retention):isSellOrSwap&&!!soldId&&!finalShop
+ const soldEconVal=isSellOrSwap&&!!soldId&&!isFinalBossShop(state)
   &&(inSet(soldId,ECON_JOKERS)||inSet(soldId,UNMODELED_ACTIVE_ECON_JOKERS))
   ?(ante<=3?1.1:0.6)
   :0;
@@ -272,18 +245,11 @@ export function extractStrategicFeatures(
   &&(candidate.boughtJokerEdition??'base')!=='negative'&&openSlots<=1&&!boughtIsUniversalXMult;
 
  const soldIsActiveEcon2B=shopCal2B&&(inSet(soldId,ECON_JOKERS)||inSet(soldId,UNMODELED_ACTIVE_ECON_JOKERS));
- // Baseball is already in the projected product. Its factor grows without adding a new XMult source.
- const flatUpgrade=horizon?.lateFull&&candidate.action.kind==='swap_joker'&&!!soldId&&!!boughtId
-  &&FLAT_COMMONS.has(normalizeCanonicalJokerId(soldId))&&value(soldJokerInstance?.edition)==='base'
-  &&baseProxy.composition.activeXMultCount<=1&&deltaXMult>0.05
-  &&(afterProxy.composition.activeXMultCount>baseProxy.composition.activeXMultCount
-   ||(ALL_JOKER_FACTS[normalizeCanonicalJokerId(boughtId)]?.rarity===2&&owned.some(j=>j.catalogId==='baseball')))
-  &&deltaLogNext>0&&deltaLogBoss>=0&&(!sim||sim.candidateWinRate>=sim.baseWinRate);
- const replacesWeakOrDecaying=!supportsSwash&&candidate.action.kind==='swap_joker'&&!!soldId
+ const replacesWeakOrDecaying=candidate.action.kind==='swap_joker'&&!!soldId
   &&!soldHasUnknownCounter
   &&(shopCal2B
-   ?(inSet(soldId,DECAYING_LATE_JOKERS)||(inSet(soldId,TIER0_UTILITY_JOKERS)&&!soldIsActiveEcon2B)||(soldIsActiveEcon2B&&finalShop))
-   :(DECAYING_LATE_JOKERS.has(soldId)||TIER0_UTILITY_JOKERS.has(soldId)||(ECON_JOKERS.has(soldId)&&finalShop)))
+   ?(inSet(soldId,DECAYING_LATE_JOKERS)||(inSet(soldId,TIER0_UTILITY_JOKERS)&&!soldIsActiveEcon2B)||(soldIsActiveEcon2B&&isFinalBossShop(state)))
+   :(DECAYING_LATE_JOKERS.has(soldId)||TIER0_UTILITY_JOKERS.has(soldId)||(ECON_JOKERS.has(soldId)&&isFinalBossShop(state))))
   &&(deltaLogNext>0.05||boughtIsUniversalXMult);
 
  const sellsAstronomerWithFree=Boolean(candidate.action.metadata.sellsAstronomer)&&hasFreeOfferInShop;
@@ -292,12 +258,6 @@ export function extractStrategicFeatures(
  // Bloque 2B (opt-in): Stencil dead-weight sell exemption when selling a non-Stencil joker
  // produces a genuine net projected score / blind-margin gain without hurting simulated survival.
  let isStandaloneSellVal=candidate.action.kind==='sell_joker'?1:0;
- if(shop2B&&isStandaloneSellVal&&deltaLogNext>=0&&deltaLogBoss>=0&&!soldHasUnknownCounter
-  &&(!context.simByActionId||(sim&&sim!==context.simByActionId.get('hold')&&sim.candidateWinRate>=sim.baseWinRate))
-  &&evaluateBoardConflicts(owned).length>evaluateBoardConflicts(value(candidate.projectedState.observed.jokers)??owned).length){
-  isStandaloneSellVal=0;
-  sellsScalingOrEconOpenSlot=false;
- }
  if(shop2B&&ownsStencil&&candidate.action.kind==='sell_joker'&&!!soldId&&soldId!=='stencil'&&!soldHasUnknownCounter){
   const soldNorm=normalizeCanonicalJokerId(soldId);
   const simSafe=!sim||sim.candidateWinRate>=sim.baseWinRate-0.02;
@@ -359,7 +319,7 @@ export function extractStrategicFeatures(
 
  const scalesHologram=(ownsHologram&&(candidate.action.kind==='buy_playing_card'||candidate.action.metadata.packFamily==='standard'))?1:0;
  const scalesConstellation=(ownsConstellation&&(candidate.action.kind==='buy_use_planet'||candidate.action.metadata.packFamily==='celestial'))?1:0;
- const scalesRedCard=(ownsRedCard&&candidate.action.kind==='open_pack'&&!finalShop&&candidate.action.price<=4)?1:0;
+ const scalesRedCard=(ownsRedCard&&candidate.action.kind==='open_pack'&&!isFinalBossShop(state)&&candidate.action.price<=4)?1:0;
  const triggersHallucination=(ownsHallucination&&candidate.action.kind==='open_pack')?1:0;
 
  // Voucher value (reusing exact catalog sets, plus Telescope alignment & Hieroglyph with >=5 hands).
@@ -369,7 +329,7 @@ export function extractStrategicFeatures(
   const vid=candidate.action.metadata.catalogId??'';
   if(vid==='v_antimatter')voucherPersistentValue=1.4;
   else if(PERSISTENT_RESOURCE_VOUCHERS.has(vid))voucherPersistentValue=1.0;
-  else if(ECON_VOUCHERS.has(vid))voucherPersistentValue=finalShop?0:0.95;
+  else if(ECON_VOUCHERS.has(vid))voucherPersistentValue=isFinalBossShop(state)?0:0.95;
   else if(vid==='v_telescope'){
    const aligned=handsInfo.primary!==null&&handsInfo.mostPlayed!==null&&handsInfo.primary===handsInfo.mostPlayed;
    telescopeAligned=aligned?1:0;
@@ -378,7 +338,7 @@ export function extractStrategicFeatures(
    const handsPerRound=value(state.observed.resources.handsPerRound)??4;
    voucherPersistentValue=handsPerRound>=5&&ante<=6?0.95:0.15;
   } else if(SURPLUS_SCALING_VOUCHERS.has(vid)){
-   voucherPersistentValue=finalShop?0.1:0.75;
+   voucherPersistentValue=isFinalBossShop(state)?0.1:0.75;
   }
  }
 
@@ -400,7 +360,7 @@ export function extractStrategicFeatures(
  // or in Ante 6+ with thin boss margin (< 0.20 log10), while still respecting cash-scaling jokers (Bull/Bootstraps).
  let reserve=baseReserve;
  if(calibrated&&!ownsCashScaler){
-  if(finalShop){
+  if(isFinalBossShop(state)){
    reserve=0;
   } else if(regime==='survival'){
    const criticalDanger=mcRegime&&sim?sim.baseWinRate<0.40:baseProxy.logScoreToNextBlind<0.05;
@@ -409,13 +369,9 @@ export function extractStrategicFeatures(
    reserve=Math.min(baseReserve,ante>=7?15:20);
   }
  }
- const spend=horizon?.spend===true;
- if(spend)reserve=0;
- const waiveInterest=spend||upgrade;
- const lost=horizon?.isEndless&&isFinalBossShop(state)?interestLost(state,moneyBefore,moneyAfter,true):candidate.action.interestLost;
  const surplusBefore=Math.max(0,moneyBefore-reserve);
  const holdExcessCashBase=!ownsCashScaler
-  ?(finalShop?clamp(moneyBefore/20,0,2.5):clamp(Math.max(0,moneyBefore-reserve-4)/20,0,2.5))
+  ?(isFinalBossShop(state)?clamp(moneyBefore/20,0,2.5):clamp(Math.max(0,moneyBefore-reserve-4)/20,0,2.5))
   :0;
  const holdExcessCashOverCap=(candidate.action.kind==='hold'||isOffBuildPlanet2B)?holdExcessCashBase:0;
  const immediateNetCashGainNorm=candidate.action.kind==='buy_use_tarot'
@@ -426,12 +382,12 @@ export function extractStrategicFeatures(
  // of tolerance in Ante >= 4 or when a decaying joker is near expiry (ice_cream <= 25, popcorn <= 8, ramen <= 1.25).
  let staysAboveReserve=moneyAfter>=reserve?1:0;
  let rerollOverCapValue=candidate.action.kind==='reroll'
-  ?(finalShop&&!ownsCashScaler&&moneyAfter>=6?1.2
+  ?(isFinalBossShop(state)&&!ownsCashScaler&&moneyAfter>=6?1.2
     :surplusBefore>=rerollCost&&(moneyAfter>=reserve+(rerollCost>=6?5:0))?clamp((moneyAfter-reserve)/10,0.45,1.6)
     :0)
   :0;
  if(shop2B&&candidate.action.kind==='reroll'&&!ownsCashScaler){
-  if(finalShop&&moneyAfter>=6){
+  if(isFinalBossShop(state)&&moneyAfter>=6){
    rerollOverCapValue=1.2;
   } else {
    const hasExpiringDecaying2B=owned.some(j=>{
@@ -460,8 +416,6 @@ export function extractStrategicFeatures(
    }
   }
  }
- // Keep enough to buy the find. A zero reserve must not turn a speculative roll into a premium upgrade.
- if(spend&&candidate.action.kind==='reroll')rerollOverCapValue=moneyAfter>=6?Math.min(0.45,rerollOverCapValue):0;
  const rerollCostPenalty=candidate.action.kind==='reroll'
   ?clamp(candidate.action.price/5,0,2.5)+(ownsChaos&&candidate.action.price>=6&&regime!=='survival'?0.6:0)
   :0;
@@ -497,7 +451,7 @@ export function extractStrategicFeatures(
   addsEconEngine:Number((boughtEconVal-soldEconVal).toFixed(3)),
   isDormantXMultWhenStarving:isDormantXMultBought&&needsBaseMult?1:0,
   sellsUnknownCounterScaler,
-  replacesWeakOrDecaying:flatUpgrade||upgrade||replacesWeakOrDecaying?1:0,
+  replacesWeakOrDecaying:replacesWeakOrDecaying?1:0,
   isDecayingLate:isBuyOrSwap&&boughtIsDecayingLate?1:0,
   isPureUtilityEarly:(isBuyOrSwap&&boughtIsPureUtility&&ante<=2&&openSlots>=3)||isOffBuildPlanet2B?1:0,
   boughtIsRental:isBuyOrSwap&&boughtIsRental?1:0,
@@ -507,14 +461,14 @@ export function extractStrategicFeatures(
 
   // 4. Economy & 3-round horizon.
   moneyAfterNorm:clamp(moneyAfter/50,-0.5,2.5),
-  interestLostNorm:waiveInterest?0:clamp(lost/5,0,2),
-  staysAboveInterestCap:upgrade&&moneyBefore>=reserve?1:staysAboveReserve,
+  interestLostNorm:clamp(candidate.action.interestLost/5,0,2),
+  staysAboveInterestCap:staysAboveReserve,
   exceedsInterestCapBefore:surplusBefore>=4?1:0,
   holdExcessCashOverCap,
   immediateNetCashGainNorm,
-  deltaHorizonCash3RNorm:waiveInterest?0:deltaHorizon!==null?clamp(deltaHorizon/20,-2,2):0,
+  deltaHorizonCash3RNorm:deltaHorizon!==null?clamp(deltaHorizon/20,-2,2):0,
   isFreeOffer:candidate.action.metadata.isFree?1:0,
-  spendRatio:flatUpgrade||upgrade?0:moneyBefore>0?clamp(candidate.action.price/moneyBefore,0,1.5):0,
+  spendRatio:moneyBefore>0?clamp(candidate.action.price/moneyBefore,0,1.5):0,
 
   // 5. Catalog synergies, packs, vouchers & info.
   scalesHologram,

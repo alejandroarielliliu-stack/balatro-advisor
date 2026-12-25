@@ -1,3 +1,4 @@
+import { createRoundTelemetry } from './round-telemetry.mjs';
 /** Tier-0 zero-token White Stake sweep: lets Advisor itself drive BLIND_SELECT and SHOP
  * across a frozen seed batch, paired with the deterministic chooseHand pilot.
  * Surfaces crashes, timeouts (incomplete_calc), compare/tradeoff stalls, hold-with-excess-cash,
@@ -1014,6 +1015,7 @@ async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stake, outD
   let mouthLock;
   let lastRearrangeSig = '';
 
+  const roundTelemetry = createRoundTelemetry();
   const execStep = async (decision, origin, pilotTiming = null) => {
     const id = idSeq++;
     const nextTracker = advanceTracker(tracker, vis, decision);
@@ -1369,6 +1371,7 @@ async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stake, outD
     decisions, hands, swaps, phaseA: advisor.phaseA, exploration, anomalies,
     elapsedSec: Math.round((Date.now() - startedAt) / 100) / 10,
   });
+  if (outcome === 'lost') summary.deathTelemetry = roundTelemetry.snapshot(vis);
   writeFileSync(resolve(runDir, 'sweep-summary.json'), JSON.stringify(summary, null, 2) + '\n');
   return summary;
 }
