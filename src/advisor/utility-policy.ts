@@ -1,3 +1,4 @@
+import {shopDeckHygiene} from './deck-hygiene.js';
 import {bossScenario} from './boss-scenario.js';
 import type {GameStateV02} from '../state/model.js';
 import {generateShopCandidates} from './candidate-generator.js';
@@ -275,7 +276,8 @@ export function assessShopShadow(
    });
 
  const candidates=options.pregeneratedCandidates??generateShopCandidates(state,packCtx,shopCal2B?{shopCal2B:true}:undefined);
- const eligible=shop2B?candidates.filter(c=>c.soldJokerCatalogId!=='stencil'):candidates;
+ const hygiene=shop2B?shopDeckHygiene(state):undefined;
+ const eligible=hygiene?candidates.filter(c=>c.soldJokerCatalogId!=='stencil'&&hygiene.permits(c)):candidates;
  const extracted=eligible.map(candidate=>{
   let luchadorGain:number|undefined;
   const afterProxy=shop2B&&candidate.action.kind!=='hold'?cachedProxy(candidate.projectedState):undefined;
@@ -300,7 +302,8 @@ export function assessShopShadow(
    ...(shop2B?{shop2B:true,luchadorGain,afterProxy}:{}),
   });
   const utility=scoreFeatureVector(features,model);
-  const score=luchadorGain===undefined?utility:utility+5*luchadorGain;
+  const adjusted=luchadorGain===undefined?utility:utility+5*luchadorGain;
+  const score=hygiene?adjusted-hygiene.penalty(candidate):adjusted;
   return {candidate,features,score};
  });
 
