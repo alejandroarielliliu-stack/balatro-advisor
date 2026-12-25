@@ -53,6 +53,8 @@ export interface FeatureExtractionContext {
  /** Bloque 2B (`A2-2b`): opt-in analytical improvements (Stencil dead-weight sell, off-build planet guard,
   * smooth reroll over-cap curve). Defaults to `false` so A0/A1/A2/A2-cal remain strictly bit-for-bit identical. */
  shop2B?:boolean|undefined;
+ luchadorGain?:number|undefined;
+ afterProxy?:PartialScoreProxyEstimate|undefined;
 }
 
 function topHandsByLevel(state:GameStateV02):{primary:HandId|null;tiedTop:Set<HandId>;mostPlayed:HandId|null} {
@@ -130,12 +132,12 @@ export function extractStrategicFeatures(
  const mcRegime=Boolean(context.mcRegime);
  const strictObservedCounters=Boolean(context.strictObservedCounters);
  const shopCal2B=Boolean(context.shopCal2B);
- const shop2B=Boolean(context.shop2B);
- const proxyOpts=(calibrated||strictObservedCounters||shopCal2B)
-  ?{...(calibrated?{calibrated:true}:{}),...(strictObservedCounters?{strictObservedCounters:true}:{}),...(shopCal2B?{shopCal2B:true}:{})}
+ const shop2B=context.shop2B===true;
+ const proxyOpts=(calibrated||strictObservedCounters||shopCal2B||shop2B)
+  ?{...(calibrated?{calibrated:true}:{}),...(strictObservedCounters?{strictObservedCounters:true}:{}),...(shopCal2B?{shopCal2B:true}:{}),...(shop2B?{shop2B:true}:{})}
   :undefined;
  const baseProxy=context.baseProxy??estimatePartialRunScore(state,proxyOpts);
- const afterProxy=candidate.action.kind==='hold'?baseProxy:estimatePartialRunScore(candidate.projectedState,proxyOpts);
+ const afterProxy=candidate.action.kind==='hold'?baseProxy:context.afterProxy??estimatePartialRunScore(candidate.projectedState,proxyOpts);
  const sim=context.simByActionId?.get(candidate.action.actionId);
  const inSet=(id:string|undefined,set:ReadonlySet<string>):boolean=>{
   if(!id)return false;
@@ -369,6 +371,9 @@ export function extractStrategicFeatures(
    reserve=Math.min(baseReserve,ante>=7?15:20);
   }
  }
+ const bossRescue=shop2B&&baseProxy.logScoreToBoss<0
+  &&(deltaLogBoss>0.05||context.luchadorGain!==undefined&&context.luchadorGain>0);
+ if(bossRescue)reserve=Math.min(reserve,5);
  const surplusBefore=Math.max(0,moneyBefore-reserve);
  const holdExcessCashBase=!ownsCashScaler
   ?(isFinalBossShop(state)?clamp(moneyBefore/20,0,2.5):clamp(Math.max(0,moneyBefore-reserve-4)/20,0,2.5))
@@ -461,7 +466,7 @@ export function extractStrategicFeatures(
 
   // 4. Economy & 3-round horizon.
   moneyAfterNorm:clamp(moneyAfter/50,-0.5,2.5),
-  interestLostNorm:clamp(candidate.action.interestLost/5,0,2),
+  interestLostNorm:bossRescue?0:clamp(candidate.action.interestLost/5,0,2),
   staysAboveInterestCap:staysAboveReserve,
   exceedsInterestCapBefore:surplusBefore>=4?1:0,
   holdExcessCashOverCap,

@@ -1,3 +1,4 @@
+import {bossScenario} from './boss-scenario.js';
 import type {GameStateV02} from '../state/model.js';
 import {generateShopCandidates,refreshPackCandidatesEv} from './candidate-generator.js';
 import {estimateFastBlindMc,FAST_BLIND_MC_DEFAULT_SAMPLES} from './fast-blind-mc.js';
@@ -25,6 +26,7 @@ export type SelectiveEstimateFn=(
 )=>BlindSurvivalEstimate;
 
 export interface SelectiveSimOptions {
+ shop2B?:boolean|undefined;
  engine?:SelectiveSimEngine|undefined;
  estimate?:SelectiveEstimateFn|undefined;
  uncertaintyThreshold?:number|undefined;
@@ -68,8 +70,8 @@ export function runSelectiveShopSimulation(
 ):SelectiveSimResult {
  const isFastMc=options.engine==='fast-mc';
  const threshold=options.uncertaintyThreshold??(isFastMc?0:SELECTIVE_SIM_UNCERTAINTY_THRESHOLD);
- const budgetMs=options.budgetMs??(isFastMc?FAST_MC_SELECTIVE_BUDGET_MS:SELECTIVE_SIM_BUDGET_MS);
- const maxCandidates=options.maxCandidates??(isFastMc?FAST_MC_SELECTIVE_MAX_CANDIDATES:SELECTIVE_SIM_MAX_CANDIDATES);
+ const budgetMs=options.budgetMs??(isFastMc&&options.shop2B===true?12:undefined)??(isFastMc?FAST_MC_SELECTIVE_BUDGET_MS:SELECTIVE_SIM_BUDGET_MS);
+ const maxCandidates=options.maxCandidates??(isFastMc&&options.shop2B===true?2:undefined)??(isFastMc?FAST_MC_SELECTIVE_MAX_CANDIDATES:SELECTIVE_SIM_MAX_CANDIDATES);
  const samples=options.samples??(isFastMc?FAST_MC_SELECTIVE_SAMPLES:SELECTIVE_SIM_SAMPLES);
 
  if(state.observed.deck.status!=='known'||initial.uncertainty<threshold||budgetMs<=0){
@@ -86,10 +88,13 @@ export function runSelectiveShopSimulation(
  const started=performance.now();
  const deadlineMs=started+budgetMs;
 
+ // Simulate only the binding blind. The proxy still measures the other one.
+ const bindingBoss=options.shop2B===true&&initial.baseProxy.logScoreToBoss<initial.baseProxy.logScoreToNextBlind
+  &&!!bossScenario(state);
  let baseRates:{winRate:number;spareHandRate:number};
- const evaluateOne=(candState:GameStateV02):{winRate:number;spareHandRate:number}|null=>{
+ const evaluateOne=(candState:GameStateV02,losesBoss=false):{winRate:number;spareHandRate:number}|null=>{
   if(isFastMc&&!options.estimate){
-   const est=estimateFastBlindMc(candState,{
+   const est=estimateFastBlindMc(bindingBoss?(bossScenario(candState,losesBoss)??candState):candState,{
     samples,
     deadlineMs,
     ...(options.strictObservedCounters?{strictObservedCounters:true}:{}),
@@ -149,7 +154,7 @@ export function runSelectiveShopSimulation(
    budgetExhausted=true;
    break;
   }
-  const candRates=evaluateOne(item.candidate.projectedState);
+  const candRates=evaluateOne(item.candidate.projectedState,item.candidate.boughtJokerCatalogId==='luchador');
   if(!candRates){
    if(performance.now()>=deadlineMs){
     budgetExhausted=true;
@@ -202,10 +207,12 @@ export function assessShopWithSelectiveSim(
   ...(options.objective?{objective:options.objective}:{}),
  };
  const baseCandidates=options.pregeneratedCandidates??generateShopCandidates(state,basePackCtx,options.shopCal2B?{shopCal2B:true}:undefined);
- const initial=assessShopShadow(state,{...options,pregeneratedCandidates:baseCandidates});
+ const proxyCache=options.shop2B===true?{bossProxyCache:new WeakMap()}:{};
+ const initial=assessShopShadow(state,{...options,...proxyCache,pregeneratedCandidates:baseCandidates});
 
  const selectiveSim=runSelectiveShopSimulation(state,initial,{
   ...options.selectiveSim,
+  ...(options.shop2B===true?{shop2B:true}:{}),
   ...(options.strictObservedCounters&&options.selectiveSim?.strictObservedCounters===undefined
    ?{strictObservedCounters:true}
    :{}),
@@ -241,6 +248,7 @@ export function assessShopWithSelectiveSim(
   );
  const refined=assessShopShadow(state,{
   ...options,
+  ...proxyCache,
   simByActionId:selectiveSim.simByActionId,
   ...(useMcRegime?{mcRegime:true}:{}),
   pregeneratedCandidates:pass2Candidates,

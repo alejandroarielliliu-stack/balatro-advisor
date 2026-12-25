@@ -1,3 +1,4 @@
+import {bossScenario} from './boss-scenario.js';
 import type {GameStateV02} from '../state/model.js';
 import {generateShopCandidates} from './candidate-generator.js';
 import type {GeneratedShopCandidate} from './candidate-generator.js';
@@ -207,6 +208,8 @@ export interface ShadowShopOptions {
  shopCal2B?:boolean|undefined;
  /** Bloque 2B (`A2-2b`): opt-in analytical shop improvements. Defaults to `false` (A0/A1/A2/A2-cal zero drift). */
  shop2B?:boolean|undefined;
+ /** Shared only between the two ranking passes of one shop assessment. */
+ bossProxyCache?:WeakMap<GameStateV02,PartialScoreProxyEstimate>|undefined;
  /** Internal optimization: reuse pre-generated candidates when `packCtx` is unchanged (e.g. second pass of `assessShopWithSelectiveSim`). */
  pregeneratedCandidates?:readonly GeneratedShopCandidate[]|undefined;
 }
@@ -237,12 +240,20 @@ export function assessShopShadow(
  const mcRegime=Boolean(options.mcRegime);
  const strictObservedCounters=Boolean(options.strictObservedCounters);
  const shopCal2B=Boolean(options.shopCal2B);
- const shop2B=Boolean(options.shop2B);
+ const shop2B=options.shop2B===true;
  const simSurvivalCutoff=mcRegime?0.65:0.85;
- const proxyOpts=(calibrated||strictObservedCounters||shopCal2B)
-  ?{...(calibrated?{calibrated:true}:{}),...(strictObservedCounters?{strictObservedCounters:true}:{}),...(shopCal2B?{shopCal2B:true}:{})}
+ const proxyOpts=(calibrated||strictObservedCounters||shopCal2B||shop2B)
+  ?{...(calibrated?{calibrated:true}:{}),...(strictObservedCounters?{strictObservedCounters:true}:{}),...(shopCal2B?{shopCal2B:true}:{}),...(shop2B?{shop2B:true}:{})}
   :undefined;
- const baseProxy=estimatePartialRunScore(state,proxyOpts);
+ const cachedProxy=(projected:GameStateV02)=>{
+  const cache=options.bossProxyCache;
+  const old=cache?.get(projected);
+  if(old)return old;
+  const estimate=estimatePartialRunScore(projected,proxyOpts);
+  cache?.set(projected,estimate);
+  return estimate;
+ };
+ const baseProxy=shop2B?cachedProxy(state):estimatePartialRunScore(state,proxyOpts);
  const moneyNow=state.observed.money.status==='known'?state.observed.money.value:0;
  const baseHorizonCash=projectEconomicHorizon(state,moneyNow,3,false);
  const baseValue=options.valueModel
@@ -266,6 +277,16 @@ export function assessShopShadow(
  const candidates=options.pregeneratedCandidates??generateShopCandidates(state,packCtx,shopCal2B?{shopCal2B:true}:undefined);
  const eligible=shop2B?candidates.filter(c=>c.soldJokerCatalogId!=='stencil'):candidates;
  const extracted=eligible.map(candidate=>{
+  let luchadorGain:number|undefined;
+  const afterProxy=shop2B&&candidate.action.kind!=='hold'?cachedProxy(candidate.projectedState):undefined;
+  if(shop2B&&candidate.boughtJokerCatalogId==='luchador'&&baseProxy.logScoreToBoss<0){
+   const disabled=bossScenario(candidate.projectedState,true);
+   if(disabled){
+    const rescued=estimatePartialRunScore(disabled,proxyOpts);
+    const confidence=(margin:number)=>1/(1+Math.exp(-6*margin));
+    luchadorGain=Math.max(0,confidence(rescued.logScoreToNextBlind)-confidence((afterProxy??baseProxy).logScoreToBoss));
+   }
+  }
   const features=extractStrategicFeatures(state,candidate,{
    baseProxy,
    baseHorizonCash,
@@ -276,9 +297,10 @@ export function assessShopShadow(
    ...(mcRegime?{mcRegime:true}:{}),
    ...(strictObservedCounters?{strictObservedCounters:true}:{}),
    ...(shopCal2B?{shopCal2B:true}:{}),
-   ...(shop2B?{shop2B:true}:{}),
+   ...(shop2B?{shop2B:true,luchadorGain,afterProxy}:{}),
   });
-  const score=scoreFeatureVector(features,model);
+  const utility=scoreFeatureVector(features,model);
+  const score=luchadorGain===undefined?utility:utility+5*luchadorGain;
   return {candidate,features,score};
  });
 

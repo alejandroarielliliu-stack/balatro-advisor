@@ -1,3 +1,4 @@
+import { planTacticalLuchador } from './tactical-luchador.mjs';
 import { createRoundTelemetry } from './round-telemetry.mjs';
 /** Tier-0 zero-token White Stake sweep: lets Advisor itself drive BLIND_SELECT and SHOP
  * across a frozen seed batch, paired with the deterministic chooseHand pilot.
@@ -1118,9 +1119,10 @@ async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stake, outD
       mouthLock = observedMouthLock(vis, mouthLock);
       if (verdantSellAttemptedRound !== vis.round_num) {
         const verdantSell = planVerdantLeafSell(vis, adapted, mouthLock, roundBelief.getDrawBelief());
-        if (verdantSell) {
+        const bossSale = verdantSell ?? (advisor.phaseA?.shop2B === true ? planTacticalLuchador(vis, adapted?.state) : null);
+        if (bossSale) {
           verdantSellAttemptedRound = vis.round_num;
-          await execStep(verdantSell, 'verdant_leaf_tool');
+          await execStep(bossSale, verdantSell ? 'verdant_leaf_tool' : 'luchador_tool');
           continue;
         }
       }

@@ -33,6 +33,8 @@ export interface FastBlindMcDecisionEvent {
 }
 
 export interface FastBlindMcOptions {
+ shop2B?:boolean|undefined;
+ clearBossCardDebuffs?:boolean|undefined;
  samples?:number|undefined;
  deadlineMs?:number|undefined;
  onDecision?:((event:FastBlindMcDecisionEvent)=>void)|undefined;
@@ -58,6 +60,7 @@ export interface FastBlindMcEstimated {
  logMedianScoreToTarget:number;
  elapsedMs:number;
  bossId:string;
+ handsPerRound?:number;
 }
 
 export type FastBlindMcEstimate=
@@ -246,7 +249,7 @@ function resolveCopyIndex(jokers:readonly CompiledJoker[],idx:number,depth=0):nu
  return idx;
 }
 
-function precompileState(state:GameStateV02,strictObservedCounters=false):CompiledBlindState|{ok:false;reason:string} {
+function precompileState(state:GameStateV02,strictObservedCounters=false,shop2B=false,clearBossCardDebuffs=false):CompiledBlindState|{ok:false;reason:string} {
  if(state.observed.deck.status!=='known'){
   return {ok:false,reason:'Mazo desconocido en el estado H1.'};
  }
@@ -284,7 +287,7 @@ function precompileState(state:GameStateV02,strictObservedCounters=false):Compil
  const handCounts=ctx?.handCounts;
 
  const burglars=rawJokers.filter(j=>j.catalogId==='burglar').length;
- const handsPerRound=boss==='the_needle'?1:Math.max(1,rawHands+3*burglars);
+ const handsPerRound=boss==='the_needle'?1+(shop2B?3*burglars:0):Math.max(1,rawHands+3*burglars);
  const discardsPerRound=(boss==='the_water'||burglars>0)?0:Math.max(0,rawDiscards);
  const handSize=Math.max(1,handCapacityForBoss(rawHandSize,boss));
 
@@ -352,7 +355,7 @@ function precompileState(state:GameStateV02,strictObservedCounters=false):Compil
   const rv=rankValue(c);
   const suit=SUIT_IDX[c.suit]??0;
   const isFace=enh!==ENH_STONE&&(hasPareidolia||rv===11||rv===12||rv===13);
-  let debuffed=Boolean(c.debuff);
+  let debuffed=!(shop2B&&clearBossCardDebuffs)&&Boolean(c.debuff);
   if(!debuffed&&bossDebuffSuit>=0){
    if(enh===ENH_WILD)debuffed=true;
    else if(enh!==ENH_STONE){
@@ -1138,7 +1141,7 @@ export function estimateFastBlindMc(
  const deadlineMs=options.deadlineMs;
  const onDecision=options.onDecision;
 
- const cfg=precompileState(state,Boolean(options.strictObservedCounters));
+ const cfg=precompileState(state,Boolean(options.strictObservedCounters),options.shop2B===true,options.clearBossCardDebuffs===true);
  if(!cfg.ok){
   return {status:'unavailable',reason:cfg.reason,elapsedMs:Number((performance.now()-started).toFixed(3))};
  }
@@ -1423,6 +1426,7 @@ export function estimateFastBlindMc(
   logMedianScoreToTarget:Number(Math.log10(Math.max(1,medianScore)/Math.max(1,cfg.target)).toFixed(4)),
   elapsedMs,
   bossId:cfg.boss,
+  ...(options.shop2B===true?{handsPerRound:cfg.handsPerRound}:{}),
  };
 }
 

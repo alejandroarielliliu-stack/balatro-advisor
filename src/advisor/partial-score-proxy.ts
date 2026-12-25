@@ -1,3 +1,4 @@
+import {bossScenario} from './boss-scenario.js';
 import {ALL_JOKER_FACTS} from '../catalog/all-joker-facts.js';
 import {blindRequirement,SUIT_DEBUFF_BOSSES} from '../catalog/blinds.js';
 import {HAND_BASES} from '../catalog/initial.js';
@@ -40,6 +41,7 @@ export interface PartialScoreProxyEstimate {
 }
 
 export interface PartialScoreProxyOptions {
+ shop2B?:boolean|undefined;
  /** Enable calibrated H1 repeatability, discard, and boss-modifier discounts (`shadow-2.1-cal`).
   * Defaults to `false` so production `utility-2.1-bt` remains bit-for-bit identical. */
  calibrated?:boolean|undefined;
@@ -555,6 +557,7 @@ export function estimatePartialRunScore(
  state:GameStateV02,
  options:PartialScoreProxyOptions={},
 ):PartialScoreProxyEstimate {
+ const bossAware=options.shop2B===true;
  const calibrated=Boolean(options.calibrated);
  const strictObservedCounters=Boolean(options.strictObservedCounters);
  const shopCal2B=Boolean(options.shopCal2B);
@@ -562,10 +565,10 @@ export function estimatePartialRunScore(
  const nextBlind=value(state.observed.nextBlind);
  const visibleBoss=value(state.observed.visibleBoss);
  const ante=nextBlind?.ante??1;
- const bossId=nextBlind?.kind==='boss'
-  ?(value(nextBlind.bossId)??'none')
+ const bossId=bossAware&&nextBlind?.kind!=='boss'?'none':nextBlind?.kind==='boss'
+  ?(value(nextBlind.bossId)??(bossAware&&visibleBoss?.ante===ante?value(visibleBoss.bossId):undefined)??'none')
   :(value(visibleBoss?.bossId)??'none');
- const nextBlindBossId=nextBlind?.kind==='boss'?(value(nextBlind.bossId)??'none'):'none';
+ const nextBlindBossId=bossAware&&jokers.some(j=>j.catalogId==='chicot')?'none':nextBlind?.kind==='boss'?(value(nextBlind.bossId)??(bossAware&&visibleBoss?.ante===ante?value(visibleBoss.bossId):undefined)??'none'):'none';
  const deckId=value(state.observed.deckId)??'blue';
  const vouchers=value(state.observed.outOfScope)?.vouchers??[];
  const ctx=value(state.observed.jokerContext);
@@ -578,15 +581,16 @@ export function estimatePartialRunScore(
 
  const rawHands=value(state.observed.resources.handsPerRound)??(deckId==='blue'?5:4);
  const rawDiscards=value(state.observed.resources.discardsPerRound)??3;
- const effectiveHands=nextBlindBossId==='the_needle'&&(!calibrated||!hasChicot)?1:Math.max(1,rawHands);
- const effectiveDiscards=(nextBlindBossId==='the_water'&&(!calibrated||!hasChicot))
+ const burglars=bossAware?jokers.filter(j=>j.catalogId==='burglar').length:0;
+ const effectiveHands=nextBlindBossId==='the_needle'&&(!calibrated||!hasChicot)?1+3*burglars:Math.max(1,rawHands+3*burglars);
+ const effectiveDiscards=burglars>0?0:(nextBlindBossId==='the_water'&&(!calibrated||!hasChicot))
   ?0
   :(calibrated&&nextBlindBossId==='the_house'&&!hasChicot?Math.max(0,rawDiscards-1):Math.max(0,rawDiscards));
 
  const fallbackNextTarget=blindRequirement(ante,nextBlind?.kind??'small',nextBlindBossId,'blue');
- const nextBlindTarget=value(nextBlind?.target)??(fallbackNextTarget.ok?fallbackNextTarget.target:300);
+ const nextBlindTarget=value(nextBlind?.target)??(bossAware&&nextBlind?.kind==='boss'&&visibleBoss?.ante===ante?value(visibleBoss.target):undefined)??(fallbackNextTarget.ok?fallbackNextTarget.target:300);
  const fallbackBossTarget=blindRequirement(ante,'boss',bossId,'blue');
- const bossTarget=value(visibleBoss?.target)??(nextBlind?.kind==='boss'?nextBlindTarget:(fallbackBossTarget.ok?fallbackBossTarget.target:nextBlindTarget*2));
+ let bossTarget=(bossAware&&visibleBoss?.ante!==ante?undefined:value(visibleBoss?.target))??(nextBlind?.kind==='boss'?nextBlindTarget:(fallbackBossTarget.ok?fallbackBossTarget.target:nextBlindTarget*2));
 
  let deckSuitsMaxRatio=0.25;
  let deckRankMaxRatio=4/52;
@@ -599,7 +603,7 @@ export function estimatePartialRunScore(
   darkSuitRatio=(deckSummary.full.suits.S+deckSummary.full.suits.C)/deckSummary.full.total;
  }
 
- const debuffedSuit=calibrated&&!hasChicot?SUIT_DEBUFF_BOSSES[nextBlindBossId]:undefined;
+ const debuffedSuit=(calibrated||bossAware)&&!hasChicot?SUIT_DEBUFF_BOSSES[nextBlindBossId]:undefined;
  const debuffedSuitRatio=debuffedSuit
   ?(deckSummary&&deckSummary.full.total>0
     ?Math.max(0.05,Math.min(0.95,(deckSummary.full.suits[debuffedSuit]??0)/deckSummary.full.total))
@@ -643,7 +647,7 @@ export function estimatePartialRunScore(
    baseMult=l1Mult+(base.mult-l1Mult)*frac;
   }
 
-  const cardChipsScale=calibrated&&debuffedSuit?Math.max(0.1,1-debuffedSuitRatio):1;
+  const cardChipsScale=(calibrated||bossAware)&&debuffedSuit?Math.max(0.1,1-debuffedSuitRatio):bossAware&&nextBlindBossId==='the_plant'?0.77:1;
   let chips=(nextBlindBossId==='the_flint'&&(!calibrated||!hasChicot)?Math.max(1,Math.floor(baseChips/2)):baseChips)+expectedCardChips(hand)*cardChipsScale;
   let mult=nextBlindBossId==='the_flint'&&(!calibrated||!hasChicot)?Math.max(1,Math.floor(baseMult/2)):baseMult;
   let xmult=1;
@@ -652,8 +656,8 @@ export function estimatePartialRunScore(
   let bestCopyBonus:JokerHandBonus|null=null;
   let handUnknownCounters=0;
 
-  const calCtx:CalibratedJokerContext|undefined=(calibrated||strictObservedCounters)
-   ?{calibrated,strictObservedCounters,repeatFactor:repeat,debuffedSuit,debuffedSuitRatio,darkSuitRatio}
+  const calCtx:CalibratedJokerContext|undefined=(calibrated||strictObservedCounters||bossAware)
+   ?{calibrated:calibrated||bossAware,strictObservedCounters,repeatFactor:repeat,debuffedSuit,debuffedSuitRatio,darkSuitRatio}
    :undefined;
 
   for(const joker of physicalScoring){
@@ -686,7 +690,7 @@ export function estimatePartialRunScore(
 
   // Steel cards in observed deck contribute conservative held-in-hand x1.5 expectation.
   if(deckSummary&&deckSummary.full.total>0&&(deckSummary.full.enhancements.steel??0)>0){
-   const steelActiveScale=calibrated&&debuffedSuit?Math.max(0.25,1-debuffedSuitRatio):1;
+   const steelActiveScale=(calibrated||bossAware)&&debuffedSuit?Math.max(0.25,1-debuffedSuitRatio):1;
    const heldSteels=Math.min(3,((deckSummary.full.enhancements.steel??0)/deckSummary.full.total)*4)*steelActiveScale;
    xmult*=Math.pow(1.5,heldSteels);
   }
@@ -705,7 +709,7 @@ export function estimatePartialRunScore(
    :Math.floor(chips*mult*xmult);
 
   const eyeFactor=nextBlindBossId==='the_eye'&&!hasChicot?0.68:1.0;
-  const suitBossFactor=calibrated&&debuffedSuit
+  const suitBossFactor=(calibrated||bossAware)&&debuffedSuit
    ?(hand==='flush'?Math.max(0.2,1-debuffedSuitRatio*0.9):Math.max(0.5,1-debuffedSuitRatio*0.5))
    :1.0;
   rawEvals.push({hand,perHandRaw,repeat,eyeFactor,suitBossFactor,activeChips,activeFlatMult,xmult,activeXMultCount,dormantXMultCount,handUnknownCounters});
@@ -762,7 +766,10 @@ export function estimatePartialRunScore(
 
  const chosen=bestEval!;
  let bossRoundScore=chosen.roundScore;
- if(calibrated&&nextBlind?.kind!=='boss'&&bossId!=='none'&&!hasChicot){
+ if(bossAware&&nextBlind?.kind!=='boss'){
+  const scenario=bossScenario(state);
+  if(scenario){const projection=estimatePartialRunScore(scenario,options);bossRoundScore=projection.roundScoreEstimate;bossTarget=projection.nextBlindTarget;}
+ } else if(calibrated&&nextBlind?.kind!=='boss'&&bossId!=='none'&&!hasChicot){
   if(bossId==='the_needle')bossRoundScore=Math.max(1,Math.floor(chosen.perHand*0.80));
   else if(bossId==='the_flint')bossRoundScore=Math.max(1,Math.floor(chosen.roundScore*0.45));
   else if(bossId==='the_eye')bossRoundScore=Math.max(1,Math.floor(chosen.roundScore*0.68));
