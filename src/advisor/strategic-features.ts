@@ -26,10 +26,32 @@ const UNIVERSAL_SCALING_XMULT=new Set([
  'triboulet','canio','yorick',
 ]);
 
+export type SimulationProvenance='simulated'|'inherited'|'unavailable';
+
+export interface SimulationScenarioMeta {
+ blindKind:'small'|'big'|'boss'|'unknown';
+ ante:number|null;
+ bossName:string|null;
+ targetChips:number|null;
+}
+
+export interface SimulationQuantiles {
+ p10:number;
+ p50:number;
+ p90:number;
+}
+
 export interface SimulationSignal {
  baseWinRate:number;
  candidateWinRate:number;
  candidateSpareHandRate:number;
+ scenario?:SimulationScenarioMeta|undefined;
+ samples?:number|undefined;
+ winCount?:number|undefined;
+ relativeDeficit?:number|undefined;
+ quantiles?:SimulationQuantiles|undefined;
+ handsPerRound?:number|undefined;
+ provenance?:SimulationProvenance|undefined;
 }
 
 export interface FeatureExtractionContext {

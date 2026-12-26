@@ -15,6 +15,22 @@ export const HISTORICAL_TRAIN_SEEDS = Object.freeze([
   'WHITE5A1', 'WHITE5B2', 'WHITE5C3', 'WHITE5D4', 'WHITE5E5',
 ]);
 
+/** Frozen Replay50 development batch (audit/competition/runs/replay50-pr2b1-clean). Disjoint from val-50/exam-100. */
+export const REPLAY50_DEV_SEEDS = Object.freeze([
+  '2CVFWB48', '2G5XSCRU', '2UAGHR62', '3T8LGY7S', '4PPGEHHM',
+  '578337T4', '6EYNQ82B', '6JFTEFRX', '6WX7YT9F', '78QA8GHE',
+  '8DEAC8L3', '8PD2463P', '953EWEKR', 'A75D4EEN', 'AJL7LCXX',
+  'AVT65S33', 'B5TQR2U3', 'BAJUDHNN', 'BER3LEWU', 'BJF87T34',
+  'C6MQL8AS', 'E5WL4JQ6', 'E6242SB2', 'EN57U7TM', 'FDZYJX5H',
+  'FHN3A8ZF', 'FJ54AWCB', 'FJYPXGXY', 'G8B9EDKE', 'GJTXLZLL',
+  'H4T6KY72', 'HEKGDSV4', 'JXMZPZAS', 'K9G9BQ2E', 'KJYN9SC3',
+  'LTV3FZJK', 'M4ZNSKWV', 'MH5JDFJM', 'P2NLJM2L', 'PU8SFDJY',
+  'QN7DV3EL', 'RQYJFAT8', 'SDZEUPDH', 'SLYYLEGV', 'TGCEQ5K7',
+  'TRS3AWRB', 'WK5RLDBQ', 'WP556CWE', 'Z79CZJCA', 'ZJ8LXE6Q',
+]);
+
+export const REPLAY50_DEV_SEED_SET = new Set(REPLAY50_DEV_SEEDS);
+
 // Omit 0/O/I to avoid visual or Balatro UI keyboard ambiguity; max 8 uppercase alphanumeric chars.
 const SEED_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ123456789';
 
@@ -119,7 +135,7 @@ export function resolveSeedSplit(seed, splitsPayload) {
   if (!seed) return 'train';
   const normalized = String(seed).trim().toUpperCase();
   const { splits } = splitsPayload;
-  if (splits.dev.includes(normalized)) return 'dev';
+  if (splits.dev.includes(normalized) || REPLAY50_DEV_SEED_SET.has(normalized)) return 'dev';
   if (splits.val.includes(normalized)) return 'val';
   if (splits.exam.includes(normalized)) return 'exam';
   return 'train';

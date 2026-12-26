@@ -6,12 +6,97 @@
  * - Paired exact two-sided McNemar test on Ante 8 victories
  * - Early-death rate (Antes 1-3), timeouts (incomplete_calc), errors, and shop latency P50/P95
  * - Explicit PROMOTE / REJECT / INCONCLUSIVE verdict (respecting exam-100 seal policy). */
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { DEFAULT_SPLITS_PATH, loadSeedSplits, resolveSeedSplit } from '../decision-bank/seed-splits.mjs';
+import { DEFAULT_SPLITS_PATH, loadSeedSplits, REPLAY50_DEV_SEED_SET, resolveSeedSplit } from '../decision-bank/seed-splits.mjs';
 import { isTrueVictoryState } from '../live-policy/sweep.mjs';
+
+export const MAX_PROMOTE_DECISION_P95_MS = 50;
+
+export const REQUIRED_MANIFEST_HASH_KEYS = Object.freeze([
+  'dist/src/advisor/deck-hygiene.js',
+  'dist/src/advisor/selective-sim.js',
+  'dist/src/advisor/fast-blind-mc.js',
+  'dist/src/advisor/utility-policy.js',
+  'audit/live-policy/sweep.mjs',
+  'audit/live-policy/advice.mjs',
+  'audit/live-policy/round-engine/recommend.ts',
+]);
+
+const SEALED_PATH_PATTERNS = [
+  /(?:^|[/_-])(val[-_]?50|val50|val[-_]?new|valnew|exam[-_]?100|exam100)(?:$|[/_.-])/i,
+  /(?:^|\/)(val|exam)(?:$|\/)/i,
+  /(?:^|[/_-])(vl5a|vn5a|ex8a)[a-z0-9]*/i,
+];
+
+function assertNoSealBypass(options = {}) {
+  if (options?.ackExamSeal || options?.allowSealed || options?.bypassSeal) {
+    throw new Error('SEALED_SET_REJECTED: No se permite bypass de rutas o conjuntos sellados (val-50, val_new, exam-100).');
+  }
+}
+
+/** Reject sealed dataset paths, aliases, symlinks, or bypass flags BEFORE reading any files. */
+export function assertUnsealedPath(targetPath, options = {}) {
+  assertNoSealBypass(options);
+  if (typeof targetPath !== 'string' || !targetPath.trim()) {
+    throw new Error('SEALED_SET_REJECTED: Ruta inválida o vacía.');
+  }
+  const candidates = [targetPath];
+  const resolved = resolve(targetPath);
+  candidates.push(resolved);
+  try {
+    if (existsSync(resolved)) candidates.push(realpathSync(resolved));
+  } catch { /* ignore broken symlink; raw/resolved still checked */ }
+  for (const raw of candidates) {
+    const normalized = String(raw).replace(/\\/g, '/');
+    if (SEALED_PATH_PATTERNS.some(re => re.test(normalized))) {
+      throw new Error(`SEALED_SET_REJECTED: Ruta sellada rechazada antes de leer resultados (${targetPath}).`);
+    }
+  }
+}
+
+function assertAllowedSeed(seed, splitsPayload, options = {}) {
+  const s = String(seed ?? '').trim().toUpperCase();
+  if (!s) throw new Error('UNKNOWN_SEED: Semilla vacía o ausente.');
+  const { splits } = splitsPayload;
+  if (splits.val.includes(s) || splits.exam.includes(s) || /^(VL5A|VN5A|EX8A)/.test(s)) {
+    throw new Error(`SEALED_SET_REJECTED: Semilla perteneciente a conjunto sellado (${s}).`);
+  }
+  const extraAllowed = Array.isArray(options.allowedSeeds)
+    ? new Set(options.allowedSeeds.map(x => String(x).trim().toUpperCase()))
+    : null;
+  const isKnown = splits.dev.includes(s)
+    || REPLAY50_DEV_SEED_SET.has(s)
+    || splits.historical_train.includes(s)
+    || /^(TR22|TR23)[A-Z0-9]{4}$/.test(s)
+    || Boolean(extraAllowed?.has(s));
+  if (!isKnown) {
+    throw new Error(`UNKNOWN_SEED: Semilla desconocida o fuera de splits autorizados (${s}).`);
+  }
+  return s;
+}
+
+export function validateManifest(manifest) {
+  const missing = [];
+  if (!manifest || typeof manifest !== 'object') {
+    return { valid: false, missing: ['manifest'] };
+  }
+  if (manifest.schemaVersion !== 'b1.1-manifest-v1') missing.push('schemaVersion');
+  if (typeof manifest.git !== 'string' || manifest.git.trim().length < 7) missing.push('git');
+  if (!manifest.workerHashes || typeof manifest.workerHashes !== 'object') {
+    missing.push('workerHashes');
+  } else {
+    for (const key of REQUIRED_MANIFEST_HASH_KEYS) {
+      const h = manifest.workerHashes[key];
+      if (typeof h !== 'string' || !/^[a-f0-9]{64}$/i.test(h)) missing.push(`workerHashes.${key}`);
+    }
+  }
+  if (!manifest.effectiveConfig || typeof manifest.effectiveConfig !== 'object') missing.push('effectiveConfig');
+  if (typeof manifest.configHash !== 'string' || !/^[a-f0-9]{64}$/i.test(manifest.configHash)) missing.push('configHash');
+  return { valid: missing.length === 0, missing };
+}
 
 export const XMULT_JOKERS = new Set([
   'j_joker_stencil', 'j_stencil', 'j_loyalty_card', 'j_steel_joker', 'j_blackboard',
@@ -171,11 +256,14 @@ export function exactMcNemarTest(b, c) {
 
 /** Inspect a run's journal once to extract shop latencies, ground-truth Ante 8 victory state,
  * and deterministic defeat-autopsy signals (last fast-mc win rate, pre-Acorn jokers, sell actions). */
-export function inspectRunJournal(runDir) {
+export function inspectRunJournal(runDir, options = {}) {
+  assertUnsealedPath(runDir, options);
   const journalPath = resolve(runDir, 'journal.jsonl');
   if (!existsSync(journalPath)) {
     return {
       latencies: [],
+      rawConsultLatencies: [],
+      manifest: null,
       hasApplied: false,
       sawTrueWin: false,
       lastVisible: null,
@@ -186,7 +274,10 @@ export function inspectRunJournal(runDir) {
       scoreMismatches: [],
     };
   }
-  const latencies = [];
+  const decisionLatencies = new Map();
+  const rawConsultLatencies = [];
+  let shopAdviceSeq = 0;
+  let manifest = null;
   let hasApplied = false;
   let sawTrueWin = false;
   let lastVisible = null;
@@ -201,10 +292,19 @@ export function inspectRunJournal(runDir) {
   for (const line of readFileSync(journalPath, 'utf8').split(/\r?\n/u)) {
     if (!line) continue;
     const row = JSON.parse(line);
-    if (row.type === 'session' && row.profile?.seed) {
-      sessionSeed = String(row.profile.seed);
+    if (row.type === 'session') {
+      if (row.profile?.seed) sessionSeed = String(row.profile.seed);
+      if (row.version && typeof row.version === 'object') manifest = row.version;
     } else if (row.type === 'shop_advice') {
-      if (Number.isFinite(row.elapsedMs)) latencies.push(row.elapsedMs);
+      if (Number.isFinite(row.elapsedMs)) {
+        rawConsultLatencies.push(row.elapsedMs);
+        const decisionKey = row.decisionId !== undefined && row.decisionId !== null
+          ? `id:${row.decisionId}`
+          : Number.isFinite(row.step)
+            ? `step:${row.step}`
+            : `row:${shopAdviceSeq++}`;
+        decisionLatencies.set(decisionKey, (decisionLatencies.get(decisionKey) ?? 0) + row.elapsedMs);
+      }
       const wr = row.shadow?.selectiveSim?.baseWinRate;
       if (Number.isFinite(wr)) lastShopFastMcWin = wr;
     } else if (row.type === 'intent' && row.visible) {
@@ -235,7 +335,9 @@ export function inspectRunJournal(runDir) {
   }
   const soldInFatalBlind = Boolean(lastVisible && soldRounds.has(`${lastVisible.ante_num}:${lastVisible.round_num}`));
   return {
-    latencies,
+    latencies: [...decisionLatencies.values()],
+    rawConsultLatencies,
+    manifest,
     hasApplied,
     sawTrueWin,
     lastVisible,
@@ -321,19 +423,40 @@ export function reconcileRunOutcome(run, journalInfo = null) {
 }
 
 /** Load sweep runs from a directory containing sweep-batch.json and/or per-run sweep-summary.json. */
-export function loadPolicyRuns(dirPath) {
+export function loadPolicyRuns(dirPath, options = {}) {
+  assertUnsealedPath(dirPath, options);
   const root = resolve(dirPath);
+  const splitsPayload = options.splitsPayload ?? loadSeedSplits(options.splitsPath ?? DEFAULT_SPLITS_PATH);
   const runsBySeed = new Map();
+  const latenciesBySeed = new Map();
   const latencies = [];
+  let manifest = null;
+
+  const cfgPath = resolve(root, 'sweep-config.json');
+  if (existsSync(cfgPath)) {
+    const cfg = JSON.parse(readFileSync(cfgPath, 'utf8'));
+    if (cfg?.version && typeof cfg.version === 'object') manifest = cfg.version;
+  }
+
+  const registerRun = (run, info) => {
+    const seedKey = assertAllowedSeed(run?.seed, splitsPayload, options);
+    if (runsBySeed.has(seedKey)) {
+      throw new Error(`DUPLICATE_SEED: Semilla duplicada '${seedKey}' en ${root}.`);
+    }
+    if (!manifest && info.manifest) manifest = info.manifest;
+    runsBySeed.set(seedKey, reconcileRunOutcome(run, info));
+    latenciesBySeed.set(seedKey, info.latencies);
+    latencies.push(...info.latencies);
+  };
 
   const batchPath = resolve(root, 'sweep-batch.json');
   if (existsSync(batchPath)) {
     const batch = JSON.parse(readFileSync(batchPath, 'utf8'));
+    if (batch?.version && typeof batch.version === 'object') manifest = batch.version;
     for (const run of batch.runs ?? []) {
-      if (!run?.seed) continue;
-      const info = inspectRunJournal(resolve(root, run.runId ?? ''));
-      runsBySeed.set(String(run.seed).toUpperCase(), reconcileRunOutcome(run, info));
-      latencies.push(...info.latencies);
+      const runSubDir = resolve(root, run?.runId ?? '');
+      const info = inspectRunJournal(runSubDir, options);
+      registerRun(run, info);
     }
   } else {
     const walk = dir => {
@@ -342,18 +465,22 @@ export function loadPolicyRuns(dirPath) {
         if (entry.isDirectory()) walk(full);
         else if (entry.name === 'sweep-summary.json') {
           const run = JSON.parse(readFileSync(full, 'utf8'));
-          if (run?.seed) {
-            const info = inspectRunJournal(dir);
-            runsBySeed.set(String(run.seed).toUpperCase(), reconcileRunOutcome(run, info));
-            latencies.push(...info.latencies);
-          }
+          const info = inspectRunJournal(dir, options);
+          registerRun(run, info);
         }
       }
     };
     walk(root);
   }
   latencies.sort((a, b) => a - b);
-  return { dir: root, runsBySeed, latencies };
+  return {
+    dir: root,
+    runsBySeed,
+    latenciesBySeed,
+    latencies,
+    manifest,
+    manifestCheck: validateManifest(manifest),
+  };
 }
 
 function summarizeGroup(runs, latencies) {
@@ -397,8 +524,20 @@ function summarizeGroup(runs, latencies) {
 
 /** Compare paired policy runs and emit PROMOTE / REJECT / INCONCLUSIVE verdict. */
 export function comparePairedRuns(pairs, options = {}) {
+  assertNoSealBypass(options);
+  const splitsPayload = options.splitsPayload ?? loadSeedSplits(options.splitsPath ?? DEFAULT_SPLITS_PATH);
+  const seenSeeds = new Set();
+  for (const p of pairs) {
+    const s = assertAllowedSeed(p?.seed, splitsPayload, options);
+    if (seenSeeds.has(s)) {
+      throw new Error(`DUPLICATE_SEED: Semilla duplicada '${s}' en pares de comparación.`);
+    }
+    seenSeeds.add(s);
+  }
+
   const resamples = options.resamples ?? 10_000;
   const minRunsForPromote = options.minRunsForPromote ?? 20;
+  const maxP95Ms = options.maxP95Ms ?? MAX_PROMOTE_DECISION_P95_MS;
   const normalizedPairs = pairs.map(p => ({
     ...p,
     baseline: reconcileRunOutcome(p.baseline),
@@ -406,8 +545,10 @@ export function comparePairedRuns(pairs, options = {}) {
   }));
   const baselineRuns = normalizedPairs.map(p => p.baseline);
   const candidateRuns = normalizedPairs.map(p => p.candidate);
-  const baseSummary = summarizeGroup(baselineRuns, options.baselineLatencies ?? []);
-  const candSummary = summarizeGroup(candidateRuns, options.candidateLatencies ?? []);
+  const sortedBaseLat = [...(options.baselineLatencies ?? [])].sort((a, b) => a - b);
+  const sortedCandLat = [...(options.candidateLatencies ?? [])].sort((a, b) => a - b);
+  const baseSummary = summarizeGroup(baselineRuns, sortedBaseLat);
+  const candSummary = summarizeGroup(candidateRuns, sortedCandLat);
 
   const anteDeltas = normalizedPairs.map(p => (p.candidate.finalAnte ?? 0) - (p.baseline.finalAnte ?? 0));
   const winDeltas = normalizedPairs.map(p => Number(p.candidate.outcome === 'won') - Number(p.baseline.outcome === 'won'));
@@ -425,6 +566,8 @@ export function comparePairedRuns(pairs, options = {}) {
 
   const errorDelta = candSummary.errors - baseSummary.errors;
   const timeoutDelta = candSummary.timeouts - baseSummary.timeouts;
+  const candDecisionP95 = candSummary.latencyMs?.p95 ?? null;
+  const latencyGateFailed = candDecisionP95 !== null && candDecisionP95 > maxP95Ms;
   const reasons = [];
   let verdict = 'INCONCLUSIVE';
 
@@ -434,6 +577,9 @@ export function comparePairedRuns(pairs, options = {}) {
   } else if (errorDelta > 0) {
     verdict = 'REJECT';
     reasons.push(`Regresión de estabilidad: +${errorDelta} partidas con error/aborto.`);
+  } else if (latencyGateFailed) {
+    verdict = 'REJECT';
+    reasons.push(`Latencia por decisión excede el límite de promoción (P95=${candDecisionP95} ms > ${maxP95Ms} ms).`);
   } else if (anteStats.ci95[1] < 0) {
     verdict = 'REJECT';
     reasons.push(`Caída estadísticamente significativa de Ante (IC 95 % [${anteStats.ci95[0]}, ${anteStats.ci95[1]}] < 0).`);
@@ -462,6 +608,8 @@ export function comparePairedRuns(pairs, options = {}) {
     pairedSeeds: pairs.length,
     resamples,
     minRunsForPromote,
+    maxP95Ms,
+    latencyGatePassed: !latencyGateFailed,
     baseline: baseSummary,
     candidate: candSummary,
     paired: {
@@ -488,13 +636,34 @@ export function comparePairedRuns(pairs, options = {}) {
 }
 
 export function comparePolicyDirectories(baselineDir, candidateDir, options = {}) {
-  const base = loadPolicyRuns(baselineDir);
-  const cand = loadPolicyRuns(candidateDir);
+  assertUnsealedPath(baselineDir, options);
+  assertUnsealedPath(candidateDir, options);
+  const splitsPayload = options.splitsPayload ?? loadSeedSplits(options.splitsPath ?? DEFAULT_SPLITS_PATH);
+  const loadOpts = { ...options, splitsPayload };
+  const base = loadPolicyRuns(baselineDir, loadOpts);
+  const cand = loadPolicyRuns(candidateDir, loadOpts);
+
+  if (!cand.manifestCheck.valid) {
+    throw new Error(`INVALID_CANDIDATE_MANIFEST: Manifiesto inválido o incompleto en brazo candidato (${cand.manifestCheck.missing.join(', ')}).`);
+  }
+  const warnings = [];
+  let baselineManifestStatus = 'valid';
+  if (!base.manifestCheck.valid) {
+    if (options.allowLegacyBaseline === true) {
+      baselineManifestStatus = 'legacy_historical_dev';
+      warnings.push(`Referencia histórica de dev sin manifiesto b1.1-manifest-v1 (${base.manifestCheck.missing.join(', ')}); permitida explícitamente (allowLegacyBaseline=true).`);
+    } else {
+      throw new Error(`INVALID_BASELINE_MANIFEST: Manifiesto inválido o incompleto en brazo referencia (${base.manifestCheck.missing.join(', ')}). Usa allowLegacyBaseline: true para una referencia histórica de dev.`);
+    }
+  }
+
   const sharedSeeds = [...base.runsBySeed.keys()].filter(s => cand.runsBySeed.has(s)).sort();
   const unpairedBaseline = [...base.runsBySeed.keys()].filter(s => !cand.runsBySeed.has(s)).sort();
   const unpairedCandidate = [...cand.runsBySeed.keys()].filter(s => !base.runsBySeed.has(s)).sort();
+  if (sharedSeeds.length === 0 || unpairedBaseline.length > 0 || unpairedCandidate.length > 0) {
+    throw new Error(`UNPAIRED_POPULATION: Población incompleta o no emparejada (emparejadas=${sharedSeeds.length}, solo_ref=${unpairedBaseline.length}, solo_cand=${unpairedCandidate.length}).`);
+  }
 
-  const splitsPayload = loadSeedSplits(options.splitsPath ?? DEFAULT_SPLITS_PATH);
   const splitCounts = {};
   for (const seed of sharedSeeds) {
     const sp = resolveSeedSplit(seed, splitsPayload);
@@ -506,25 +675,21 @@ export function comparePolicyDirectories(baselineDir, candidateDir, options = {}
     baseline: base.runsBySeed.get(seed),
     candidate: cand.runsBySeed.get(seed),
   }));
+  const pairedBaseLatencies = sharedSeeds.flatMap(seed => base.latenciesBySeed.get(seed) ?? []).sort((a, b) => a - b);
+  const pairedCandLatencies = sharedSeeds.flatMap(seed => cand.latenciesBySeed.get(seed) ?? []).sort((a, b) => a - b);
 
   const report = comparePairedRuns(pairs, {
-    ...options,
-    baselineLatencies: base.latencies,
-    candidateLatencies: cand.latencies,
+    ...loadOpts,
+    baselineLatencies: pairedBaseLatencies,
+    candidateLatencies: pairedCandLatencies,
   });
-
-  const warnings = [];
-  if (unpairedBaseline.length || unpairedCandidate.length) {
-    warnings.push(`Semillas no emparejadas omitidas: baseline=${unpairedBaseline.length}, candidate=${unpairedCandidate.length}.`);
-  }
-  if ((splitCounts.exam ?? 0) > 0 && !options.ackExamSeal) {
-    warnings.push('AVISO DE SELLO: esta comparación incluye semillas de exam-100. No reutilizar exam-100 para ajustar políticas iterativamente.');
-  }
 
   return {
     ...report,
     baselineDir: base.dir,
     candidateDir: cand.dir,
+    baselineManifestStatus,
+    candidateManifestStatus: 'valid',
     splitCounts,
     unpaired: { baseline: unpairedBaseline, candidate: unpairedCandidate },
     warnings,
@@ -667,8 +832,9 @@ export function summarizeLossAutopsy(runs) {
 }
 
 /** Run standalone automatic loss autopsy on a single sweep directory. */
-export function autopsyPolicyDirectory(dirPath) {
-  const loaded = loadPolicyRuns(dirPath);
+export function autopsyPolicyDirectory(dirPath, options = {}) {
+  assertUnsealedPath(dirPath, options);
+  const loaded = loadPolicyRuns(dirPath, options);
   const runs = [...loaded.runsBySeed.values()].sort((a, b) => String(a.seed).localeCompare(String(b.seed)));
   const summary = summarizeGroup(runs, loaded.latencies);
   return {
@@ -713,8 +879,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       'min-runs': { type: 'string' },
       resamples: { type: 'string' },
       'ack-exam-seal': { type: 'boolean' },
+      'allow-legacy-baseline': { type: 'boolean' },
     },
   });
+  if (values['ack-exam-seal']) {
+    throw new Error('SEALED_SET_REJECTED: El flag --ack-exam-seal está prohibido; los conjuntos sellados no admiten bypass.');
+  }
   if (values.autopsy) {
     const report = autopsyPolicyDirectory(values.autopsy);
     if (values.output) {
@@ -726,12 +896,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     console.log(renderAutopsyMarkdown(report));
   } else {
     if (!values.baseline || !values.candidate) {
-      throw new Error('Uso: node audit/competition/compare-policies.mjs (--baseline <dirA> --candidate <dirB> | --autopsy <dir>) [--output <dir>] [--min-runs 20] [--resamples 10000]');
+      throw new Error('Uso: node audit/competition/compare-policies.mjs (--baseline <dirA> --candidate <dirB> | --autopsy <dir>) [--output <dir>] [--min-runs 20] [--resamples 10000] [--allow-legacy-baseline]');
     }
     const report = comparePolicyDirectories(values.baseline, values.candidate, {
       minRunsForPromote: values['min-runs'] ? Number(values['min-runs']) : 20,
       resamples: values.resamples ? Number(values.resamples) : 10_000,
-      ackExamSeal: Boolean(values['ack-exam-seal']),
+      allowLegacyBaseline: Boolean(values['allow-legacy-baseline']),
     });
     if (values.output) {
       const outDir = resolve(values.output);

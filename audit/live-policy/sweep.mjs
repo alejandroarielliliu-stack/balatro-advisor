@@ -59,19 +59,72 @@ const HIGH_PRIORITY_JOKERS = [
 
 const RANK_ORDER = { '2': 2, '3': 3, '4': 4, '5': 5, '6': 6, '7': 7, '8': 8, '9': 9, T: 10, '10': 10, J: 11, Q: 12, K: 13, A: 14 };
 
-function versionManifest() {
+export const MANIFEST_DEPENDENCY_PATHS = Object.freeze([
+  'dist/src/advisor/run-diagnosis.js',
+  'dist/src/advisor/blind-guidance.js',
+  'dist/src/advisor/deck-hygiene.js',
+  'dist/src/advisor/selective-sim.js',
+  'dist/src/advisor/fast-blind-mc.js',
+  'dist/src/advisor/utility-policy.js',
+  'dist/src/advisor/strategic-features.js',
+  'dist/src/advisor/candidate-generator.js',
+  'dist/src/advisor/boss-scenario.js',
+  'dist/src/advisor/pack-ev.js',
+  'dist/src/advisor/partial-score-proxy.js',
+  'dist/src/advisor/models/utility-v2.0-seed.js',
+  'dist/src/advisor/models/utility-v2.1-bt.js',
+  'dist/src/advisor/models/utility-v2.2.js',
+  'dist/src/advisor/models/value-v2.2.js',
+  'dist/src/reference/efhiii-scoring.js',
+  'tools/reference/efhiii/provenance.json',
+  'audit/live-policy/sweep.mjs',
+  'audit/live-policy/advice.mjs',
+  'audit/live-policy/choose_hand.mjs',
+  'audit/live-policy/joker_order.mjs',
+  'audit/live-policy/verdant_leaf.mjs',
+  'audit/live-policy/tactical-luchador.mjs',
+  'audit/live-policy/consumables.mjs',
+  'audit/live-policy/round-adapter.mjs',
+  'audit/live-policy/round-belief.mjs',
+  'audit/live-policy/deck-tracker.mjs',
+  'audit/live-policy/public-counters-adapter.mjs',
+  'audit/live-policy/pilot_efhiii.mjs',
+  'audit/live-policy/round-engine/recommend.ts',
+  'audit/live-policy/round-engine/discard-candidates.ts',
+  'audit/live-policy/round-engine/scorer.ts',
+  'audit/live-policy/round-engine/legal-actions.ts',
+  'audit/live-policy/round-engine/transitions.ts',
+  'audit/live-policy/round-engine/contract.ts',
+]);
+
+let cachedStaticManifest = null;
+
+function computeStaticManifest() {
+  if (cachedStaticManifest) return cachedStaticManifest;
   const git = (...args) => execFileSync('git', args, { cwd: REPO, encoding: 'utf8', windowsHide: true });
-  const patch = git('diff', 'HEAD', '--', 'src/advisor', 'src/rules', 'src/run', 'src/state', 'src/catalog');
-  const paths = [
-    'dist/src/advisor/run-diagnosis.js',
-    'dist/src/advisor/blind-guidance.js',
-    'dist/src/reference/efhiii-scoring.js',
-    'tools/reference/efhiii/provenance.json',
-  ];
-  return {
+  const patch = git('diff', 'HEAD', '--', 'src/advisor', 'src/rules', 'src/run', 'src/state', 'src/catalog', 'audit/live-policy');
+  const workerHashes = {};
+  for (const p of MANIFEST_DEPENDENCY_PATHS) {
+    const abs = resolve(REPO, p);
+    if (existsSync(abs)) workerHashes[p] = sha(readFileSync(abs));
+  }
+  cachedStaticManifest = Object.freeze({
+    schemaVersion: 'b1.1-manifest-v1',
     git: git('rev-parse', 'HEAD').trim(),
-    workerHashes: Object.fromEntries(paths.map(p => [p, sha(readFileSync(resolve(REPO, p)))])),
+    workerHashes: Object.freeze(workerHashes),
     localPatch: patch,
+  });
+  return cachedStaticManifest;
+}
+
+export function versionManifest(effectiveConfig = null) {
+  const base = computeStaticManifest();
+  if (!effectiveConfig) return { ...base, workerHashes: { ...base.workerHashes } };
+  return {
+    ...base,
+    workerHashes: { ...base.workerHashes },
+    effectiveConfig,
+    configHash: sha(JSON.stringify(effectiveConfig)),
   };
 }
 
@@ -989,7 +1042,16 @@ async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stake, outD
   assert.equal(cur.state, 'MENU', 'No se pudo volver a MENU para sweep.');
 
   const profile = { deck, stake, ...(seed ? { seed } : {}) };
-  writeRow({ type: 'session', runId, port, profile, mode: 'tier0-advisor-sweep', actualModsPresent: true, version: versionManifest() });
+  const effectiveConfig = {
+    deck,
+    stake,
+    policy: advisor.policy ?? null,
+    phaseA: advisor.phaseA ?? null,
+    epsilon: advisor.epsilon ?? 0,
+    exploreMode: advisor.exploreMode ?? 'none',
+    maxActions,
+  };
+  writeRow({ type: 'session', runId, port, profile, mode: 'tier0-advisor-sweep', actualModsPresent: true, version: versionManifest(effectiveConfig) });
   let vis = visibleState(await rpc('start', profile));
   let tracker = initialTracker(runId);
   syncDeckFromBetweenRoundMultiset(tracker, vis);
@@ -1066,6 +1128,7 @@ async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stake, outD
   };
 
   let step = 0;
+  let decisionSeq = 0;
   let sawTrueWin = false;
   while (++step <= maxActions) {
     if (isTrueVictoryState(vis)) {
@@ -1207,6 +1270,7 @@ async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stake, outD
             rerollsInVisit: dpVisitState.rerollsInVisit,
           }
         : undefined;
+      const decisionId = `shop-${step}-${++decisionSeq}`;
       const { advice, blocked, blockedBy } = await consultSweepShop(advisor, vis, tracker, exploreContext, dpVisitHistory);
       if (blocked) {
         decisions.push({ step, phase: 'SHOP', ante: vis.ante_num, action: blocked.action, status: blocked.status, money: vis.money });
@@ -1219,9 +1283,10 @@ async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stake, outD
             detail: `BalatroBot buy.lua:134 bloquea comodín NEGATIVE con huecos llenos (${blocked.advice?.shop?.title || blocked.action?.offerId || '?'})`,
           });
         }
-        writeRow({ type: 'shop_advice', step, id: idSeq, policy: blocked.policy, status: blocked.status,
-          action: blocked.action, title: blocked.advice?.shop?.title, reason: blocked.advice?.shop?.reason,
-          elapsedMs: blocked.elapsedMs, mapped: null, blockedBy });
+        writeRow({ type: 'shop_advice', step, id: idSeq, decisionId, attempt: 1, policy: blocked.policy, status: blocked.status,
+          action: blocked.action, proposedAction: blocked.action, blockedBy, executedAction: null,
+          title: blocked.advice?.shop?.title, reason: blocked.advice?.shop?.reason,
+          elapsedMs: blocked.elapsedMs, mapped: null });
       }
       decisions.push({ step, phase: 'SHOP', ante: vis.ante_num, action: advice.action, status: advice.status, money: vis.money });
       const title = advice.advice?.shop?.title ?? '';
@@ -1268,8 +1333,18 @@ async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stake, outD
       }
       const loopKey = resolvedViaSurplus ? `${sig}:${resolvedViaSurplus}` : sig;
       const isLoop = mapped && mapped.method !== 'reroll' && mapped.method !== 'next_round' && seenShopAdvice.has(loopKey);
+      const nextShopSteps = mapped ? shopSteps + shopStepCost(mapped.method, shop2B) : shopSteps;
+      const exceedsShopLimit = mapped && nextShopSteps > shopLimit;
+      const finalBlockedBy = !mapped ? 'unmapped_action' : isLoop ? 'shop_loop_guard' : exceedsShopLimit ? 'shop_step_limit' : null;
+      const executedAction = finalBlockedBy
+        ? { method: 'next_round', params: {}, fallbackReason: finalBlockedBy }
+        : mapped.method === 'swap'
+          ? { method: 'swap', sell: mapped.sell, buy: mapped.buy }
+          : { method: mapped.method, params: mapped.params ?? {}, followUpUse: Boolean(mapped.followUpUse) };
       // Persist what was advised separately from what the pilot eventually did.
-      writeRow({ type:'shop_advice', step, id:idSeq, policy:advice.policy, status:advice.status, action:advice.action,
+      writeRow({ type:'shop_advice', step, id:idSeq, decisionId, attempt: blocked ? 2 : 1,
+        policy:advice.policy, status:advice.status, action:advice.action, proposedAction:advice.action,
+        blockedBy: finalBlockedBy, executedAction,
         title, reason, mapped, resolvedViaSurplus, elapsedMs:advice.elapsedMs,
         deckKnown:Boolean(advice.input?.deckKnown),
         ...(advice.phaseA ? { phaseA: advice.phaseA } : {}),
@@ -1465,14 +1540,18 @@ async function main() {
   const maxActions = values['max-actions'] ? Number(values['max-actions']) : 600;
   mkdirSync(outDir, { recursive: true });
   const cfgPath = resolve(outDir, 'sweep-config.json');
-  const batchConfig = {
-    startedAt: new Date().toISOString(),
-    deck, stake, port, policy: values.policy,
+  const effectiveConfig = {
+    deck, stake, policy: values.policy,
     ...(values.dpMarginTau !== undefined ? { dpMarginTau: values.dpMarginTau } : {}),
     ...(values.dpStochasticM !== undefined ? { dpStochasticM: values.dpStochasticM } : {}),
     epsilon: values.epsilon, exploreMode: values.exploreMode, phaseA: values.phaseA, maxActions,
+  };
+  const batchConfig = {
+    startedAt: new Date().toISOString(),
+    ...effectiveConfig,
+    port,
     runs: runsSpec,
-    version: versionManifest(),
+    version: versionManifest(effectiveConfig),
   };
   if (existsSync(cfgPath)) {
     if (!values.resume) throw new Error('El directorio de sweep ya existe. Usa un directorio nuevo o --resume para conservar resultados previos.');
@@ -1530,7 +1609,7 @@ async function main() {
     try { await advisor.close(); } finally { cleanup(); }
   }
 
-  const batch = { startedAt: batchConfig.startedAt, deck, stake, port, runs: summaries };
+  const batch = { startedAt: batchConfig.startedAt, deck, stake, port, version: batchConfig.version, runs: summaries };
   writeFileSync(resolve(outDir, 'sweep-batch.json'), JSON.stringify(batch, null, 2) + '\n');
   writeFileSync(resolve(outDir, 'sweep-report.md'), renderSweepReport(batch));
   console.log(JSON.stringify({

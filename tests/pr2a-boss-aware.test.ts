@@ -66,3 +66,33 @@ test('boss-aware shop microbenchmark reports P95',()=>{
  // Keep CI tolerant of contention. The measured target on an idle host is 50 ms.
  assert.ok(p95<150);
 });
+
+test('Needle + Burglar assembly via assessShopWithSelectiveSim propagates shop2B (4 hands vs 1 hand control)',()=>{
+ const s=structuredClone(needle.state);
+ s.phase='shop';
+ s.observed.shop=structuredClone(vessel.state.observed.shop);
+ const jokers=s.observed.jokers;
+ if(jokers.status!=='known')throw Error('fixture');
+ const sharp=jokers.value.find(j=>j.catalogId==='card_sharp')!;
+ jokers.value=jokers.value.filter(j=>j!==sharp);
+ jokers.value.push({...sharp,catalogId:'burglar'});
+
+ const with2B=assessShopWithSelectiveSim(s,{
+  shop2B:true,
+  calibrated:true,
+  mcRegime:true,
+  selectiveSim:{engine:'fast-mc',samples:8,uncertaintyThreshold:0,budgetMs:60},
+ });
+ const control=assessShopWithSelectiveSim(s,{
+  shop2B:false,
+  calibrated:true,
+  mcRegime:true,
+  selectiveSim:{engine:'fast-mc',samples:8,uncertaintyThreshold:0,budgetMs:60},
+ });
+ assert.equal(with2B.selectiveSim.triggered,true);
+ assert.equal(with2B.selectiveSim.baseHandsPerRound,4);
+ assert.equal(with2B.selectiveSim.simByActionId?.get('hold')?.handsPerRound,4);
+ assert.equal(control.selectiveSim.triggered,true);
+ assert.equal(control.selectiveSim.baseHandsPerRound,null);
+ assert.ok((with2B.selectiveSim.baseQuantiles?.p50??0)>(control.selectiveSim.baseQuantiles?.p50??0));
+});

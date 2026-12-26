@@ -12,7 +12,7 @@ import type {ShopPlan} from './shop-context.js';
 import type {ShopRecommendation,VisiblePurchaseKind} from './shop-fallback.js';
 import {projectEconomicHorizon} from './shop-fallback.js';
 import {extractStrategicFeatures} from './strategic-features.js';
-import type {SimulationSignal} from './strategic-features.js';
+import type {SimulationScenarioMeta,SimulationSignal} from './strategic-features.js';
 import {predictStateValue} from './value-estimator.js';
 import type {ValueEstimatorArtifact} from './value-estimator.js';
 
@@ -123,18 +123,46 @@ const FREE_PACK_TIE_PRIORITY:Readonly<Record<string,number>>={
  standard:4,
 };
 
-function buildSpanishReason(
+function formatScenarioLabelEs(scenario?:SimulationScenarioMeta|undefined):string {
+ if(!scenario)return 'ciega siguiente';
+ const blindEs=scenario.blindKind==='boss'
+  ?(scenario.bossName?`jefe ${scenario.bossName}`:'ciega jefe')
+  :scenario.blindKind==='big'?'ciega grande'
+  :scenario.blindKind==='small'?'ciega pequeña'
+  :'ciega siguiente';
+ const parts:string[]=[];
+ if(scenario.ante!==null)parts.push(`Ante ${scenario.ante}`);
+ parts.push(blindEs);
+ if(scenario.targetChips!==null)parts.push(`meta ${scenario.targetChips}`);
+ return parts.join(', ');
+}
+
+function zeroMcSummaryEs(sim?:SimulationSignal|undefined):string|null {
+ if(!sim||sim.provenance==='unavailable')return null;
+ const samples=sim.samples??0;
+ if(samples<=0)return null;
+ const isZero=sim.winCount!==undefined?sim.winCount===0:sim.candidateWinRate<=0;
+ if(!isZero)return null;
+ return `0 de ${samples} simulaciones superadas (${formatScenarioLabelEs(sim.scenario)})`;
+}
+
+export function buildSpanishReason(
  chosen:ScoredShadowCandidate,
  regime:StrategicRegime,
  baseProxy:PartialScoreProxyEstimate,
+ sim?:SimulationSignal|undefined,
 ):string {
  const action=chosen.candidate.action;
  const regimeLabel=REGIME_LABELS_ES[regime];
+ const zeroMc=zeroMcSummaryEs(sim);
  if(action.kind==='hold'){
+  if(zeroMc){
+   return `${regimeLabel}: ${zeroMc}; ninguna oferta visible resuelve la ciega; conviene conservar ${action.moneyAfter??0}.`;
+  }
   const marginNote=baseProxy.logScoreToNextBlind>=0.12
    ?'tu mesa mantiene margen estimado frente a la ciega'
    :'ninguna oferta visible supera el coste de oportunidad';
-  return `${regimeLabel}: ${marginNote}; conviene conservar $${action.moneyAfter??0}.`;
+  return `${regimeLabel}: ${marginNote}; conviene conservar ${action.moneyAfter??0}.`;
  }
  const reasons=chosen.topContributions
   .filter(c=>c.contribution>0.12&&Object.hasOwn(FEATURE_LABELS_ES,c.feature))
@@ -144,10 +172,11 @@ function buildSpanishReason(
  // `buy` and `plan` recommendations already receive balance text from the shop speech UI;
  // keep balance explicit for `reroll` and `open_pack` where the UI prints `reason` as-is.
  const appendsOwnBalance=action.kind==='reroll'||action.kind==='open_pack';
- const moneySuffix=appendsOwnBalance&&action.moneyAfter!==null?` Quedan $${action.moneyAfter}.`:'';
+ const moneySuffix=appendsOwnBalance&&action.moneyAfter!==null?` Quedan ${action.moneyAfter}.`:'';
  const freePrefix=action.metadata.isFree&&!summary.includes('$0')?'Oferta gratuita ($0): ':'';
  const revealNote=action.revealsHiddenInfo?' Contenido oculto (EV de catálogo H1).':'';
- return `${regimeLabel}: ${freePrefix}${summary}.${moneySuffix}${revealNote}`;
+ const zeroMcSuffix=zeroMc?` Alerta MC: ${zeroMc}.`:'';
+ return `${regimeLabel}: ${freePrefix}${summary}.${zeroMcSuffix}${moneySuffix}${revealNote}`;
 }
 
 function toShopRecommendation(
@@ -336,9 +365,11 @@ export function assessShopShadow(
  const runnerUp=scored.find(s=>s.candidate.action.actionId!==chosen.candidate.action.actionId);
  const gap=runnerUp?Math.max(0,chosen.score-runnerUp.score):2.0;
  const uncertainty=Number((1/(1+gap)).toFixed(4));
+ const chosenSim=options.simByActionId?.get(chosen.candidate.action.actionId);
+ const saveZeroMc=objective?.need==='save'&&chosen.candidate.action.kind==='hold'?zeroMcSummaryEs(chosenSim):null;
  const reason=objective?.need==='save'&&chosen.candidate.action.kind==='hold'
-  ?`Plan activo de ahorro: conserva $${chosen.candidate.action.moneyAfter??0} para una compra posterior.`
-  :buildSpanishReason(chosen,regime,baseProxy);
+  ?`Plan activo de ahorro: conserva ${chosen.candidate.action.moneyAfter??0} para una compra posterior.${saveZeroMc?` Alerta MC: ${saveZeroMc}.`:''}`
+  :buildSpanishReason(chosen,regime,baseProxy,chosenSim);
  const shop=toShopRecommendation(chosen,reason);
 
  return {

@@ -144,13 +144,13 @@ test('compare-policies.mjs filtra falsas victorias A8 tanto en diarios historico
   // 2. Historical directory with legacy sweep-summary.json (outcome='won', no finalState) + journal.jsonl
   const root = mkdtempSync(join(tmpdir(), 'balatro-won-fix-'));
   try {
-    const falseRunDir = join(root, 'p1', 'sweep-01-VL5AEM7D');
-    const trueRunDir = join(root, 'p1', 'sweep-02-VL5A11SK');
+    const falseRunDir = join(root, 'p1', 'sweep-01-DV2A7RAX');
+    const trueRunDir = join(root, 'p1', 'sweep-02-DV2AS71E');
     mkdirSync(falseRunDir, { recursive: true });
     mkdirSync(trueRunDir, { recursive: true });
 
     writeFileSync(join(falseRunDir, 'sweep-summary.json'), JSON.stringify({
-      runId: 'sweep-01-VL5AEM7D', seed: 'VL5AEM7D', outcome: 'won', finalAnte: 8, finalRound: 24,
+      runId: 'sweep-01-DV2A7RAX', seed: 'DV2A7RAX', outcome: 'won', finalAnte: 8, finalRound: 24,
       finalMoney: 0, anomalyCounts: {}, anomalies: [],
     }));
     writeFileSync(join(falseRunDir, 'journal.jsonl'), [
@@ -166,7 +166,7 @@ test('compare-policies.mjs filtra falsas victorias A8 tanto en diarios historico
     ].join('\n') + '\n');
 
     writeFileSync(join(trueRunDir, 'sweep-summary.json'), JSON.stringify({
-      runId: 'sweep-02-VL5A11SK', seed: 'VL5A11SK', outcome: 'won', finalAnte: 9, finalRound: 24,
+      runId: 'sweep-02-DV2AS71E', seed: 'DV2AS71E', outcome: 'won', finalAnte: 9, finalRound: 24,
       finalMoney: 14, anomalyCounts: {}, anomalies: [],
     }));
     writeFileSync(join(trueRunDir, 'journal.jsonl'), [
@@ -182,8 +182,8 @@ test('compare-policies.mjs filtra falsas victorias A8 tanto en diarios historico
     ].join('\n') + '\n');
 
     const loaded = loadPolicyRuns(root);
-    const rFalse = loaded.runsBySeed.get('VL5AEM7D');
-    const rTrue = loaded.runsBySeed.get('VL5A11SK');
+    const rFalse = loaded.runsBySeed.get('DV2A7RAX');
+    const rTrue = loaded.runsBySeed.get('DV2AS71E');
     assert.equal(rFalse.outcome, 'lost');
     assert.equal(rFalse.won, false);
     assert.equal(rFalse.rawVisibleWon, true);
@@ -194,8 +194,8 @@ test('compare-policies.mjs filtra falsas victorias A8 tanto en diarios historico
     assert.equal(rTrue.falseWinCorrected, false);
 
     const cmp = comparePairedRuns([
-      { seed: 'VL5AEM7D', baseline: rFalse, candidate: rTrue },
-      { seed: 'VL5A11SK', baseline: rTrue, candidate: rTrue },
+      { seed: 'DV2A7RAX', baseline: rFalse, candidate: rTrue },
+      { seed: 'DV2AS71E', baseline: rTrue, candidate: rTrue },
     ], { minRunsForPromote: 2, resamples: 200 });
     assert.equal(cmp.baseline.wins, 1);
     assert.equal(cmp.baseline.rawVisibleWins, 2);
@@ -248,10 +248,10 @@ test('Autopsia automática en compare-policies.mjs clasifica deterministamente l
   // Disk-level Amber Acorn pre-hidden joker recovery + autopsyPolicyDirectory
   const root = mkdtempSync(join(tmpdir(), 'balatro-autopsy-'));
   try {
-    const runDir = join(root, 'p1', 'sweep-01-TESTACRN');
+    const runDir = join(root, 'p1', 'sweep-01-DV2AQRM7');
     mkdirSync(runDir, { recursive: true });
     writeFileSync(join(runDir, 'sweep-summary.json'), JSON.stringify({
-      runId: 'sweep-01-TESTACRN', seed: 'TESTACRN', outcome: 'won', finalAnte: 8, finalRound: 24,
+      runId: 'sweep-01-DV2AQRM7', seed: 'DV2AQRM7', outcome: 'won', finalAnte: 8, finalRound: 24,
       finalMoney: 10, anomalyCounts: {}, anomalies: [],
     }));
     writeFileSync(join(runDir, 'journal.jsonl'), [
@@ -294,20 +294,20 @@ test('Autopsia automática en compare-policies.mjs clasifica deterministamente l
 test('replay-shop.mjs sanitiza estados de salida de tienda sin fugas H1 ni de semilla y extrae solo derrotas Ante 4-8', () => {
   const root = mkdtempSync(join(tmpdir(), 'balatro-replay-shop-'));
   try {
-    const d1 = join(root, 'p1', 'sweep-01-VL5A9999');
-    const dEarly = join(root, 'p1', 'sweep-02-VL5A8888');
+    const d1 = join(root, 'p1', 'sweep-01-DV2A7RAX');
+    const dEarly = join(root, 'p1', 'sweep-02-DV2AS71E');
     mkdirSync(d1, { recursive: true });
     mkdirSync(dEarly, { recursive: true });
 
     writeFileSync(join(dEarly, 'sweep-summary.json'), JSON.stringify({
-      runId: 'sweep-02-VL5A8888', seed: 'VL5A8888', outcome: 'lost', finalAnte: 2, finalRound: 5,
+      runId: 'sweep-02-DV2AS71E', seed: 'DV2AS71E', outcome: 'lost', finalAnte: 2, finalRound: 5,
     }));
     writeFileSync(join(dEarly, 'journal.jsonl'), JSON.stringify({
       type: 'applied', id: 1, visible: { state: 'GAME_OVER', ante_num: 2, won: false },
     }) + '\n');
 
     writeFileSync(join(d1, 'sweep-summary.json'), JSON.stringify({
-      runId: 'sweep-01-VL5A9999', seed: 'VL5A9999', outcome: 'lost', finalAnte: 6, finalRound: 17,
+      runId: 'sweep-01-DV2A7RAX', seed: 'DV2A7RAX', outcome: 'lost', finalAnte: 6, finalRound: 17,
     }));
     const shopVisible = {
       state: 'SHOP', ante_num: 5, round_num: 16, won: false, money: 34, deck: 'BLUE', stake: 'WHITE',
@@ -327,13 +327,13 @@ test('replay-shop.mjs sanitiza estados de salida de tienda sin fugas H1 ni de se
       used_vouchers: {},
       blinds: { boss: { name: 'The Wall', status: 'UPCOMING', score: 80000 } },
       hands: { Pair: { chips: 10, mult: 2, level: 1, played: 5, played_this_round: 0 } },
-      seed: 'VL5A9999', // must be stripped by visibleState
+      seed: 'DV2A7RAX', // must be stripped by visibleState
     };
     writeFileSync(join(d1, 'journal.jsonl'), [
       JSON.stringify({
         type: 'intent', id: 50, origin: 'sweep_policy',
         visible: shopVisible,
-        tracker: { runId: 'sweep-01-VL5A9999', revision: 49, lastCleared: { ante: 5, kind: 'big' }, knownDeckUnmodified: true },
+        tracker: { runId: 'sweep-01-DV2A7RAX', revision: 49, lastCleared: { ante: 5, kind: 'big' }, knownDeckUnmodified: true },
         decision: { method: 'next_round', params: {} },
       }),
       JSON.stringify({
@@ -353,8 +353,8 @@ test('replay-shop.mjs sanitiza estados de salida de tienda sin fugas H1 ni de se
     assert.equal(c.context.hasDeadCash30, true);
     assert.equal(c.context.isPreBoss, true);
     assert.equal(c.context.upcomingBoss, 'The Wall');
-    assert.equal(assertNoH1OrSeedLeak({ visible: c.visible, tracker: c.tracker }, 'VL5A9999'), true);
-    assert.throws(() => assertNoH1OrSeedLeak({ visible: c.visible, tracker: { runId: 'sweep-01-VL5A9999' } }, 'VL5A9999'));
+    assert.equal(assertNoH1OrSeedLeak({ visible: c.visible, tracker: c.tracker }, 'DV2A7RAX'), true);
+    assert.throws(() => assertNoH1OrSeedLeak({ visible: c.visible, tracker: { runId: 'sweep-01-DV2A7RAX' } }, 'DV2A7RAX'));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
