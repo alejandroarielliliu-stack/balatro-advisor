@@ -31,12 +31,7 @@ const run=(s:GameStateV02,shop2B=true)=>assessShopShadow(s,{model,strictObserved
 const hasSwap=(s:GameStateV02,id:string)=>run(s).ranked.some(x=>x.candidate.soldJokerCatalogId===id&&x.candidate.action.kind==="swap_joker");
 const full=["photograph","fibonacci","joker","gros_michel","blue_joker"];
 
-test("SHOP_HYGIENE: late economy swaps and late Seed Money are blocked",()=>{
- for(const [from,to] of [["fibonacci","reserved_parking"],["jolly","to_the_moon"]]){
-  const s=shop([from!,"photograph","joker","gros_michel","blue_joker"],to);
-  assert.ok(run(s,false).ranked.some(x=>x.candidate.soldJokerCatalogId===from&&x.candidate.action.kind==="swap_joker"));
-  assert.equal(hasSwap(s,from!),false);
- }
+test("SHOP_HYGIENE: late Seed Money is blocked",()=>{
  const seed=shop(["joker"]);
  if(seed.observed.shop.status!=="known")throw Error("fixture");
  seed.observed.shop.value.voucherOffers=[{offerId:"seed",catalogId:"v_seed_money",price:known(10)}];

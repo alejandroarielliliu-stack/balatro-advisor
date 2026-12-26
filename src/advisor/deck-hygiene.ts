@@ -27,7 +27,6 @@ export function shopDeckHygiene(state:GameStateV02){
    if(ante>=6&&c.action.kind==="buy_voucher"&&c.action.metadata.catalogId==="v_seed_money")return false;
    const bought=canonical(c.boughtJokerCatalogId??"");
    if(c.action.kind!=="swap_joker"||!scoringIds.has(c.action.sellInstanceId??""))return true;
-   if(ante>=6&&ante<=8&&economy.has(bought))return false;
    const roster=value(c.projectedState.observed.jokers)??[];
    return !inactiveStencil(bought,roster,value(c.projectedState.observed.resources.jokerSlots));
   },
