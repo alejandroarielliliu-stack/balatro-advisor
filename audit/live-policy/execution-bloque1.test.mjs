@@ -1,7 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createNewRun } from '../../dist/src/run/start.js';
+import { applyPackAction } from '../../dist/src/rules/pack-shop.js';
+import { levelUp } from '../../dist/src/rules/random-jokers.js';
+import { comparePackChoices } from '../../dist/src/advisor/pack-choices.js';
+import { classifyHandIntent, classifyVisibleHandIntent } from '../../dist/src/advisor/hand-intent.js';
 import { applyJokerOrderToVisible, planJokerOrder, planPreBlindJokerOrder } from './joker_order.mjs';
-import { pickDeterministicPack } from './sweep.mjs';
+import { buildHandsForRedCard, pickDeterministicPack } from './sweep.mjs';
 import { planVerdantLeafSell } from './verdant_leaf.mjs';
 
 test('Bloque 1 (joker_order): comodines +Mult on-scored/on-held siempre quedan a la izquierda de xMult on-scored/on-held (ej. [photograph, greedy_joker, smiley])', () => {
@@ -282,4 +287,235 @@ test('Verdant Leaf: prioriza vender j_luchador (idx 4) y conserva j_erosion con 
   const planEcon = planVerdantLeafSell(visNoLuchador);
   assert.ok(planEcon);
   assert.equal(planEcon.diagnostics.soldKey, 'j_golden', 'Sin Luchador, debe sacrificar utilidad/econ pura (j_golden) antes que j_erosion.');
+});
+
+test('Bloque 1 (PR B1.2 intención de mano compartida): corrige Neptune L5/0 sobre Mercury L1/9 y Uranus L3/5, preserva empates/abstención, Constellation, Red Card, Black Hole y recálculo Mega', () => {
+  const known = value => ({ status: 'known', source: 'manual', value });
+  const kjynHands = {
+    'Straight Flush': { level: 5, chips: 260, mult: 24, played: 0, played_this_round: 0 },
+    'Two Pair': { level: 3, chips: 60, mult: 4, played: 5, played_this_round: 0 },
+    Pair: { level: 1, chips: 10, mult: 2, played: 9, played_this_round: 0 },
+    'High Card': { level: 1, chips: 5, mult: 1, played: 1, played_this_round: 0 },
+    Flush: { level: 1, chips: 35, mult: 4, played: 0, played_this_round: 0 },
+  };
+
+  // 1) Shared classifier timing (< 0.5 ms) and anti-level-loop rule (maxUses = 9 >= 4).
+  const t0 = performance.now();
+  const visIntent = classifyVisibleHandIntent({ hands: kjynHands });
+  const elapsed = performance.now() - t0;
+  assert.ok(elapsed < 0.5, `Clasificación de intención debe ser < 0.5 ms (fue ${elapsed.toFixed(3)} ms)`);
+  assert.equal(visIntent.antiLevelLoopActive, true);
+  assert.equal(visIntent.primary, 'two_pair');
+  assert.deepEqual(visIntent.backed.map(s => s.handId), ['two_pair', 'pair', 'high_card']);
+  assert.ok(!visIntent.backed.some(s => s.handId === 'straight_flush'), 'Straight Flush L5/0 no puede ser candidata respaldada con maxUses >= 4.');
+  assert.deepEqual([...buildHandsForRedCard({ hands: kjynHands })].sort(), ['Pair', 'Two Pair']);
+
+  // 2) pickDeterministicPack: [Neptune L5/0, Mercury L1/9, Uranus L3/5] -> Pick 1 = Uranus; Mega Pick 2 = Mercury (NOT Neptune!).
+  const kjynPack1 = {
+    state: 'SMODS_BOOSTER_OPENED',
+    ante_num: 6,
+    money: 20,
+    hands: kjynHands,
+    jokers: { limit: 5, cards: [{ id: 1, key: 'j_mystic_summit' }] },
+    pack: {
+      cards: [
+        { set: 'PLANET', key: 'c_neptune', label: 'Neptune' },
+        { set: 'PLANET', key: 'c_mercury', label: 'Mercury' },
+        { set: 'PLANET', key: 'c_uranus', label: 'Uranus' },
+      ],
+    },
+  };
+  assert.deepEqual(pickDeterministicPack(kjynPack1).params, { card: 2 }, 'Pick 1 debe elegir Uranus (Two Pair L3/5) sobre Neptune (L5/0).');
+
+  const kjynHandsAfterPick1 = {
+    ...kjynHands,
+    'Two Pair': { level: 4, chips: 80, mult: 5, played: 5, played_this_round: 0 },
+  };
+  const kjynMegaPick2 = {
+    ...kjynPack1,
+    hands: kjynHandsAfterPick1,
+    pack: {
+      cards: [
+        { set: 'PLANET', key: 'c_neptune', label: 'Neptune' },
+        { set: 'PLANET', key: 'c_mercury', label: 'Mercury' },
+      ],
+    },
+  };
+  assert.deepEqual(pickDeterministicPack(kjynMegaPick2).params, { card: 1 }, 'Mega Pick 2 debe elegir Mercury (Pair L1/9) sobre Neptune (SF L5/0).');
+
+  // 3) Synergies in pickDeterministicPack: Red Card skips [Neptune L5/0, Mars L1/0], Constellation overrides skip, Black Hole always wins.
+  const offOnlyRedCard = {
+    ...kjynPack1,
+    jokers: { limit: 5, cards: [{ id: 1, key: 'j_red_card' }] },
+    pack: {
+      cards: [
+        { set: 'PLANET', key: 'c_neptune', label: 'Neptune' },
+        { set: 'PLANET', key: 'c_mars', label: 'Mars' },
+      ],
+    },
+  };
+  assert.deepEqual(pickDeterministicPack(offOnlyRedCard).params, { skip: true }, 'Con Red Card sin Constellation, Neptune L5/0 es off-build y debe omitirse.');
+
+  const withConstellation = {
+    ...offOnlyRedCard,
+    jokers: { limit: 5, cards: [{ id: 1, key: 'j_red_card' }, { id: 2, key: 'j_constellation' }] },
+  };
+  assert.equal(pickDeterministicPack(withConstellation).params.skip, undefined, 'Con Constellation debe tomar planeta en lugar de omitir.');
+
+  const withBlackHole = {
+    ...offOnlyRedCard,
+    pack: {
+      cards: [
+        { set: 'PLANET', key: 'c_neptune', label: 'Neptune' },
+        { set: 'SPECTRAL', key: 'c_black_hole', label: 'Black Hole' },
+      ],
+    },
+  };
+  assert.deepEqual(pickDeterministicPack(withBlackHole).params, { card: 1 }, 'Black Hole visible siempre tiene prioridad.');
+
+  // 4) Browser comparePackChoices parity on Mega Celestial pack with KJYN9SC3 stats + Mega recalculation + ties/abstention/Constellation/Red Card.
+  const baseRun = createNewRun({ runId: 'b12-hand-intent', updatedAt: '2026-12-26T18:00:00Z', deckId: 'blue', profileConfirmed: true });
+  assert.equal(baseRun.ok, true);
+  const makeCelestialState = ({
+    catalogId = 'celestial-mega',
+    entries,
+    handLevels = {},
+    handCounts = {},
+    jokers = [],
+  }) => {
+    const st = structuredClone(baseRun.value);
+    st.phase = 'open_pack';
+    st.phaseData = {
+      packId: known('pack-cel'),
+      returnTo: 'shop',
+      context: {
+        offerId: 'pack-cel',
+        shopId: 'shop-6',
+        catalogId,
+        paid: catalogId.endsWith('mega') ? 8 : 4,
+        remainingChoices: catalogId.endsWith('mega') ? 2 : 1,
+        contents: known(entries),
+        selectedEntryIds: [],
+        shopOrigin: known({ ante: 6, kind: 'big' }),
+      },
+    };
+    st.observed.money = known(20);
+    st.observed.jokers = known(jokers);
+    st.observed.shop = known({ shopId: 'shop-6', cardOffers: [], voucherOffers: [], packOffers: [], ignoredOtherOffers: [] });
+    st.observed.nextBlind = known({ ante: 6, kind: 'boss', bossId: known('the_hook'), target: known(40000), reward: known(5) });
+    for (const [h, lvl] of Object.entries(handLevels)) {
+      for (let k = 1; k < lvl; k++) levelUp(st, h);
+    }
+    if (st.observed.jokerContext.status === 'known') {
+      st.observed.jokerContext.value.handCounts = Object.fromEntries(
+        Object.entries(handCounts).map(([h, n]) => [h, known(n)]),
+      );
+    }
+    return st;
+  };
+
+  const megaState = makeCelestialState({
+    entries: [
+      { entryId: 'neptune', kind: 'planet', catalogId: 'c_neptune' },
+      { entryId: 'mercury', kind: 'planet', catalogId: 'c_mercury' },
+      { entryId: 'uranus', kind: 'planet', catalogId: 'c_uranus' },
+      { entryId: 'mars', kind: 'planet', catalogId: 'c_mars' },
+      { entryId: 'earth', kind: 'planet', catalogId: 'c_earth' },
+    ],
+    handLevels: { straight_flush: 5, two_pair: 3, pair: 1 },
+    handCounts: { straight_flush: 0, two_pair: 5, pair: 9 },
+  });
+  assert.equal(classifyHandIntent(megaState).primary, 'two_pair');
+
+  // Pick 1 without declared intent -> chooses Uranus (L3/5), ordering Uranus > Mercury > Neptune.
+  const rPick1 = comparePackChoices(megaState);
+  assert.equal(rPick1.ok, true);
+  assert.equal(rPick1.value.recommendation.kind, 'conditional');
+  assert.deepEqual(rPick1.value.recommendation.optionIds, ['entry:uranus']);
+  assert.ok(rPick1.value.order.indexOf('entry:uranus') < rPick1.value.order.indexOf('entry:mercury'));
+  assert.ok(rPick1.value.order.indexOf('entry:mercury') < rPick1.value.order.indexOf('entry:neptune'));
+
+  // Priority 1: explicit declared intendedHand still overrides observed stats!
+  const rDeclared = comparePackChoices(megaState, { intendedHand: 'straight_flush' });
+  assert.equal(rDeclared.ok, true);
+  assert.deepEqual(rDeclared.value.recommendation.optionIds, ['entry:neptune']);
+
+  // Mega Pick 2: apply Uranus choice and recalculate -> chooses Mercury (L1/9) over Neptune (L5/0)!
+  const afterUranus = applyPackAction(structuredClone(megaState), { type: 'choose_pack_item', entryId: 'uranus' }, {
+    expectedRevision: megaState.revision,
+    updatedAt: megaState.updatedAt,
+  });
+  assert.equal(afterUranus.ok, true);
+  const rPick2 = comparePackChoices(afterUranus.value.state);
+  assert.equal(rPick2.ok, true);
+  assert.equal(rPick2.value.remainingChoices, 1);
+  assert.equal(rPick2.value.recommendation.kind, 'conditional');
+  assert.deepEqual(rPick2.value.recommendation.optionIds, ['entry:mercury']);
+
+  // Legitimate tie (same level & same uses) -> kind: 'tie' with both options.
+  const tieState = makeCelestialState({
+    catalogId: 'celestial-normal',
+    entries: [
+      { entryId: 'mercury', kind: 'planet', catalogId: 'c_mercury' },
+      { entryId: 'uranus', kind: 'planet', catalogId: 'c_uranus' },
+      { entryId: 'mars', kind: 'planet', catalogId: 'c_mars' },
+    ],
+    handLevels: { pair: 3, two_pair: 3 },
+    handCounts: { pair: 5, two_pair: 5 },
+  });
+  const rTie = comparePackChoices(tieState);
+  assert.equal(rTie.ok, true);
+  assert.equal(rTie.value.recommendation.kind, 'tie');
+  assert.deepEqual(rTie.value.recommendation.optionIds.sort(), ['entry:mercury', 'entry:uranus']);
+
+  // Red Card + off-build Neptune L5/0 only -> skip; with Constellation + Red Card -> tradeoff.
+  const redCardOnlyOff = makeCelestialState({
+    catalogId: 'celestial-normal',
+    entries: [
+      { entryId: 'neptune', kind: 'planet', catalogId: 'c_neptune' },
+      { entryId: 'mars', kind: 'planet', catalogId: 'c_mars' },
+      { entryId: 'earth', kind: 'planet', catalogId: 'c_earth' },
+    ],
+    handLevels: { straight_flush: 5, two_pair: 3, pair: 1 },
+    handCounts: { straight_flush: 0, two_pair: 5, pair: 9 },
+    jokers: [{ instanceId: 'j-rc', catalogId: 'red_card', counters: { mult: known(6) }, sellValue: known(2), edition: known('base'), stickers: known([]) }],
+  });
+  const rRedOff = comparePackChoices(redCardOnlyOff);
+  assert.equal(rRedOff.ok, true);
+  assert.equal(rRedOff.value.recommendation.kind, 'conditional');
+  assert.deepEqual(rRedOff.value.recommendation.optionIds, ['skip']);
+
+  const redAndConst = makeCelestialState({
+    catalogId: 'celestial-normal',
+    entries: [
+      { entryId: 'neptune', kind: 'planet', catalogId: 'c_neptune' },
+      { entryId: 'mars', kind: 'planet', catalogId: 'c_mars' },
+      { entryId: 'earth', kind: 'planet', catalogId: 'c_earth' },
+    ],
+    handLevels: { straight_flush: 5, two_pair: 3, pair: 1 },
+    handCounts: { straight_flush: 0, two_pair: 5, pair: 9 },
+    jokers: [
+      { instanceId: 'j-rc', catalogId: 'red_card', counters: { mult: known(6) }, sellValue: known(2), edition: known('base'), stickers: known([]) },
+      { instanceId: 'j-co', catalogId: 'constellation', counters: { x100: known(120) }, sellValue: known(3), edition: known('base'), stickers: known([]) },
+    ],
+  });
+  const rRedConst = comparePackChoices(redAndConst);
+  assert.equal(rRedConst.ok, true);
+  assert.equal(rRedConst.value.recommendation.kind, 'tradeoff');
+  assert.deepEqual(rRedConst.value.recommendation.optionIds.sort(), ['entry:earth', 'entry:mars', 'entry:neptune', 'skip']);
+
+  // Black Hole in comparePackChoices keeps H2 unsupported abstention.
+  const bhState = makeCelestialState({
+    catalogId: 'celestial-normal',
+    entries: [
+      { entryId: 'uranus', kind: 'planet', catalogId: 'c_uranus' },
+      { entryId: 'mercury', kind: 'planet', catalogId: 'c_mercury' },
+      { entryId: 'hole', kind: 'unsupported', catalogId: 'c_black_hole' },
+    ],
+    handLevels: { two_pair: 3 },
+    handCounts: { two_pair: 5 },
+  });
+  const rBh = comparePackChoices(bhState);
+  assert.equal(rBh.ok, true);
+  assert.equal(rBh.value.recommendation.kind, 'abstain');
 });

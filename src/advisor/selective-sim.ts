@@ -17,6 +17,7 @@ export const SELECTIVE_SIM_MAX_CANDIDATES=3;
 export const FAST_MC_SELECTIVE_SAMPLES=FAST_BLIND_MC_DEFAULT_SAMPLES;
 export const FAST_MC_SELECTIVE_MAX_CANDIDATES=4;
 export const FAST_MC_SELECTIVE_BUDGET_MS=60;
+export const FAST_MC_CACHE_MAX_ENTRIES=64;
 
 export type SelectiveSimEngine='legacy'|'fast-mc';
 
@@ -35,6 +36,8 @@ export interface SelectiveSimOptions {
  samples?:8|16|32|64|128|undefined;
  /** Fase A (A1/A2): forward strictObservedCounters to fast-mc. Defaults to false (A0 control parity). */
  strictObservedCounters?:boolean|undefined;
+ /** Optional session-scoped deterministic cache for fast-mc evaluations (mirrors `cachedRunEstimator` for reconsults). */
+ fastMcCache?:Map<string,unknown>|undefined;
 }
 
 export type SkippedSimCandidateReason='reveal'|'cutoff'|'budget'|'error';
@@ -122,7 +125,9 @@ export function runSelectiveShopSimulation(
  const maxCandidates=options.maxCandidates??(isFastMc&&options.shop2B===true?2:undefined)??(isFastMc?FAST_MC_SELECTIVE_MAX_CANDIDATES:SELECTIVE_SIM_MAX_CANDIDATES);
  const samples=options.samples??(isFastMc?FAST_MC_SELECTIVE_SAMPLES:SELECTIVE_SIM_SAMPLES);
 
- if(state.observed.deck.status!=='known'||initial.uncertainty<threshold||budgetMs<=0){
+ const fastMcCache=options.fastMcCache as Map<string,EvaluatedSim>|undefined;
+ const cacheOnlyRetry=isFastMc&&!options.estimate&&Boolean(fastMcCache)&&budgetMs<=0;
+ if(state.observed.deck.status!=='known'||initial.uncertainty<threshold||(budgetMs<=0&&!cacheOnlyRetry)){
   return {
    triggered:false,
    simByActionId:undefined,
@@ -147,9 +152,27 @@ export function runSelectiveShopSimulation(
  // Simulate only the binding blind. The proxy still measures the other one.
  const bindingBoss=options.shop2B===true&&initial.baseProxy.logScoreToBoss<initial.baseProxy.logScoreToNextBlind
   &&!!bossScenario(state);
+ const fastMcCacheKey=(evalState:GameStateV02):string=>{
+  const obs=evalState.observed;
+  const deckSig=obs.deck.status==='known'
+   ?('cards' in obs.deck.value
+     ?obs.deck.value.cards.map(c=>`${c.rank}${c.suit}:${c.enhancement}:${c.edition}:${c.seal}:${c.extraChips}:${c.debuff?1:0}`).join(',')
+     :JSON.stringify(obs.deck.value))
+   :'U';
+  const {shop:_shop,deck:_deck,...rest}=obs;
+  return `${evalState.rulesetId}|${samples}|${options.strictObservedCounters?1:0}|${options.shop2B===true?1:0}|${deckSig}|${JSON.stringify(rest)}`;
+ };
  const evaluateOne=(candState:GameStateV02,losesBoss=false):EvaluatedSim|null=>{
   if(isFastMc&&!options.estimate){
    const evalState=bindingBoss?(bossScenario(candState,losesBoss)??candState):candState;
+   const cKey=fastMcCache?fastMcCacheKey(evalState):null;
+   if(cKey!==null&&fastMcCache!.has(cKey)){
+    const hit=fastMcCache!.get(cKey)!;
+    fastMcCache!.delete(cKey);
+    fastMcCache!.set(cKey,hit);
+    return hit;
+   }
+   if(performance.now()>=deadlineMs)return null;
    const est=estimateFastBlindMc(evalState,{
     samples,
     deadlineMs,
@@ -157,7 +180,7 @@ export function runSelectiveShopSimulation(
     ...(options.shop2B===true?{shop2B:true}:{}),
    });
    if(est.status!=='estimated')return null;
-   return {
+   const evaluated:EvaluatedSim={
     winRate:est.winProb,
     spareHandRate:est.spareHandRate,
     samples:est.samples,
@@ -167,6 +190,13 @@ export function runSelectiveShopSimulation(
     handsPerRound:est.handsPerRound,
     scenario:extractScenarioMeta(evalState,est.target,est.bossId),
    };
+   if(cKey!==null&&fastMcCache){
+    fastMcCache.set(cKey,evaluated);
+    while(fastMcCache.size>FAST_MC_CACHE_MAX_ENTRIES){
+     fastMcCache.delete(fastMcCache.keys().next().value!);
+    }
+   }
+   return evaluated;
   }
   const estimate:SelectiveEstimateFn=options.estimate
    ??((s,opts)=>estimateBlindSurvival(s,opts as BlindSurvivalOptions));
@@ -253,23 +283,30 @@ export function runSelectiveShopSimulation(
 
  for(let i=0;i<topDeterministic.length;i++){
   const item=topDeterministic[i]!;
-  if(performance.now()>=deadlineMs){
-   budgetExhausted=true;
-   for(let j=i;j<topDeterministic.length;j++){
-    const rem=topDeterministic[j]!.candidate.action;
-    skippedCandidates.push({actionId:rem.actionId,kind:rem.kind,reason:'budget'});
-   }
-   break;
-  }
-  const candEval=evaluateOne(item.candidate.projectedState,item.candidate.boughtJokerCatalogId==='luchador');
-  if(!candEval){
-   if(performance.now()>=deadlineMs){
+  if(performance.now()>=deadlineMs&&!cacheOnlyRetry){
+   // Still allow zero-cost cache hits when fastMcCache is active; only break on cache miss past deadline.
+   if(!fastMcCache){
     budgetExhausted=true;
     for(let j=i;j<topDeterministic.length;j++){
      const rem=topDeterministic[j]!.candidate.action;
      skippedCandidates.push({actionId:rem.actionId,kind:rem.kind,reason:'budget'});
     }
     break;
+   }
+  }
+  const candEval=evaluateOne(item.candidate.projectedState,item.candidate.boughtJokerCatalogId==='luchador');
+  if(!candEval){
+   if(performance.now()>=deadlineMs){
+    budgetExhausted=true;
+    skippedCandidates.push({actionId:item.candidate.action.actionId,kind:item.candidate.action.kind,reason:'budget'});
+    if(!fastMcCache){
+     for(let j=i+1;j<topDeterministic.length;j++){
+      const rem=topDeterministic[j]!.candidate.action;
+      skippedCandidates.push({actionId:rem.actionId,kind:rem.kind,reason:'budget'});
+     }
+     break;
+    }
+    continue;
    }
    skippedCandidates.push({actionId:item.candidate.action.actionId,kind:item.candidate.action.kind,reason:'error'});
    continue;

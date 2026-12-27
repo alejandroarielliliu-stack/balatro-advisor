@@ -31,14 +31,18 @@ import {
  UNMODELED_ACTIVE_ECON_JOKERS,effectiveInterestReserve,freePack,freeShelfOffer,interestLost,isFinalBossShop,
  jokerName,missingShopInput,ownsCashScalingJoker,packEvShopChoice,projectEconomicHorizon,recommendVisibleShop,
 } from './shop-fallback.js';
-import {UTILITY_MODEL_V2_1_BT} from './models/utility-v2.1-bt.js';
 import {estimatePartialRunScore} from './partial-score-proxy.js';
 import type {PartialScoreProxyEstimate} from './partial-score-proxy.js';
 import {
- assessShopWithSelectiveSim,FAST_MC_SELECTIVE_BUDGET_MS,FAST_MC_SELECTIVE_MAX_CANDIDATES,FAST_MC_SELECTIVE_SAMPLES,
- SELECTIVE_SIM_BUDGET_MS,
+ assessShopWithSelectiveSim,
 } from './selective-sim.js';
 import type {SelectiveEstimateFn} from './selective-sim.js';
+import {
+ buildSelectiveSimOptionsForProfile,
+ compactSelectiveSimTelemetry,
+ resolveShopPolicyProfile,
+} from './shop-policy-profile.js';
+import type {CompactSelectiveSimTelemetry,ShopPolicyProfile} from './shop-policy-profile.js';
 import type {StrategicRegime} from './decision-contract.js';
 import type {ShopRecommendation} from './shop-fallback.js';
 export {projectEconomicHorizon} from './shop-fallback.js';
@@ -94,6 +98,10 @@ export interface RunAssessment {
  diagnosis:RunDiagnosis;
  shop:ShopRecommendation|null;
  shopComparison?:ShopPlanComparison;
+ policyProfile?:ShopPolicyProfile;
+ regime?:StrategicRegime;
+ selectedActionKind?:string;
+ selectiveSim?:CompactSelectiveSimTelemetry;
 }
 
 type EstimateRound=(state:GameStateV02,options:{sampling:'comparison';comparisonSamples:Samples;enteringFromShop:boolean;bossSale?:string;deadlineMs?:number})=>BlindSurvivalEstimate;
@@ -986,10 +994,10 @@ function proxyPriority(state:GameStateV02,baseProxy:PartialScoreProxyEstimate,re
  return {priority:'optimization',reason:'Tu mesa actual mantiene margen estimado frente a la próxima ciega.'};
 }
 
-/** Active browser shop engine dispatcher. Defaults to the promoted `utility-2.1-mc`
- * model (calibrated proxy + bounded fast-mc survival simulation on known decks) while
- * preserving `utility-2.1-bt` and `run-diagnosis-1.9` as explicit reproducible rollbacks.
- * Strictly read-only (H1/H2). */
+/** Active browser shop engine dispatcher. Defaults to the shared active `utility-2.1-mc`
+ * (`A2-2b`) profile via `shop-policy-profile.ts` while preserving `utility-2.1-bt` and
+ * `run-diagnosis-1.9` as explicit reproducible rollbacks and honoring intentional browser
+ * bounds (time budget, manual objectives, and unknown-deck fallback). Strictly read-only (H1/H2). */
 export function assessRunWithActiveShopPolicy(
  state:GameState,
  estimate:EstimateRound=estimateBlindSurvival,
@@ -1000,43 +1008,45 @@ export function assessRunWithActiveShopPolicy(
  if(engine==='legacy-1.9'||state.schemaVersion!=='0.2'||state.phase!=='shop'){
   return assessRunWithShopPlans(state,estimate,timeBudgetMs,objective);
  }
- const isMc=engine==='utility-2.1-mc';
+ const profile=resolveShopPolicyProfile({
+  policy:engine,
+  consumer:'browser',
+  timeBudgetMs,
+  hasManualObjective:Boolean(objective),
+ });
+ const isMc=profile.selectiveSimEngine==='fast-mc';
  const reveals=inspectShopReveals(state,objective?.purchaseReserve===undefined?{}:{minimumReserve:objective.purchaseReserve});
  const missing=missingShopInput(state);
  if(missing){
-  const baseProxy=estimatePartialRunScore(state,{calibrated:isMc});
+  const baseProxy=estimatePartialRunScore(state,{
+   calibrated:profile.calibrated,
+   ...(profile.strictObservedCounters?{strictObservedCounters:true}:{}),
+   ...(profile.shop2B?{shop2B:true}:{}),
+  });
   const regime:StrategicRegime=baseProxy.logScoreToNextBlind<0?'survival':'growth';
   const limitations=[missing.reason];
   return {
    diagnosis:{...proxyPriority(state,baseProxy,regime),next:null,later:null,limitations},
    shop:missing,
    shopComparison:{plans:[],reveals,pending:limitations,incomplete:true,threatLabel:null,preferred:null},
+   policyProfile:profile,
+   regime,
   };
  }
- const shadow=isMc
-  ?assessShopWithSelectiveSim(state,{
-   model:UTILITY_MODEL_V2_1_BT,
-   calibrated:true,
-   mcRegime:true,
+ const shadow=assessShopWithSelectiveSim(
+  state,
+  buildSelectiveSimOptionsForProfile(profile,{
+   timeBudgetMs,
    objective,
-   selectiveSim:{
-    engine:'fast-mc',
-    samples:FAST_MC_SELECTIVE_SAMPLES,
-    maxCandidates:FAST_MC_SELECTIVE_MAX_CANDIDATES,
-    uncertaintyThreshold:0,
-    budgetMs:Math.min(FAST_MC_SELECTIVE_BUDGET_MS,Math.max(0,timeBudgetMs)),
-   },
-  })
-  :assessShopWithSelectiveSim(state,{
-   model:UTILITY_MODEL_V2_1_BT,
-   objective,
-   selectiveSim:{estimate:estimate as SelectiveEstimateFn,budgetMs:Math.min(SELECTIVE_SIM_BUDGET_MS,Math.max(0,timeBudgetMs))},
-  });
+   estimate:estimate as SelectiveEstimateFn,
+  }),
+ );
+ const simSummary=compactSelectiveSimTelemetry(shadow.selectiveSim,isMc?'fast-mc':'legacy');
  const limitations:string[]=[
   isMc
    ?(shadow.selectiveSim.simByActionId
-    ?`Modelo estratégico utility-2.1-mc con simulación selectiva fast-mc (${shadow.selectiveSim.simulatedActionIds.length} opciones en ${shadow.selectiveSim.elapsedMs} ms).`
-    :'Modelo estratégico utility-2.1-mc (evaluación analítica calibrada H1/H2).')
+    ?`Modelo estratégico utility-2.1-mc (${profile.phaseA.arm}) con simulación selectiva fast-mc (${shadow.selectiveSim.simulatedActionIds.length} opciones en ${shadow.selectiveSim.elapsedMs} ms).`
+    :`Modelo estratégico utility-2.1-mc (${profile.phaseA.arm}, evaluación analítica calibrada H1/H2).`)
    :(shadow.selectiveSim.simByActionId
     ?`Modelo estratégico utility-2.1-bt con simulación selectiva (${shadow.selectiveSim.simulatedActionIds.length} opciones en ${shadow.selectiveSim.elapsedMs} ms).`
     :'Modelo estratégico utility-2.1-bt (evaluación analítica H1/H2).'),
@@ -1051,6 +1061,10 @@ export function assessRunWithActiveShopPolicy(
   diagnosis:{...proxyPriority(state,shadow.baseProxy,shadow.regime),next:null,later:null,limitations},
   shop:shadow.shop,
   shopComparison:{plans:[],reveals,pending:limitations,incomplete:false,threatLabel:null,preferred:null},
+  policyProfile:profile,
+  regime:shadow.regime,
+  selectedActionKind:shadow.selectedAction.kind,
+  selectiveSim:simSummary,
  };
 }
 

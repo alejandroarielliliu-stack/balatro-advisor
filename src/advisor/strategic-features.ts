@@ -12,6 +12,8 @@ import {
  effectiveInterestReserve,isFinalBossShop,ownsCashScalingJoker,projectEconomicHorizon,shopAnte,
 } from './shop-fallback.js';
 import {inferPrimaryHand} from './skip-tag-strategy.js';
+import {classifyHandIntent} from './hand-intent.js';
+import type {HandIntentClassification} from './hand-intent.js';
 import {normalizeCanonicalJokerId} from './shadow22/contract.js';
 import {predictStateValue} from './value-estimator.js';
 import type {StateValuePrediction,ValueEstimatorArtifact} from './value-estimator.js';
@@ -77,35 +79,31 @@ export interface FeatureExtractionContext {
  shop2B?:boolean|undefined;
  luchadorGain?:number|undefined;
  afterProxy?:PartialScoreProxyEstimate|undefined;
+ /** Optional precomputed shared hand-intent classification (1 pass per state). */
+ handIntent?:HandIntentClassification|undefined;
 }
 
-function topHandsByLevel(state:GameStateV02):{primary:HandId|null;tiedTop:Set<HandId>;mostPlayed:HandId|null} {
- const fromDeck=inferPrimaryHand(state);
- const hb=value(state.observed.handBases);
- const counts=value(state.observed.jokerContext)?.handCounts;
- let bestPlayed=0;
- let mostPlayed:HandId|null=null;
- if(counts){
-  for(const [hand,fact] of Object.entries(counts)){
-   const n=value(fact)??0;
-   if(n>bestPlayed){bestPlayed=n;mostPlayed=hand as HandId;}
-  }
+function topHandsByLevel(state:GameStateV02,precomputed?:HandIntentClassification):{primary:HandId|null;tiedTop:Set<HandId>;mostPlayed:HandId|null;intent:HandIntentClassification} {
+ if(precomputed){
+  return {
+   primary:precomputed.primary,
+   tiedTop:new Set(precomputed.tiedTop),
+   mostPlayed:precomputed.mostPlayed,
+   intent:precomputed,
+  };
  }
- if(!hb||!('values' in hb)){
-  return {primary:fromDeck,tiedTop:new Set(fromDeck?[fromDeck]:[]),mostPlayed};
- }
- const entries=Object.entries(hb.values)
-  .map(([hand,fact])=>({hand:hand as HandId,level:value(fact)?.level??1,played:value(counts?.[hand])??0}))
-  .filter(e=>e.level>=2)
-  .sort((a,b)=>b.level-a.level||b.played-a.played);
- if(!entries.length){
-  const fallback=fromDeck??(bestPlayed>=4?mostPlayed:null);
-  return {primary:fallback,tiedTop:new Set(fallback?[fallback]:[]),mostPlayed};
- }
- const topLevel=entries[0]!.level;
- const tied=new Set(entries.filter(e=>e.level===topLevel).map(e=>e.hand));
- const strictPrimary=entries.length===1||entries[0]!.level>entries[1]!.level?entries[0]!.hand:(fromDeck??(entries[0]!.played>=4?entries[0]!.hand:null));
- return {primary:strictPrimary,tiedTop:tied,mostPlayed};
+ // Run unified hand-intent classifier once; only scan deck for fallback when there is no backed hand or a tie.
+ const baseIntent=classifyHandIntent(state);
+ const needsDeckFallback=baseIntent.backed.length===0||baseIntent.status==='tie';
+ const intent=needsDeckFallback
+  ?classifyHandIntent(state,{deckPrimary:inferPrimaryHand(state)})
+  :baseIntent;
+ return {
+  primary:intent.primary,
+  tiedTop:new Set(intent.tiedTop),
+  mostPlayed:intent.mostPlayed,
+  intent,
+ };
 }
 
 /** Determine the active strategic regime strictly from observed H1 facts.
@@ -308,35 +306,25 @@ export function extractStrategicFeatures(
  const ownsFlashCard=owned.some(j=>j.catalogId==='flash');
  const ownsCashScaler=ownsCashScalingJoker(state);
 
- const handsInfo=topHandsByLevel(state);
+ const handsInfo=topHandsByLevel(state,context.handIntent);
  const upgradesPrimaryHand=candidate.action.kind==='buy_use_planet'&&!!candidate.targetHand&&candidate.targetHand===handsInfo.primary?1:0;
  const upgradesTiedTopHand=candidate.action.kind==='buy_use_planet'&&!!candidate.targetHand&&handsInfo.tiedTop.has(candidate.targetHand)&&!upgradesPrimaryHand?1:0;
 
- // Bloque 2B (opt-in): detect clearly off-build loose shop planet purchases (no Constellation, not $0 Astronomer).
+ // Bloque 2B (opt-in): detect clearly off-build loose shop planet purchases (no Constellation, not $0 Astronomer)
+ // using the shared hand-intent classification (respecting anti-level-loop when maxUses >= 4).
  let isOffBuildPlanet2B=false;
  if(shop2B&&candidate.action.kind==='buy_use_planet'&&!!candidate.targetHand&&!ownsConstellation&&!owned.some(j=>j.catalogId==='astronomer')&&!candidate.action.metadata.isFree){
-  const hb=value(state.observed.handBases);
-  const counts=value(state.observed.jokerContext)?.handCounts;
-  const allHandStats=(Object.keys(hb&&'values' in hb?hb.values:{}) as HandId[]).map(h=>({
-   hand:h,
-   level:hb&&'values' in hb?(value(hb.values[h])?.level??1):1,
-   played:value(counts?.[h])??0,
-  }));
-  const maxPlayed=allHandStats.reduce((m,e)=>Math.max(m,e.played),0);
-  const maxLevel=allHandStats.reduce((m,e)=>Math.max(m,e.level),1);
-  const targetEntry=allHandStats.find(e=>e.hand===candidate.targetHand);
-  const targetPlayed=targetEntry?.played??(value(counts?.[candidate.targetHand])??0);
-  const targetLevel=targetEntry?.level??1;
-  const rankedByBuild=[...allHandStats]
-   .filter(e=>e.level>=2||e.played>=2)
-   .sort((a,b)=>(b.played-a.played)||(b.level-a.level));
-  const top2Build=new Set(rankedByBuild.slice(0,2).map(e=>e.hand));
+  const intent=handsInfo.intent;
+  const targetStat=intent.ranked.find(e=>e.handId===candidate.targetHand);
+  const targetPlayed=targetStat?.uses??0;
+  const targetLevel=targetStat?.level??1;
+  const onBuildSet=new Set(intent.onBuild);
   const onBuild=upgradesPrimaryHand===1||upgradesTiedTopHand===1
-   ||(candidate.targetHand===handsInfo.mostPlayed&&maxPlayed>=2)
-   ||top2Build.has(candidate.targetHand)
+   ||onBuildSet.has(candidate.targetHand)
+   ||(candidate.targetHand===handsInfo.mostPlayed&&intent.maxUses>=2)
    ||targetPlayed>=3;
-  const hasConsolidatedBuild=maxPlayed>=2||maxLevel>=2;
-  if(hasConsolidatedBuild&&!onBuild&&(targetPlayed===0||(targetPlayed<=1&&targetLevel===1&&(maxPlayed>=4||maxLevel>=3)))){
+  const hasConsolidatedBuild=intent.maxUses>=2||intent.maxLevel>=2;
+  if(hasConsolidatedBuild&&!onBuild&&(targetPlayed===0||(targetPlayed<=1&&targetLevel===1&&(intent.maxUses>=4||intent.maxLevel>=3)))){
    isOffBuildPlanet2B=true;
   }
  }

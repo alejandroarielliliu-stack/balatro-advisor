@@ -22,6 +22,8 @@ import {immediateConsequences} from './consequences.js';
 import type {ImmediateConsequences} from './consequences.js';
 import {operationStatus} from './decision.js';
 import type {OperationStatus} from './decision.js';
+import {classifyHandIntent} from './hand-intent.js';
+import type {HandIntentClassification} from './hand-intent.js';
 
 /** Editorial next-choice policy; no new score, weights, probabilities or game rules. */
 export const PACK_CHOICE_POLICY={
@@ -111,10 +113,19 @@ function uncertain(option:PackChoiceOption):boolean {
  // An illegal direct choice is excluded; unsupported content and missing inputs remain unknown alternatives.
  return !option.projection.ok&&option.status!=='illegal';
 }
-function skipGrowth(skip:PackChoiceOption|undefined):boolean {
- return !!skip?.consequences?.counters.some(c=>{const a=value(c.after??undefined),b=value(c.before??undefined);return a!==undefined&&b!==undefined&&a>b;});
+function hasCounterGrowth(option:PackChoiceOption|undefined):boolean {
+ return !!option?.consequences?.counters.some(c=>{const a=value(c.after??undefined),b=value(c.before??undefined);return a!==undefined&&b!==undefined&&a>b;});
 }
-function recommend(family:PackChoiceReport['family'],options:PackChoiceOption[],knownContents:boolean,settings:PackChoiceOptions):PackChoiceReport['recommendation']{
+function skipGrowth(skip:PackChoiceOption|undefined):boolean {
+ return hasCounterGrowth(skip);
+}
+function recommend(
+ family:PackChoiceReport['family'],
+ options:PackChoiceOption[],
+ knownContents:boolean,
+ settings:PackChoiceOptions,
+ handIntent:HandIntentClassification|null=null,
+):PackChoiceReport['recommendation']{
  const p=PACK_CHOICE_POLICY.rules;
  const abstain=(reason:string):PackChoiceReport['recommendation']=>({kind:'abstain',optionIds:[],reasons:[reason],ruleIds:[p.incomplete]});
  if(!knownContents)return abstain('El contenido sigue desconocido: solo se calcula omitir. Transcribe las cartas visibles para compararlas.');
@@ -123,12 +134,88 @@ function recommend(family:PackChoiceReport['family'],options:PackChoiceOption[],
  const legal=options.filter(o=>o.projection.ok),choices=legal.filter(o=>o.action.type==='choose_pack_item'),skip=legal.find(o=>o.id==='skip');
  if(!choices.length)return abstain('No hay una elección directa compatible. Vender un comodín antes de elegir puede abrir opciones y requiere una nueva comparación; no se recomienda omitir por defecto.');
  if(family==='celestial'){
-  if(!settings.intendedHand)return abstain('Indica qué mano quieres desarrollar. Las bases de manos distintas no se ordenan como puntuaciones ni se deduce la estrategia del historial de uso.');
-  const intended=settings.intendedHand;
-  const matching=choices.filter(o=>o.handChanges.some(h=>h.handId===intended));
-  if(!matching.length)return abstain('Ninguna elección compatible mejora la mano declarada. No se sustituyen tus objetivos por la mano con mayor base.');
-  if(skipGrowth(skip))return {kind:'tradeoff',optionIds:[...matching.map(o=>o.id),...(skip?[skip.id]:[])],reasons:['El Planet desarrolla la mano declarada, mientras omitir crece el contador mostrado de Red Card. No se convierte ese crecimiento en niveles de mano ni se supone cuál tendrá más utilidad.'],ruleIds:[p.intention,p.tradeoff]};
-  return {kind:matching.length>1?'tie':'conditional',optionIds:matching.map(o=>o.id),reasons:[`Estas elecciones mejoran ${intended}, la mano que declaraste. Preferencia condicionada a seguir esa estrategia; no demuestra poder formarla ni superar la ciega.`,...(matching.length>1?['Las copias restantes tienen el mismo efecto inmediato modelado; el desempate no inventa valor futuro.']:[])],ruleIds:[p.intention,...(matching.length>1?[p.tie]:[])]};
+  const planetGrowsCounter=choices.some(hasCounterGrowth);
+  // Priority 1: Explicit declared hand intent always takes precedence.
+  if(settings.intendedHand){
+   const intended=settings.intendedHand;
+   const matching=choices.filter(o=>o.handChanges.some(h=>h.handId===intended));
+   if(!matching.length)return abstain('Ninguna elección compatible mejora la mano declarada. No se sustituyen tus objetivos por la mano con mayor base.');
+   if(skipGrowth(skip))return {kind:'tradeoff',optionIds:[...matching.map(o=>o.id),...(skip?[skip.id]:[])],reasons:['El Planet desarrolla la mano declarada, mientras omitir crece el contador mostrado de Red Card. No se convierte ese crecimiento en niveles de mano ni se supone cuál tendrá más utilidad.'],ruleIds:[p.intention,p.tradeoff]};
+   return {kind:matching.length>1?'tie':'conditional',optionIds:matching.map(o=>o.id),reasons:[`Estas elecciones mejoran ${intended}, la mano que declaraste. Preferencia condicionada a seguir esa estrategia; no demuestra poder formarla ni superar la ciega.`,...(matching.length>1?['Las copias restantes tienen el mismo efecto inmediato modelado; el desempate no inventa valor futuro.']:[])],ruleIds:[p.intention,...(matching.length>1?[p.tie]:[])]};
+  }
+  // Priority 2: Shared observed hand intent (uses > 0 & level development, with anti-level-loop when maxUses >= 4).
+  if(handIntent&&handIntent.source==='observed'&&handIntent.backed.length>0){
+   const backedRankByHand=new Map(handIntent.backed.map((stat,idx)=>[stat.handId,{stat,idx}]));
+   let bestLevel=-1,bestUses=-1;
+   let bestBacked:PackChoiceOption[]=[];
+   for(const choice of choices){
+    const matched=choice.handChanges
+     .map(h=>backedRankByHand.get(h.handId))
+     .filter((entry):entry is {stat:{handId:HandId;level:number;uses:number};idx:number}=>entry!==undefined)
+     .sort((a,b)=>(b.stat.level-a.stat.level)||(b.stat.uses-a.stat.uses))[0];
+    if(!matched)continue;
+    const {level,uses}=matched.stat;
+    if(level>bestLevel||(level===bestLevel&&uses>bestUses)){
+     bestLevel=level;bestUses=uses;bestBacked=[choice];
+    } else if(level===bestLevel&&uses===bestUses){
+     bestBacked.push(choice);
+    }
+   }
+   if(bestBacked.length>0){
+    const matchedHands=[...new Set(bestBacked.flatMap(o=>o.handChanges.map(h=>h.handId)).filter(id=>backedRankByHand.has(id)))];
+    if(skipGrowth(skip)){
+     return {
+      kind:'tradeoff',
+      optionIds:[...bestBacked.map(o=>o.id),...(skip?[skip.id]:[])],
+      reasons:[`Mejora la mano respaldada por el historial observado (${matchedHands.join(' / ')}), mientras omitir hace crecer Red Card.${planetGrowsCounter?' Además, el planeta escala Constellation.':''}`],
+      ruleIds:[p.intention,p.tradeoff],
+     };
+    }
+    return {
+     kind:bestBacked.length>1?'tie':'conditional',
+     optionIds:bestBacked.map(o=>o.id),
+     reasons:[
+      `Prioriza ${matchedHands.join(' / ')} según el criterio compartido de intención de mano (nivel ${bestLevel}, ${bestUses} usos observados${handIntent.antiLevelLoopActive?'; regla anti-bucle de nivel activa frente a manos con 0 usos':''}).`,
+      ...(bestBacked.length>1?['Empate legítimo en nivel y usos observados; no se inventa un desempate.']:[]),
+     ],
+     ruleIds:[p.intention,...(bestBacked.length>1?[p.tie]:[])],
+    };
+   }
+   // None of the offered planets upgrade a backed hand.
+   if(skipGrowth(skip)){
+    if(planetGrowsCounter){
+     return {
+      kind:'tradeoff',
+      optionIds:[...choices.map(o=>o.id),...(skip?[skip.id]:[])],
+      reasons:['Ningún planeta coincide con las manos respaldadas; elegir escala Constellation, mientras omitir suma +3 Mult en Red Card.'],
+      ruleIds:[p.tradeoff],
+     };
+    }
+    return {
+     kind:'conditional',
+     optionIds:skip?[skip.id]:[],
+     reasons:['Ningún planeta mejora las manos respaldadas por el uso observado; omitir suma +3 Mult permanente en Red Card.'],
+     ruleIds:[p.intention],
+    };
+   }
+   if(planetGrowsCounter){
+    return {
+     kind:choices.length>1?'tie':'conditional',
+     optionIds:choices.map(o=>o.id),
+     reasons:['Ningún planeta coincide con las manos respaldadas, pero cualquiera escala Constellation (+×0,1 Mult).'],
+     ruleIds:[choices.length>1?p.tie:p.intention],
+    };
+   }
+   return abstain('Ninguna elección compatible mejora las manos respaldadas por el uso observado. Declara una mano objetivo si deseas priorizar otra línea.');
+  }
+  // No declared intent and no observed hand usage/level evidence.
+  if(planetGrowsCounter&&skipGrowth(skip)){
+   return {kind:'tradeoff',optionIds:[...choices.map(o=>o.id),...(skip?[skip.id]:[])],reasons:['Sin mano declarada ni usos previos: elegir un planeta escala Constellation y omitir crece Red Card.'],ruleIds:[p.tradeoff]};
+  }
+  if(planetGrowsCounter){
+   return {kind:choices.length>1?'tie':'conditional',optionIds:choices.map(o=>o.id),reasons:['Sin mano declarada ni usos previos, pero cualquier planeta escala Constellation (+×0,1 Mult).'],ruleIds:[choices.length>1?p.tie:p.intention]};
+  }
+  return abstain('Indica qué mano quieres desarrollar. Las bases de manos distintas no se ordenan como puntuaciones sin usos ni niveles observados.');
  }
  const front=fronts(legal)[0]??[];
  const unknownFit=front.some(o=>o.fit?.readiness==='unknown'||o.composition?.after.sections.some(s=>s.status==='partial'));
@@ -155,11 +242,27 @@ export function comparePackChoices(input:unknown,options:PackChoiceOptions={}):R
  const baseline=evaluateComposition(state),entries=value(context.contents)?.filter(e=>!context.selectedEntryIds.includes(e.entryId))??[];
  const evaluated=entries.map(entry=>projection(state,{type:'choose_pack_item',entryId:entry.entryId},entry,baseline,options));
  evaluated.push(projection(state,{type:'skip_open_pack'},null,baseline,options));
+ const handIntent=family==='celestial'?classifyHandIntent(state,{intendedHand:options.intendedHand}):null;
  const ordered=family==='buffoon'?fronts(evaluated).flat().map(o=>o.id):evaluated.filter(o=>o.projection.ok).map(o=>o.id);
  for(const option of evaluated)if(!ordered.includes(option.id))ordered.push(option.id);
- const recommendation=recommend(family,evaluated,context.contents.status==='known',options);
- // An explicit Celestial intention changes presentation order, never the underlying H2 effects.
- if(family==='celestial'&&recommendation.optionIds.length){const preferred=new Set(recommendation.optionIds);ordered.sort((a,b)=>Number(preferred.has(b))-Number(preferred.has(a)));}
+ const recommendation=recommend(family,evaluated,context.contents.status==='known',options,handIntent);
+ // Shared hand intent orders Celestial presentation (recommended first, then backed rank), never mutating H2 effects.
+ if(family==='celestial'){
+  const preferred=new Set(recommendation.optionIds);
+  const backedOrder=new Map((handIntent?.backed??[]).map((stat,idx)=>[stat.handId,idx]));
+  const optionRank=(id:string)=>{
+   const opt=evaluated.find(o=>o.id===id);
+   if(!opt||!opt.projection.ok)return 1000;
+   if(id==='skip')return preferred.has(id)?0:500;
+   let best=900;
+   for(const h of opt.handChanges){
+    const idx=backedOrder.get(h.handId);
+    if(idx!==undefined&&idx<best)best=idx;
+   }
+   return best;
+  };
+  ordered.sort((a,b)=>(Number(preferred.has(b))-Number(preferred.has(a)))||(optionRank(a)-optionRank(b)));
+ }
  return {ok:true,value:{contract:'pack-choices-1',policyVersion:PACK_CHOICE_POLICY.version,binding:analysisBinding(state),stateToken:token(state),optionsToken:token(options),inputRevision:state.revision,family,remainingChoices:context.remainingChoices,options:evaluated,order:ordered,recommendation,
   limitations:['Compara elegir una entrada observada u omitir el resto. No enumera ventas previas, cambios de orden ni secuencias completas de sobres Mega; vuelve a comparar después de cada elección.',
    'El pago del sobre ya ocurrió en el estado de origen. La comparación no lo repite ni predice qué traerá un sobre cerrado.',

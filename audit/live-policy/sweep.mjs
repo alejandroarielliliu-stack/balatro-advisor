@@ -14,9 +14,11 @@ import { parseArgs } from 'node:util';
 import { adaptLiveState, createLiveAdvisor, visibleState } from './advice.mjs';
 import { resolvePhaseAConfig, normalizeCanonicalJokerId } from '../../dist/src/advisor/shadow22/contract.js';
 import { validateSwapPreSell, revalidateSwapPostSell, confirmSwapPostBuy } from '../../dist/src/advisor/shadow22/actions.js';
+import { classifyVisibleHandIntent, HAND_ID_TO_BALATRO_NAME, PLANET_CATALOG_TO_HAND_ID } from '../../dist/src/advisor/hand-intent.js';
+import { resolveShopPolicyProfile } from '../../dist/src/advisor/shop-policy-profile.js';
 import { interestCap } from '../../dist/src/catalog/economy-vouchers.js';
 import { chooseHand, observedMouthLock } from './choose_hand.mjs';
-import { planInRoundScoringConsumable, planSafeConsumableUse } from './consumables.mjs';
+import { planInRoundScoringConsumable, planSafeConsumableUse, planTrayRelease } from './consumables.mjs';
 import { planJokerOrder, planPreBlindJokerOrder } from './joker_order.mjs';
 import { openPrivateGame, parsePort, resetToMenu } from './private_game.mjs';
 import { syncDeckFromBetweenRoundMultiset } from './deck-tracker.mjs';
@@ -69,6 +71,8 @@ export const MANIFEST_DEPENDENCY_PATHS = Object.freeze([
   'dist/src/advisor/strategic-features.js',
   'dist/src/advisor/candidate-generator.js',
   'dist/src/advisor/boss-scenario.js',
+  'dist/src/advisor/hand-intent.js',
+  'dist/src/advisor/shop-policy-profile.js',
   'dist/src/advisor/pack-ev.js',
   'dist/src/advisor/partial-score-proxy.js',
   'dist/src/advisor/models/utility-v2.0-seed.js',
@@ -480,50 +484,187 @@ export async function executeStructuredSwap({ mapped, title, execStep, getVisibl
 
 /** BalatroBot only supports buy then use (rejecting buy_use on full tray) and its
  * v1.5.2 buy.lua:134 also rejects legal NEGATIVE jokers when joker slots are full.
- * Re-consult once without the API-blocked offer so sweeps continue cleanly while
- * logging the original Advisor recommendation separately. */
-export async function consultSweepShop(advisor, visible, tracker, exploreContext = undefined, dpVisitHistory = undefined) {
+ * On `consumables_full`, evaluates `planTrayRelease` first (max 1 release per offer,
+ * refreshing state and verifying offer presence before re-consulting). If no safe
+ * release is possible, logs explicit impossibility (`blockedBy` + `releaseReason`)
+ * and re-consults once without consumable offers for the next executable alternative. */
+export async function consultSweepShop(
+  advisor,
+  visible,
+  tracker,
+  exploreContext = undefined,
+  dpVisitHistory = undefined,
+  releaseOptions = undefined,
+) {
   const consultOpts = (exploreContext || dpVisitHistory)
     ? {
         ...(exploreContext ? { exploreContext } : {}),
         ...(dpVisitHistory ? { dpVisitHistory } : {}),
       }
     : undefined;
+  const firstStart = performance.now();
   const advice = await advisor.consult(visible, tracker, consultOpts);
+  const firstElapsedMs = Number.isFinite(advice.elapsedMs) ? advice.elapsedMs : (performance.now() - firstStart);
   const action = advice.action;
   if (advice.status !== 'ready') {
-    return { advice, blocked: null, blockedBy: null };
+    return { advice, blocked: null, blockedBy: null, releaseReason: null, trayRelease: null };
   }
-  const retryOpts = (exploreContext || dpVisitHistory)
-    ? {
-        ...(exploreContext ? { exploreContext: { ...exploreContext, disabled: true } } : {}),
-        ...(dpVisitHistory ? { dpVisitHistory } : {}),
-      }
-    : undefined;
+  const retryBudgetMs = Math.max(0, Math.floor(32 - firstElapsedMs));
+  const retryOpts = {
+    ...(exploreContext ? { exploreContext: { ...exploreContext, disabled: true } } : {}),
+    ...(dpVisitHistory ? { dpVisitHistory } : {}),
+    selectiveSimBudgetMs: retryBudgetMs,
+  };
   if (action?.method === 'swap' && action.sell && action.buy) {
     const pre = validateVisibleSwapPreSell(visible, action.sell.id, action.buy.id);
     if (!pre.ok && pre.code === 'executor_negative_full_slot') {
       const cards = (visible.shop?.cards ?? []).filter(c => !isNegativeJoker(c));
       const filtered = { ...visible, shop: { ...visible.shop, cards, count: cards.length } };
-      return { advice: await advisor.consult(filtered, tracker, retryOpts), blocked: advice, blockedBy: 'api_negative_full_slot' };
+      return { advice: await advisor.consult(filtered, tracker, retryOpts), blocked: advice, blockedBy: 'api_negative_full_slot', releaseReason: null, trayRelease: null };
     }
-    return { advice, blocked: null, blockedBy: null };
+    return { advice, blocked: null, blockedBy: null, releaseReason: null, trayRelease: null };
   }
-  if (action?.method !== 'buy' || action.area !== 'card') {
-    return { advice, blocked: null, blockedBy: null };
+  const isBuyConsumableMethod = action?.method === 'buy' || action?.method === 'buy_and_use';
+  if (!isBuyConsumableMethod || action.area !== 'card') {
+    return { advice, blocked: null, blockedBy: null, releaseReason: null, trayRelease: null };
   }
   const target = visible.shop?.cards?.find(c => c.id === action.id);
   if (target && isConsumable(target) && trayFull(visible)) {
+    const releasedOfferIds = releaseOptions?.releasedOfferIds;
+    const alreadyReleased = Boolean(releasedOfferIds?.has(target.id));
+    const releasePlan = alreadyReleased
+      ? {
+          status: 'impossible',
+          kind: 'none',
+          action: null,
+          releaseReason: 'max_release_per_offer_reached',
+          detail: `Límite de 1 liberación por oferta alcanzado (offerId=${target.id}); se evita bucle.`,
+          evaluatedMs: 0,
+        }
+      : planTrayRelease(visible, target, {
+          bridgeSupportsConsumableSell: releaseOptions?.bridgeSupportsConsumableSell === true,
+          demonstratedNetBenefit: releaseOptions?.demonstratedNetBenefit,
+          allowConservativeTowerSale: releaseOptions?.allowConservativeTowerSale === true,
+          targetMarginOverHold: releaseOptions?.targetMarginOverHold,
+        });
+
+    if (releasePlan.status === 'release' && typeof releaseOptions?.executeRelease === 'function') {
+      releasedOfferIds?.add(target.id);
+      const afterRelease = await releaseOptions.executeRelease(releasePlan.action, releasePlan);
+      const refreshedVisible = afterRelease?.visible ?? visible;
+      const refreshedTracker = afterRelease?.tracker ?? tracker;
+      const stillInShop = refreshedVisible?.state === 'SHOP'
+        || (!refreshedVisible?.state && Array.isArray(refreshedVisible?.shop?.cards));
+      const trayNowHasRoom = !trayFull(refreshedVisible);
+      const offerStillPresent = stillInShop
+        && Boolean((refreshedVisible.shop?.cards ?? []).some(c => c.id === target.id));
+      if (!stillInShop) {
+        return {
+          advice: { status: 'not_applicable', action: null, elapsedMs: 0 },
+          blocked: advice,
+          blockedBy: 'consumables_full',
+          releaseReason: 'left_shop_after_release',
+          trayRelease: {
+            attempted: true,
+            executed: true,
+            kind: releasePlan.kind,
+            action: releasePlan.action,
+            releaseReason: releasePlan.releaseReason,
+            outcome: 'left_shop_after_release',
+            offerStillPresent: false,
+            trayNowHasRoom,
+            evaluatedMs: releasePlan.evaluatedMs,
+            totalElapsedMs: advice.elapsedMs ?? 0,
+          },
+          refreshedVisible,
+          refreshedTracker,
+        };
+      }
+      if (offerStillPresent && trayNowHasRoom) {
+        const nextAdvice = await advisor.consult(refreshedVisible, refreshedTracker, retryOpts);
+        return {
+          advice: nextAdvice,
+          blocked: advice,
+          blockedBy: 'consumables_full',
+          releaseReason: releasePlan.releaseReason,
+          trayRelease: {
+            attempted: true,
+            executed: true,
+            kind: releasePlan.kind,
+            action: releasePlan.action,
+            releaseReason: releasePlan.releaseReason,
+            outcome: 'released_and_reconsulted',
+            offerStillPresent: true,
+            trayNowHasRoom: true,
+            evaluatedMs: releasePlan.evaluatedMs,
+            totalElapsedMs: (advice.elapsedMs ?? 0) + (nextAdvice.elapsedMs ?? 0),
+          },
+          refreshedVisible,
+          refreshedTracker,
+        };
+      }
+      const outcome = !offerStillPresent ? 'offer_disappeared_after_release' : 'tray_still_full_after_release';
+      const retryVis = trayNowHasRoom
+        ? refreshedVisible
+        : {
+            ...refreshedVisible,
+            shop: {
+              ...refreshedVisible.shop,
+              cards: (refreshedVisible.shop?.cards ?? []).filter(c => !isConsumable(c)),
+              count: (refreshedVisible.shop?.cards ?? []).filter(c => !isConsumable(c)).length,
+            },
+          };
+      const nextAdvice = await advisor.consult(retryVis, refreshedTracker, retryOpts);
+      return {
+        advice: nextAdvice,
+        blocked: advice,
+        blockedBy: 'consumables_full',
+        releaseReason: outcome,
+        trayRelease: {
+          attempted: true,
+          executed: true,
+          kind: releasePlan.kind,
+          action: releasePlan.action,
+          releaseReason: releasePlan.releaseReason,
+          outcome,
+          offerStillPresent,
+          trayNowHasRoom,
+          evaluatedMs: releasePlan.evaluatedMs,
+          totalElapsedMs: (advice.elapsedMs ?? 0) + (nextAdvice.elapsedMs ?? 0),
+        },
+        refreshedVisible,
+        refreshedTracker,
+      };
+    }
+
     const cards = visible.shop.cards.filter(c => !isConsumable(c));
     const filtered = { ...visible, shop: { ...visible.shop, cards, count: cards.length } };
-    return { advice: await advisor.consult(filtered, tracker, retryOpts), blocked: advice, blockedBy: 'consumables_full' };
+    const fallbackAdvice = await advisor.consult(filtered, tracker, retryOpts);
+    const effectiveReason = releasePlan.status === 'release' ? 'no_release_executor' : releasePlan.releaseReason;
+    return {
+      advice: fallbackAdvice,
+      blocked: advice,
+      blockedBy: 'consumables_full',
+      releaseReason: effectiveReason,
+      trayRelease: {
+        attempted: false,
+        executed: false,
+        status: releasePlan.status,
+        kind: releasePlan.kind,
+        releaseReason: effectiveReason,
+        detail: releasePlan.detail,
+        ...(releasePlan.protectedReasons ? { protectedReasons: releasePlan.protectedReasons } : {}),
+        evaluatedMs: releasePlan.evaluatedMs,
+        totalElapsedMs: (advice.elapsedMs ?? 0) + (fallbackAdvice.elapsedMs ?? 0),
+      },
+    };
   }
   if (target && isNegativeJoker(target) && jokersFull(visible)) {
     const cards = visible.shop.cards.filter(c => !isNegativeJoker(c));
     const filtered = { ...visible, shop: { ...visible.shop, cards, count: cards.length } };
-    return { advice: await advisor.consult(filtered, tracker, retryOpts), blocked: advice, blockedBy: 'api_negative_full_slot' };
+    return { advice: await advisor.consult(filtered, tracker, retryOpts), blocked: advice, blockedBy: 'api_negative_full_slot', releaseReason: null, trayRelease: null };
   }
-  return { advice, blocked: null, blockedBy: null };
+  return { advice, blocked: null, blockedBy: null, releaseReason: null, trayRelease: null };
 }
 
 /** Map an Advisor shop response to a concrete BalatroBot RPC action (or null if compare/unavailable/unmapped). */
@@ -556,7 +697,7 @@ export function mapAdvisorShopAction(advice, visible, options = {}) {
       validation,
     };
   }
-  if (method === 'buy') {
+  if (method === 'buy' || method === 'buy_and_use') {
     const map = { card: 'shop', voucher: 'vouchers', pack: 'packs' };
     const areaKey = map[area];
     if (!areaKey) return null;
@@ -566,14 +707,28 @@ export function mapAdvisorShopAction(advice, visible, options = {}) {
     const price = cards[idx]?.cost?.buy ?? 0;
     const credit = visibleCreditLimit(visible.jokers?.cards);
     if ((visible.money ?? 0) - price < -credit) return null;
-    if (area === 'card' && isConsumable(cards[idx]) && trayFull(visible)) return null;
+    if (area === 'card' && isConsumable(cards[idx]) && trayFull(visible)) {
+      if (typeof options.onBlocked === 'function') {
+        options.onBlocked({
+          blockedBy: 'consumables_full',
+          trayRelease: planTrayRelease(visible, cards[idx], options),
+        });
+      }
+      return null;
+    }
     if (area === 'card' && isNegativeJoker(cards[idx]) && jokersFull(visible)) return null;
-    return { method: 'buy', params: { [area]: idx }, followUpUse: kind === 'buy_use' };
+    return { method: 'buy', params: { [area]: idx }, followUpUse: method === 'buy_and_use' || kind === 'buy_use' };
   }
   if (method === 'sell') {
     const map = { joker: 'jokers', consumable: 'consumables' };
     const areaKey = map[area];
     if (!areaKey) return null;
+    if (area === 'consumable' && options.bridgeSupportsConsumableSell !== true) {
+      if (typeof options.onBlocked === 'function') {
+        options.onBlocked({ blockedBy: 'bridge_consumable_sell_uncertified', trayRelease: null });
+      }
+      return null;
+    }
     const cards = visible[areaKey]?.cards ?? [];
     const idx = cards.findIndex(c => c.id === id);
     if (idx < 0) return null;
@@ -659,24 +814,27 @@ function hasActiveVisibleJoker(visible, ...keys) {
   );
 }
 
-function buildHandsForRedCard(visible) {
-  const entries = Object.entries(visible?.hands ?? {}).map(([name, h]) => ({
-    name,
-    level: Number(h?.level ?? 1),
-    played: Number(h?.played ?? 0),
-  }));
-  if (!entries.length) return new Set();
-  entries.sort((a, b) => (b.level - a.level) || (b.played - a.played));
-  const onBuild = new Set();
-  const top1 = entries[0];
-  if (top1 && (top1.level >= 2 || top1.played >= 2)) {
-    onBuild.add(top1.name);
+export function buildHandsForRedCard(visible, precomputedIntent = null) {
+  const intent = precomputedIntent ?? classifyVisibleHandIntent(visible);
+  return new Set(intent.onBuild.map(id => HAND_ID_TO_BALATRO_NAME[id]).filter(Boolean));
+}
+
+const STANDARD_BUILDABLE_HAND_IDS = new Set(['two_pair', 'pair', 'flush', 'full_house']);
+
+function scoreCelestialChoiceByIntent(planetKey, intent, backedRankMap, rankedIndexMap) {
+  const handId = PLANET_CATALOG_TO_HAND_ID[planetKey];
+  if (!handId) return -1;
+  const backed = backedRankMap.get(handId);
+  if (backed) {
+    // Backed candidates strictly outrank unbacked hands (anti-level-loop protects backed Pair/Two Pair over 0-use Neptune L5/0).
+    // Ordered by level DESC, tiebroken by uses DESC; only exact level+uses ties consult buildable hand preference.
+    return 1_000_000 + backed.stat.level * 10_000 + backed.stat.uses * 100
+      + (STANDARD_BUILDABLE_HAND_IDS.has(handId) ? 4 : 0);
   }
-  const top2 = entries[1];
-  if (top2 && (top2.level >= 2 || top2.played >= 4 || ((top1?.level ?? 1) <= 2 && top2.played >= 3))) {
-    onBuild.add(top2.name);
-  }
-  return onBuild;
+  const rankIdx = rankedIndexMap.get(handId);
+  const stat = rankIdx !== undefined ? intent.ranked[rankIdx] : null;
+  return (stat ? stat.level * 100 + stat.uses * 10 : 0)
+    + (STANDARD_BUILDABLE_HAND_IDS.has(handId) ? 4 : 0);
 }
 
 function scoreStandardPackCard(c) {
@@ -708,20 +866,19 @@ export function pickDeterministicPack(visible) {
   const blackHole = packCards.findIndex(c => c.key === 'c_black_hole' && !c.state?.hidden);
   if (blackHole >= 0) return { method: 'pack', params: { card: blackHole }, reason: 'Agujero negro visible. Sube un nivel a todas las manos.' };
   const firstSet = packCards[0]?.set;
-  // 1. Celestial Pack: choose planet matching highest-leveled/played hand (or skip off-build for Red Card +3 Mult).
+  // 1. Celestial Pack: shared hand-intent classification (anti-level-loop, backed level->uses order, Constellation & Red Card synergies).
   if (packCards.every(c => c.set === 'PLANET')) {
-    const rankedHands = Object.entries(visible.hands ?? {})
-      .sort((a, b) => (b[1].level - a[1].level) || (b[1].played - a[1].played));
-    if (hasRedCard && !hasActiveVisibleJoker(visible, 'j_constellation', 'constellation')) {
-      const onBuildHands = buildHandsForRedCard(visible);
+    const intent = classifyVisibleHandIntent(visible);
+    const backedRankMap = new Map(intent.backed.map((stat, idx) => [stat.handId, { stat, idx }]));
+    const rankedIndexMap = new Map(intent.ranked.map((stat, idx) => [stat.handId, idx]));
+    const hasConstellation = hasActiveVisibleJoker(visible, 'j_constellation', 'constellation');
+    if (hasRedCard && !hasConstellation) {
+      const onBuildHands = buildHandsForRedCard(visible, intent);
       let bestIdx = -1, bestScore = -1;
       for (let i = 0; i < packCards.length; i++) {
         const hName = PLANET_TO_HAND[packCards[i].key];
         if (!onBuildHands.has(hName)) continue;
-        const rankPos = rankedHands.findIndex(([n]) => n === hName);
-        const h = visible.hands?.[hName];
-        const score = (h ? h.level * 10 + h.played * 3 : 0) + (rankPos === 0 ? 50 : 0)
-          + (['Two Pair', 'Pair', 'Flush', 'Full House'].includes(hName) ? 4 : 0);
+        const score = scoreCelestialChoiceByIntent(packCards[i].key, intent, backedRankMap, rankedIndexMap);
         if (score > bestScore) { bestScore = score; bestIdx = i; }
       }
       if (bestIdx < 0) {
@@ -731,11 +888,7 @@ export function pickDeterministicPack(visible) {
     }
     let bestIdx = 0, bestScore = -1;
     for (let i = 0; i < packCards.length; i++) {
-      const hName = PLANET_TO_HAND[packCards[i].key];
-      const rankPos = rankedHands.findIndex(([n]) => n === hName);
-      const h = visible.hands?.[hName];
-      const score = (h ? h.level * 10 + h.played * 3 : 0) + (rankPos === 0 ? 50 : 0)
-        + (['Two Pair', 'Pair', 'Flush', 'Full House'].includes(hName) ? 4 : 0);
+      const score = scoreCelestialChoiceByIntent(packCards[i].key, intent, backedRankMap, rankedIndexMap);
       if (score > bestScore) { bestScore = score; bestIdx = i; }
     }
     return { method: 'pack', params: { card: bestIdx }, reason: `Sweep Celestial: ${packCards[bestIdx].label || packCards[bestIdx].key}.` };
@@ -1079,6 +1232,7 @@ async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stake, outD
   let lastConsRound = -1;
   let verdantSellAttemptedRound = -1;
   let seenShopAdvice = new Set();
+  let releasedOfferIds = new Set();
   let dpVisitState = {
     seenStateActionKeys: new Set(),
     soldJokerCatalogIds: new Set(),
@@ -1142,6 +1296,7 @@ async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stake, outD
       visitExploredCount = 0;
       shopConsUses = 0;
       seenShopAdvice = new Set();
+      releasedOfferIds = new Set();
       dpVisitState = {
         seenStateActionKeys: new Set(),
         soldJokerCatalogIds: new Set(),
@@ -1271,7 +1426,21 @@ async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stake, outD
           }
         : undefined;
       const decisionId = `shop-${step}-${++decisionSeq}`;
-      const { advice, blocked, blockedBy } = await consultSweepShop(advisor, vis, tracker, exploreContext, dpVisitHistory);
+      const { advice, blocked, blockedBy, releaseReason, trayRelease } = await consultSweepShop(
+        advisor,
+        vis,
+        tracker,
+        exploreContext,
+        dpVisitHistory,
+        {
+          bridgeSupportsConsumableSell: false,
+          releasedOfferIds,
+          executeRelease: async (relAction, relPlan) => {
+            await execStep(relAction, relPlan.kind === 'safe_use' ? 'tray_release_use' : 'tray_release_sell');
+            return { visible: vis, tracker };
+          },
+        },
+      );
       if (blocked) {
         decisions.push({ step, phase: 'SHOP', ante: vis.ante_num, action: blocked.action, status: blocked.status, money: vis.money });
         if (blockedBy === 'api_negative_full_slot') {
@@ -1284,10 +1453,14 @@ async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stake, outD
           });
         }
         writeRow({ type: 'shop_advice', step, id: idSeq, decisionId, attempt: 1, policy: blocked.policy, status: blocked.status,
-          action: blocked.action, proposedAction: blocked.action, blockedBy, executedAction: null,
+          action: blocked.action, proposedAction: blocked.action, blockedBy,
+          ...(releaseReason ? { releaseReason } : {}),
+          ...(trayRelease ? { trayRelease } : {}),
+          executedAction: null,
           title: blocked.advice?.shop?.title, reason: blocked.advice?.shop?.reason,
           elapsedMs: blocked.elapsedMs, mapped: null });
       }
+      if (vis.state !== 'SHOP') continue;
       decisions.push({ step, phase: 'SHOP', ante: vis.ante_num, action: advice.action, status: advice.status, money: vis.money });
       const title = advice.advice?.shop?.title ?? '';
       const reason = advice.advice?.shop?.reason ?? '';
@@ -1350,7 +1523,15 @@ async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stake, outD
         ...(advice.phaseA ? { phaseA: advice.phaseA } : {}),
         ...(advice.input?.counterRecovery ? { counterRecoveryCount: advice.input.counterRecovery.recovered?.length ?? 0 } : {}),
         ...(advice.advice?.shadow ? { shadow: advice.advice.shadow } : {}),
-        ...(blocked && { retry: blockedBy === 'api_negative_full_slot' ? 'without_negative_joker_offers' : 'without_consumable_offers' }) });
+        ...(blocked && {
+          retry: blockedBy === 'api_negative_full_slot'
+            ? 'without_negative_joker_offers'
+            : trayRelease?.executed
+              ? 'after_tray_release'
+              : 'without_consumable_offers',
+          ...(releaseReason ? { releaseReason } : {}),
+          ...(trayRelease ? { trayRelease } : {}),
+        }) });
       if (!mapped && advice.action?.method) anomalies.push({ kind:'unmapped_action', step, ante:vis.ante_num, money:vis.money, detail:advice.action.kind });
       if (!mapped || isLoop || (shopSteps += shopStepCost(mapped.method, shop2B)) > shopLimit) {
         if (shopSteps > shopLimit) anomalies.push({ kind:'shop_step_limit', step, ante:vis.ante_num, money:vis.money, detail:shop2B ? 'Límite de 24 acciones efectivas por visita.' : 'Límite de diez acciones por visita.' });
@@ -1508,15 +1689,27 @@ export function parseSweepArgs(args = process.argv.slice(2)) {
   }
   const policy = values.policy ?? 'utility-2.1-mc';
   const hasExplicitPhaseA = values['phase-a'] !== undefined || values['recover-counters'] !== undefined || values['structured-swaps'] !== undefined;
-  const phaseA = resolvePhaseAConfig(
-    hasExplicitPhaseA
-      ? {
-          arm: values['phase-a'],
-          recoverCounters: values['recover-counters'],
-          structuredSwaps: values['structured-swaps'],
-        }
-      : (policy === 'shadow-2.2-dp' ? { arm: 'A2' } : {}),
-  );
+  const phaseA = policy === 'shadow-2.2-dp'
+    ? resolvePhaseAConfig(
+        hasExplicitPhaseA
+          ? {
+              arm: values['phase-a'],
+              recoverCounters: values['recover-counters'],
+              structuredSwaps: values['structured-swaps'],
+            }
+          : { arm: 'A2' },
+      )
+    : resolveShopPolicyProfile({
+        policy,
+        phaseA: hasExplicitPhaseA
+          ? {
+              arm: values['phase-a'],
+              recoverCounters: values['recover-counters'],
+              structuredSwaps: values['structured-swaps'],
+            }
+          : undefined,
+        consumer: 'sweep',
+      }).phaseA;
   return { ...values, port: parsePort(values.port), policy, dpMarginTau, dpStochasticM, epsilon, exploreMode, phaseA };
 }
 
