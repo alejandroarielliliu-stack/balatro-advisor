@@ -14,13 +14,16 @@ import type {assessShopWithSelectiveSim,SelectiveEstimateFn,SelectiveSimResult} 
 import {resolvePhaseAConfig} from './shadow22/contract.js';
 import type {PhaseAArm,PhaseAOptions,ResolvedPhaseAConfig} from './shadow22/contract.js';
 import type {ShopPlan} from './shop-context.js';
+import {DEFAULT_B2_FEATURE_FLAGS,FEATURE_SCHEMA_VERSION} from './decision-contract.js';
+import type {B2FeatureFlags,FeatureExtractorVersion} from './decision-contract.js';
 import type {SimulationProvenance,SimulationQuantiles,SimulationScenarioMeta} from './strategic-features.js';
-import type {SkippedSimCandidate} from './selective-sim.js';
+import type {SelectiveSimScenarioReason,SkippedSimCandidate} from './selective-sim.js';
 
 export type ShopPolicyConsumer='browser'|'sweep';
 
 export type ShopPolicyProfileId=
  |'utility-2.1-mc'
+ |'utility-b2-dev'
  |'utility-2.1-mc-a0'
  |'utility-2.1-bt'
  |'shadow-2.2'
@@ -46,6 +49,8 @@ export interface ShopPolicyProfile {
  readonly id:ShopPolicyProfileId;
  readonly policyVersion:string;
  readonly historical:boolean;
+ readonly extractorVersion:FeatureExtractorVersion;
+ readonly b2Flags:Readonly<B2FeatureFlags>;
  readonly phaseA:ResolvedPhaseAConfig;
  readonly calibrated:boolean;
  readonly mcRegime:boolean;
@@ -65,6 +70,10 @@ export interface CompactSelectiveSimTelemetry {
  readonly elapsedMs:number;
  readonly budgetExhausted:boolean;
  readonly scenario:SimulationScenarioMeta|null;
+ readonly nextScenario?:SimulationScenarioMeta|null|undefined;
+ readonly visibleBossScenario?:SimulationScenarioMeta|null|undefined;
+ readonly distance?:number|null|undefined;
+ readonly scenarioReason?:SelectiveSimScenarioReason|undefined;
  readonly samples:number;
  readonly baseWinCount:number|null;
  readonly baseRelativeDeficit:number|null;
@@ -72,6 +81,8 @@ export interface CompactSelectiveSimTelemetry {
  readonly baseHandsPerRound:number|null;
  readonly provenance:SimulationProvenance;
  readonly skippedCandidates:readonly SkippedSimCandidate[];
+ readonly reusedSimulatedCount?:number|undefined;
+ readonly newlySimulatedCount?:number|undefined;
 }
 
 const FAST_MC_DEFAULTS:ShopPolicySelectiveSimDefaults=Object.freeze({
@@ -102,6 +113,25 @@ export const ACTIVE_SHOP_POLICY_PROFILE:ShopPolicyProfile=Object.freeze({
  id:'utility-2.1-mc',
  policyVersion:'utility-2.1-mc',
  historical:false,
+ extractorVersion:FEATURE_SCHEMA_VERSION,
+ b2Flags:DEFAULT_B2_FEATURE_FLAGS,
+ phaseA:resolvePhaseAConfig('A2-2b'),
+ calibrated:true,
+ mcRegime:true,
+ strictObservedCounters:true,
+ shopCal2B:false,
+ shop2B:true,
+ selectiveSimEngine:'fast-mc',
+ selectiveSimDefaults:FAST_MC_DEFAULTS,
+});
+
+/** Explicit opt-in Bloque 2 development profile (never auto-promoted; defaults to B2.1 traceV2 only). */
+export const B2_DEV_SHOP_POLICY_PROFILE:ShopPolicyProfile=Object.freeze({
+ id:'utility-b2-dev',
+ policyVersion:'utility-b2-dev',
+ historical:false,
+ extractorVersion:'features-b2-1',
+ b2Flags:Object.freeze({...DEFAULT_B2_FEATURE_FLAGS,traceV2:true}),
  phaseA:resolvePhaseAConfig('A2-2b'),
  calibrated:true,
  mcRegime:true,
@@ -113,11 +143,13 @@ export const ACTIVE_SHOP_POLICY_PROFILE:ShopPolicyProfile=Object.freeze({
 });
 
 /** Explicit historical / rollback profiles kept strictly isolated from the active profile. */
-export const HISTORICAL_SHOP_POLICY_PROFILES:Readonly<Record<Exclude<ShopPolicyProfileId,'utility-2.1-mc'>,ShopPolicyProfile>>=Object.freeze({
+export const HISTORICAL_SHOP_POLICY_PROFILES:Readonly<Record<Exclude<ShopPolicyProfileId,'utility-2.1-mc'|'utility-b2-dev'>,ShopPolicyProfile>>=Object.freeze({
  'utility-2.1-mc-a0':Object.freeze({
   id:'utility-2.1-mc-a0',
   policyVersion:'utility-2.1-mc',
   historical:true,
+  extractorVersion:FEATURE_SCHEMA_VERSION,
+  b2Flags:DEFAULT_B2_FEATURE_FLAGS,
   phaseA:resolvePhaseAConfig('A0'),
   calibrated:true,
   mcRegime:true,
@@ -131,6 +163,8 @@ export const HISTORICAL_SHOP_POLICY_PROFILES:Readonly<Record<Exclude<ShopPolicyP
   id:'utility-2.1-bt',
   policyVersion:'utility-2.1-bt',
   historical:true,
+  extractorVersion:FEATURE_SCHEMA_VERSION,
+  b2Flags:DEFAULT_B2_FEATURE_FLAGS,
   phaseA:resolvePhaseAConfig('A0'),
   calibrated:false,
   mcRegime:false,
@@ -144,6 +178,8 @@ export const HISTORICAL_SHOP_POLICY_PROFILES:Readonly<Record<Exclude<ShopPolicyP
   id:'shadow-2.2',
   policyVersion:'shadow-utility-2.2',
   historical:true,
+  extractorVersion:FEATURE_SCHEMA_VERSION,
+  b2Flags:DEFAULT_B2_FEATURE_FLAGS,
   phaseA:resolvePhaseAConfig('A0'),
   calibrated:false,
   mcRegime:false,
@@ -157,6 +193,8 @@ export const HISTORICAL_SHOP_POLICY_PROFILES:Readonly<Record<Exclude<ShopPolicyP
   id:'shadow-2.0',
   policyVersion:'shadow-utility-2.0',
   historical:true,
+  extractorVersion:FEATURE_SCHEMA_VERSION,
+  b2Flags:DEFAULT_B2_FEATURE_FLAGS,
   phaseA:resolvePhaseAConfig('A0'),
   calibrated:false,
   mcRegime:false,
@@ -170,6 +208,8 @@ export const HISTORICAL_SHOP_POLICY_PROFILES:Readonly<Record<Exclude<ShopPolicyP
   id:'legacy-1.9',
   policyVersion:'run-diagnosis-1.9',
   historical:true,
+  extractorVersion:FEATURE_SCHEMA_VERSION,
+  b2Flags:DEFAULT_B2_FEATURE_FLAGS,
   phaseA:resolvePhaseAConfig('A0'),
   calibrated:false,
   mcRegime:false,
@@ -184,6 +224,7 @@ export const HISTORICAL_SHOP_POLICY_PROFILES:Readonly<Record<Exclude<ShopPolicyP
 export interface ResolveShopPolicyProfileOptions {
  readonly policy?:string|undefined;
  readonly phaseA?:PhaseAOptions|PhaseAArm|null|undefined;
+ readonly b2Flags?:Partial<B2FeatureFlags>|undefined;
  readonly consumer?:ShopPolicyConsumer|undefined;
  readonly timeBudgetMs?:number|undefined;
  readonly maxCandidates?:number|undefined;
@@ -198,11 +239,16 @@ export function resolveShopPolicyProfile(options:ResolveShopPolicyProfileOptions
  let base:ShopPolicyProfile;
  if(rawPolicy==='utility-2.1-mc'){
   base=ACTIVE_SHOP_POLICY_PROFILE;
+ } else if(rawPolicy==='utility-b2-dev'){
+  base=B2_DEV_SHOP_POLICY_PROFILE;
  } else if(Object.hasOwn(HISTORICAL_SHOP_POLICY_PROFILES,rawPolicy)){
   base=HISTORICAL_SHOP_POLICY_PROFILES[rawPolicy as keyof typeof HISTORICAL_SHOP_POLICY_PROFILES];
  } else {
   base=ACTIVE_SHOP_POLICY_PROFILE;
  }
+ const b2Flags:Readonly<B2FeatureFlags>=options.b2Flags
+  ?Object.freeze({...base.b2Flags,...options.b2Flags})
+  :base.b2Flags;
 
  const hasExplicitPhaseA=options.phaseA!==undefined&&options.phaseA!==null;
  const resolvedPhaseA=hasExplicitPhaseA?resolvePhaseAConfig(options.phaseA):base.phaseA;
@@ -238,6 +284,7 @@ export function resolveShopPolicyProfile(options:ResolveShopPolicyProfileOptions
   ...base,
   id:effectiveId,
   historical,
+  b2Flags,
   phaseA:resolvedPhaseA,
   strictObservedCounters,
   shopCal2B,
@@ -252,6 +299,8 @@ export interface ProfileRuntimeOptions {
  readonly objective?:ShopPlan|undefined;
  readonly estimate?:SelectiveEstimateFn|undefined;
  readonly fastMcCache?:Map<string,unknown>|undefined;
+ readonly now?:(()=>number)|undefined;
+ readonly computeContributions?:'all'|'chosen'|'none'|undefined;
 }
 
 /** Build the exact `assessShopWithSelectiveSim` options from a resolved profile while honoring
@@ -261,7 +310,7 @@ export function buildSelectiveSimOptionsForProfile(
  runtime:ProfileRuntimeOptions={},
 ):NonNullable<Parameters<typeof assessShopWithSelectiveSim>[1]> {
  const is22=profile.id==='shadow-2.2';
- const is21=profile.id==='utility-2.1-mc'||profile.id==='utility-2.1-mc-a0'||profile.id==='utility-2.1-bt';
+ const is21=profile.id==='utility-2.1-mc'||profile.id==='utility-b2-dev'||profile.id==='utility-2.1-mc-a0'||profile.id==='utility-2.1-bt';
  const budgetMs=runtime.timeBudgetMs!==undefined&&Number.isFinite(runtime.timeBudgetMs)
   ?Math.min(profile.selectiveSimDefaults.budgetMs,Math.max(0,runtime.timeBudgetMs))
   :(profile.consumerDifferences?.budgetMs??profile.selectiveSimDefaults.budgetMs);
@@ -279,11 +328,13 @@ export function buildSelectiveSimOptionsForProfile(
    ...(profile.strictObservedCounters?{strictObservedCounters:true}:{}),
    ...(profile.shop2B?{shop2B:true}:{}),
    ...(runtime.fastMcCache?{fastMcCache:runtime.fastMcCache}:{}),
+   ...(runtime.now?{now:runtime.now}:{}),
   }
   :profile.selectiveSimEngine==='legacy'
    ?{
     ...(runtime.estimate?{estimate:runtime.estimate}:{}),
     budgetMs,
+    ...(runtime.now?{now:runtime.now}:{}),
    }
    :false as const;
 
@@ -296,6 +347,7 @@ export function buildSelectiveSimOptionsForProfile(
   ...(profile.shopCal2B?{shopCal2B:true}:{}),
   ...(profile.shop2B?{shop2B:true}:{}),
   ...(runtime.objective?{objective:runtime.objective}:{}),
+  ...(runtime.computeContributions?{computeContributions:runtime.computeContributions}:{}),
   selectiveSim,
  };
 }
@@ -313,6 +365,10 @@ export function compactSelectiveSimTelemetry(
   elapsedMs:sim.elapsedMs,
   budgetExhausted:sim.budgetExhausted,
   scenario:sim.scenario??null,
+  ...(sim.nextScenario!==undefined?{nextScenario:sim.nextScenario}:{}),
+  ...(sim.visibleBossScenario!==undefined?{visibleBossScenario:sim.visibleBossScenario}:{}),
+  ...(sim.distance!==undefined?{distance:sim.distance}:{}),
+  ...(sim.scenarioReason!==undefined?{scenarioReason:sim.scenarioReason}:{}),
   samples:sim.samples??0,
   baseWinCount:sim.baseWinCount??null,
   baseRelativeDeficit:sim.baseRelativeDeficit??null,
@@ -320,5 +376,7 @@ export function compactSelectiveSimTelemetry(
   baseHandsPerRound:sim.baseHandsPerRound??null,
   provenance:sim.provenance??'unavailable',
   skippedCandidates:sim.skippedCandidates??[],
+  ...(sim.reusedSimulatedActionIds!==undefined?{reusedSimulatedCount:sim.reusedSimulatedActionIds.length}:{}),
+  ...(sim.newlySimulatedActionIds!==undefined?{newlySimulatedCount:sim.newlySimulatedActionIds.length}:{}),
  };
 }

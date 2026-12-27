@@ -2,6 +2,7 @@
 import { createHash } from 'node:crypto';
 import { isMainThread, parentPort, Worker } from 'node:worker_threads';
 import { ALL_JOKER_FACTS } from '../../dist/src/catalog/all-joker-facts.js';
+import { blindRequirement } from '../../dist/src/catalog/blinds.js';
 import { BOSS_CATALOG } from '../../dist/src/catalog/bosses.js';
 import { validateCurrentState } from '../../dist/src/state/validation.js';
 import { resolvePhaseAConfig } from '../../dist/src/advisor/shadow22/contract.js';
@@ -88,18 +89,59 @@ export function adaptLiveState(input, tracker, options = {}) {
   let ante = visible.ante_num;
   let blindKind = currentBlind(visible);
   let staleBossPanel = false;
+  let scenarioUnavailable = false;
+  const usedVouchers = Array.isArray(visible.used_vouchers)
+    ? visible.used_vouchers
+    : Object.keys(visible.used_vouchers ?? {});
+  const hasAnteReduceVoucher = usedVouchers.includes('v_hieroglyph') || usedVouchers.includes('v_petroglyph');
   if (visible.state === 'SHOP') {
     const origin = tracker.lastCleared;
     if (!origin || !blindKinds.includes(origin.kind) || !Number.isSafeInteger(origin.ante)) {
       throw new Error('La tienda necesita la ciega ganada anterior, con ante y clase.');
     }
     blindKind = blindKinds[(blindKinds.indexOf(origin.kind)+1)%3];
-    ante = origin.ante + Number(origin.kind === 'boss');
-    // A post-Boss shop may arrive before the next blind panel in some captures.
-    // A refreshed panel matches the next ante and has no selected or defeated blind.
-    staleBossPanel = origin.kind === 'boss' && (visible.ante_num!==ante
-      || !blindKinds.every(kind => visible.blinds?.[kind]?.status==='UPCOMING'));
-    if (staleBossPanel) visible.blinds = {};
+    const derivedAnte = origin.ante + Number(origin.kind === 'boss');
+    ante = derivedAnte;
+    const liveNextBlind = visible.blinds?.[blindKind];
+    const liveBossId = blindKind === 'boss'
+      ? (BOSS_BY_NAME_EN.get(String(liveNextBlind?.name ?? '').trim().toLowerCase()) ?? 'unknown')
+      : 'none';
+    const expectedLiveReq = Number.isSafeInteger(visible.ante_num) && visible.ante_num >= 1
+      ? blindRequirement(visible.ante_num, blindKind, liveBossId, 'blue')
+      : { ok: false };
+    const liveNextMatchesAnte = !expectedLiveReq.ok || liveNextBlind?.score === expectedLiveReq.target;
+    const liveNextValid = Boolean(
+      liveNextBlind
+      && ['UPCOMING', 'SELECT'].includes(liveNextBlind.status)
+      && Number.isFinite(liveNextBlind.score)
+      && liveNextBlind.score > 0
+      && liveNextMatchesAnte,
+    );
+    if (origin.kind === 'boss') {
+      const allUpcoming = blindKinds.every(kind => visible.blinds?.[kind]?.status === 'UPCOMING');
+      if (hasAnteReduceVoucher && Number.isSafeInteger(visible.ante_num) && visible.ante_num < derivedAnte) {
+        if (allUpcoming && liveNextValid) {
+          // Post-Boss Hieroglyph/Petroglyph: trust refreshed live panel instead of calibrating against old Ante.
+          ante = visible.ante_num;
+        } else {
+          ante = visible.ante_num;
+          scenarioUnavailable = true;
+          visible.blinds = {};
+        }
+      } else if (visible.ante_num !== derivedAnte || !allUpcoming) {
+        staleBossPanel = true;
+        visible.blinds = {};
+      }
+    } else if (Number.isSafeInteger(visible.ante_num) && visible.ante_num !== derivedAnte) {
+      // Mid-Ante Hieroglyph/Petroglyph (or Ante shift): reconstruct from live panel when consistent, else mark unavailable.
+      if (liveNextValid) {
+        ante = visible.ante_num;
+      } else {
+        ante = visible.ante_num;
+        scenarioUnavailable = true;
+        visible.blinds = {};
+      }
+    }
   }
   if (!blindKind) throw new Error('Falta la ciega activa en la observación.');
   if (visible.state === 'BLIND_SELECT' && visible.blinds[blindKind]?.tag_name === 'Speed Tag') {
@@ -118,6 +160,19 @@ export function adaptLiveState(input, tracker, options = {}) {
     }
   }
   if (staleBossPanel) limitations.push('Se descartó el panel antiguo tras ganar al jefe; la Pequeña siguiente se deriva del perfil.');
+  if (scenarioUnavailable) {
+    limitations.push('El panel de ciegas tras cambio de Ante (Hieroglyph/Petroglyph) es inconsistente; escenario marcado no disponible.');
+    if (state.observed.nextBlind.status === 'known') {
+      state.observed.nextBlind.value.target = {
+        status: 'unknown',
+        reason: 'Meta no verificada tras cambio de Ante (Hieroglyph/Petroglyph); no se calibra contra meta vieja ni preset.',
+      };
+    }
+    state.observed.visibleBoss = {
+      status: 'unknown',
+      reason: 'Jefe no verificado tras cambio de Ante (Hieroglyph/Petroglyph).',
+    };
+  }
   if (Array.isArray(tracker.deckCards) && !visible.deckMultiset) {
     if (state.phase === 'in_round') {
       const handCards = visible.hand?.cards ?? [];
@@ -183,7 +238,7 @@ export function adaptLiveState(input, tracker, options = {}) {
   }
   const validated = validateCurrentState(finalState);
   if (!validated.ok) throw new Error('Proyección inválida: '+JSON.stringify(validated.errors));
-  return {...projection,state:validated.value,phaseA,counterRecovery};
+  return {...projection,state:validated.value,phaseA,counterRecovery,scenarioUnavailable};
 }
 
 function sourceChoice(offerId) {
@@ -275,10 +330,13 @@ function pickEpsilonCandidate(shadow, state, epsilon, stepSalt) {
 
 async function workerLoop() {
   const { ACTIVE_SHOP_POLICY_VERSION,assessRunWithShopPlans,cachedRunEstimator,LEGACY_UTILITY_SHOP_POLICY_VERSION,RUN_DIAGNOSIS_POLICY } = await import('../../dist/src/advisor/run-diagnosis.js');
-  const { assessShopWithSelectiveSim,FAST_MC_CACHE_MAX_ENTRIES } = await import('../../dist/src/advisor/selective-sim.js');
-  const { assessShopShadow,buildSpanishReason,SHADOW_POLICY_VERSION } = await import('../../dist/src/advisor/utility-policy.js');
-  const { estimateFastBlindMc } = await import('../../dist/src/advisor/fast-blind-mc.js');
-  const { bossScenario } = await import('../../dist/src/advisor/boss-scenario.js');
+  const {
+    assessShopWithSelectiveSim,
+    buildDecisionAuditTrace,
+    buildShopStateBaseKey,
+    evaluateSubsetShopRetry,
+  } = await import('../../dist/src/advisor/selective-sim.js');
+  const { SHADOW_POLICY_VERSION } = await import('../../dist/src/advisor/utility-policy.js');
   const { UTILITY_MODEL_V2_1_BT } = await import('../../dist/src/advisor/models/utility-v2.1-bt.js');
   const { UTILITY_MODEL_V2_2 } = await import('../../dist/src/advisor/models/utility-v2.2.js');
   const { guideBlindChoice } = await import('../../dist/src/advisor/blind-guidance.js');
@@ -288,39 +346,6 @@ async function workerLoop() {
   let lastShopEval = null;
   let shopCallSeq = 0;
 
-  const CARD_OFFER_ACTION_KINDS = new Set([
-    'buy_joker', 'swap_joker', 'buy_playing_card', 'buy_use_planet', 'buy_use_tarot', 'buy_consumable',
-  ]);
-
-  const toShopRecFromScored = (chosen, reason) => {
-    const action = chosen.candidate.action;
-    const moneyAfter = action.moneyAfter ?? 0;
-    if (action.kind === 'hold') return { kind: 'hold', reason };
-    if (action.kind === 'reroll') return { kind: 'reroll', reason };
-    if (action.kind === 'open_pack' && action.offerId) {
-      return { kind: 'pack', offerId: action.offerId, ...(action.metadata.isFree ? { free: true, basis: 'free' } : { basis: 'pool_ev' }), reason };
-    }
-    if ((action.kind === 'buy_joker' || action.kind === 'buy_voucher' || action.kind === 'buy_playing_card') && action.offerId) {
-      const offerKind = action.kind === 'buy_joker' ? 'joker' : action.kind === 'buy_voucher' ? 'voucher' : 'playing_card';
-      return { kind: 'buy', offerKind, offerId: action.offerId, moneyAfter, reason };
-    }
-    if ((action.kind === 'buy_use_planet' || action.kind === 'buy_use_tarot' || action.kind === 'buy_consumable') && action.offerId) {
-      return { kind: 'plan', title: action.steps.join(' → '), moneyAfter: action.moneyAfter, partial: false, reason, visiblePurchase: { offerId: action.offerId, kind: 'consumable' } };
-    }
-    return { kind: 'plan', title: action.steps.join(' → '), moneyAfter: action.moneyAfter, partial: false, reason };
-  };
-
-  const shopStateBaseKey = (st, profileId, arm) => {
-    const obs = st.observed;
-    const shopVal = obs.shop?.status === 'known' ? obs.shop.value : null;
-    const deckSig = obs.deck?.status === 'known' && 'cards' in obs.deck.value
-      ? obs.deck.value.cards.map(c => `${c.rank}${c.suit}:${c.enhancement}:${c.edition}:${c.seal}:${c.extraChips}:${c.debuff ? 1 : 0}`).join(',')
-      : 'U';
-    const { shop: _shop, deck: _deck, ...rest } = obs;
-    const vouchersPacks = shopVal ? { v: shopVal.voucherOffers ?? [], p: shopVal.packOffers ?? [] } : null;
-    return `${profileId}|${arm}|${st.rulesetId}|${deckSig}|${JSON.stringify(rest)}|${JSON.stringify(vouchersPacks)}`;
-  };
-
   const hasFreeOffer = st => {
     const shopVal = st.observed.shop?.status === 'known' ? st.observed.shop.value : null;
     return Boolean(
@@ -328,11 +353,12 @@ async function workerLoop() {
       || shopVal?.cardOffers?.some(c => value(c.price) === 0),
     );
   };
-  parentPort.on('message',({state,watchdogMs,policyMode,epsilon,phaseA,exploreMode,exploreContext,dpOptions,selectiveSimBudgetMs})=>{
+  parentPort.on('message',({state,watchdogMs,policyMode,epsilon,phaseA,b2Flags,detailedTelemetry,exploreMode,exploreContext,dpOptions,selectiveSimBudgetMs})=>{
     try {
       const resolvedProfile = resolveShopPolicyProfile({
         policy: policyMode,
         phaseA,
+        ...(b2Flags ? { b2Flags } : {}),
         consumer: 'sweep',
       });
       const resolvedPhaseA = resolvedProfile.phaseA;
@@ -400,168 +426,45 @@ async function workerLoop() {
           });
           return;
         }
-        if (policyMode==='utility-2.1-mc' || policyMode==='utility-2.1-mc-a0' || policyMode==='utility-2.1-bt' || policyMode==='shadow-2.2' || policyMode==='shadow-2.0') {
+        if (policyMode==='utility-2.1-mc' || policyMode==='utility-b2-dev' || policyMode==='utility-2.1-mc-a0' || policyMode==='utility-2.1-bt' || policyMode==='shadow-2.2' || policyMode==='shadow-2.0') {
           const is22 = resolvedProfile.id==='shadow-2.2';
-          const is21Mc = resolvedProfile.id==='utility-2.1-mc' || resolvedProfile.id==='utility-2.1-mc-a0';
+          const isB2Dev = resolvedProfile.id==='utility-b2-dev';
+          const is21Mc = resolvedProfile.id==='utility-2.1-mc' || resolvedProfile.id==='utility-2.1-mc-a0' || isB2Dev;
           const is21 = resolvedProfile.id==='utility-2.1-bt' || is21Mc;
           const strictObservedCounters = resolvedProfile.strictObservedCounters;
           const curShop = state.observed.shop?.status === 'known' ? state.observed.shop.value : null;
           const curCardOfferIds = new Set((curShop?.cardOffers ?? []).map(c => c.offerId));
-          const curBaseKey = shopStateBaseKey(state, resolvedProfile.id, resolvedPhaseA.arm);
           const curHasFree = hasFreeOffer(state);
-          const isStrictCardOfferSubset = Boolean(
+          const extraKey = JSON.stringify(resolvedProfile.b2Flags);
+          const maybeSubset = Boolean(
             lastShopEval
-            && lastShopEval.baseKey === curBaseKey
+            && lastShopEval.profileId === resolvedProfile.id
+            && lastShopEval.arm === resolvedPhaseA.arm
+            && lastShopEval.extraKey === extraKey
             && lastShopEval.hasFree === curHasFree
             && curCardOfferIds.size < lastShopEval.cardOfferIds.size
             && [...curCardOfferIds].every(id => lastShopEval.cardOfferIds.has(id)),
           );
           let shadow = null;
-          if (isStrictCardOfferSubset) {
-            const prev = lastShopEval.shadow;
-            const filteredRanked = prev.ranked.filter(entry => {
-              const act = entry.candidate.action;
-              if (!CARD_OFFER_ACTION_KINDS.has(act.kind)) return true;
-              return Boolean(act.offerId && curCardOfferIds.has(act.offerId));
-            });
-            const maxSimCands = resolvedProfile.selectiveSimDefaults.maxCandidates;
-            const simulatedSet = new Set(prev.selectiveSim?.simulatedActionIds ?? []);
-            const remainingDetAll = filteredRanked
-              .filter(r => r.candidate.action.kind !== 'hold' && !r.candidate.action.revealsHiddenInfo);
-            const remainingTopDet = remainingDetAll.slice(0, maxSimCands);
-            const deltaToSim = prev.selectiveSim?.triggered
-              ? remainingTopDet.filter(r => !simulatedSet.has(r.candidate.action.actionId))
-              : [];
-            if (deltaToSim.length === 0) {
-              const holdScored = filteredRanked.find(r => r.candidate.action.kind === 'hold') ?? filteredRanked[0];
-              const bestNonHold = filteredRanked.find(r => r.candidate.action.kind !== 'hold');
-              const activeModel = is22 ? UTILITY_MODEL_V2_2 : UTILITY_MODEL_V2_1_BT;
-              const holdThreshold = activeModel.regimes[prev.regime]?.holdThreshold ?? 0.25;
-              const chosen = bestNonHold && bestNonHold.marginOverHold >= holdThreshold ? bestNonHold : holdScored;
-              const chosenSim = prev.selectiveSim?.simByActionId?.get(chosen.candidate.action.actionId);
-              const chosenReason = buildSpanishReason(chosen, prev.regime, prev.baseProxy, chosenSim);
-              shadow = {
-                ...prev,
-                ranked: filteredRanked,
-                selectedAction: chosen.candidate.action,
-                shop: toShopRecFromScored(chosen, chosenReason),
-                selectiveSim: { ...prev.selectiveSim, elapsedMs: 0 },
-              };
-            } else if (is21Mc && prev.selectiveSim?.simByActionId && prev.selectiveSim.baseWinRate !== null) {
-              // Delta-only MC evaluation: keep cached hold + already-simulated candidates, simulate ONLY newly promoted top-K delta!
-              const deltaStarted = performance.now();
-              const deltaBudget = Number.isFinite(selectiveSimBudgetMs)
-                ? Math.max(0, selectiveSimBudgetMs)
-                : resolvedProfile.selectiveSimDefaults.budgetMs;
-              const deltaDeadline = deltaStarted + deltaBudget;
-              const samples = resolvedProfile.selectiveSimDefaults.samples;
-              const bindingBoss = resolvedProfile.shop2B === true
-                && prev.baseProxy.logScoreToBoss < prev.baseProxy.logScoreToNextBlind
-                && Boolean(bossScenario(state));
-              const mergedSim = new Map();
-              const filteredIds = new Set(filteredRanked.map(r => r.candidate.action.actionId));
-              for (const [k, v] of prev.selectiveSim.simByActionId.entries()) {
-                if (filteredIds.has(k)) mergedSim.set(k, v);
-              }
-              const nextSimulatedIds = (prev.selectiveSim.simulatedActionIds ?? []).filter(id => filteredIds.has(id));
-              const nextSkipped = [];
-              let deltaBudgetExhausted = false;
-              for (const r of filteredRanked) {
-                if (r.candidate.action.revealsHiddenInfo) {
-                  nextSkipped.push({ actionId: r.candidate.action.actionId, kind: r.candidate.action.kind, reason: 'reveal' });
-                }
-              }
-              for (const r of remainingDetAll.slice(maxSimCands)) {
-                nextSkipped.push({ actionId: r.candidate.action.actionId, kind: r.candidate.action.kind, reason: 'cutoff' });
-              }
-              for (const entry of deltaToSim) {
-                const candState = entry.candidate.projectedState;
-                const evalState = bindingBoss
-                  ? (bossScenario(candState, entry.candidate.boughtJokerCatalogId === 'luchador') ?? candState)
-                  : candState;
-                const obs = evalState.observed;
-                const deckSig = obs.deck.status === 'known' && 'cards' in obs.deck.value
-                  ? obs.deck.value.cards.map(c => `${c.rank}${c.suit}:${c.enhancement}:${c.edition}:${c.seal}:${c.extraChips}:${c.debuff ? 1 : 0}`).join(',')
-                  : 'U';
-                const { shop: _s, deck: _d, ...restObs } = obs;
-                const cKey = `${evalState.rulesetId}|${samples}|${resolvedProfile.strictObservedCounters ? 1 : 0}|${resolvedProfile.shop2B === true ? 1 : 0}|${deckSig}|${JSON.stringify(restObs)}`;
-                let evaluated = null;
-                if (fastMcCache.has(cKey)) {
-                  evaluated = fastMcCache.get(cKey);
-                  fastMcCache.delete(cKey);
-                  fastMcCache.set(cKey, evaluated);
-                } else if (performance.now() < deltaDeadline) {
-                  const est = estimateFastBlindMc(evalState, {
-                    samples,
-                    deadlineMs: deltaDeadline,
-                    ...(resolvedProfile.strictObservedCounters ? { strictObservedCounters: true } : {}),
-                    ...(resolvedProfile.shop2B === true ? { shop2B: true } : {}),
-                  });
-                  if (est.status === 'estimated') {
-                    const nb = evalState.observed.nextBlind.status === 'known' ? evalState.observed.nextBlind.value : null;
-                    evaluated = {
-                      winRate: est.winProb,
-                      spareHandRate: est.spareHandRate,
-                      samples: est.samples,
-                      winCount: est.winCount,
-                      relativeDeficit: est.meanRelativeDeficit,
-                      quantiles: { p10: est.p10Score, p50: est.medianScore, p90: est.p90Score },
-                      handsPerRound: est.handsPerRound,
-                      scenario: {
-                        blindKind: nb?.kind ?? 'unknown',
-                        ante: nb?.ante ?? null,
-                        bossName: nb?.kind === 'boss' && est.bossId && est.bossId !== 'none' ? est.bossId : null,
-                        targetChips: est.target,
-                      },
-                    };
-                    fastMcCache.set(cKey, evaluated);
-                    while (fastMcCache.size > FAST_MC_CACHE_MAX_ENTRIES) {
-                      fastMcCache.delete(fastMcCache.keys().next().value);
-                    }
-                  }
-                }
-                if (evaluated) {
-                  mergedSim.set(entry.candidate.action.actionId, {
-                    baseWinRate: prev.selectiveSim.baseWinRate,
-                    candidateWinRate: evaluated.winRate,
-                    candidateSpareHandRate: evaluated.spareHandRate,
-                    scenario: evaluated.scenario,
-                    samples: evaluated.samples,
-                    winCount: evaluated.winCount,
-                    relativeDeficit: evaluated.relativeDeficit,
-                    quantiles: evaluated.quantiles,
-                    handsPerRound: evaluated.handsPerRound,
-                    provenance: 'simulated',
-                  });
-                  nextSimulatedIds.push(entry.candidate.action.actionId);
-                } else {
-                  const hitBudget = performance.now() >= deltaDeadline;
-                  if (hitBudget) deltaBudgetExhausted = true;
-                  nextSkipped.push({
-                    actionId: entry.candidate.action.actionId,
-                    kind: entry.candidate.action.kind,
-                    reason: hitBudget ? 'budget' : 'error',
-                  });
-                }
-              }
+          if (maybeSubset) {
+            if (lastShopEval.baseKey === null) {
+              lastShopEval.baseKey = buildShopStateBaseKey(lastShopEval.state, lastShopEval.profileId, lastShopEval.arm, lastShopEval.extraKey);
+            }
+            const curBaseKey = buildShopStateBaseKey(state, resolvedProfile.id, resolvedPhaseA.arm, extraKey);
+            if (curBaseKey === lastShopEval.baseKey) {
               const profileOpts = buildSelectiveSimOptionsForProfile(resolvedProfile, { estimate: shopEstimate });
               const { selectiveSim: _unusedSim, ...shadowBaseOpts } = profileOpts;
-              const rescored = assessShopShadow(state, {
-                ...shadowBaseOpts,
-                simByActionId: mergedSim,
-                pregeneratedCandidates: filteredRanked.map(r => r.candidate),
+              const retryBudget = Number.isFinite(selectiveSimBudgetMs)
+                ? Math.max(0, selectiveSimBudgetMs)
+                : resolvedProfile.selectiveSimDefaults.budgetMs;
+              shadow = evaluateSubsetShopRetry(lastShopEval.shadow, state, shadowBaseOpts, {
+                maxCandidates: resolvedProfile.selectiveSimDefaults.maxCandidates,
+                samples: resolvedProfile.selectiveSimDefaults.samples,
+                budgetMs: retryBudget,
+                isFastMc: is21Mc,
+                prevState: lastShopEval.state,
+                fastMcCache,
               });
-              shadow = {
-                ...rescored,
-                selectiveSim: {
-                  ...prev.selectiveSim,
-                  simByActionId: mergedSim,
-                  simulatedActionIds: nextSimulatedIds,
-                  elapsedMs: Number((performance.now() - deltaStarted).toFixed(2)),
-                  budgetExhausted: deltaBudgetExhausted,
-                  skippedCandidates: nextSkipped,
-                },
-              };
             }
           }
           if (!shadow) {
@@ -574,7 +477,11 @@ async function workerLoop() {
               }),
             );
             lastShopEval = {
-              baseKey: curBaseKey,
+              state,
+              profileId: resolvedProfile.id,
+              arm: resolvedPhaseA.arm,
+              extraKey,
+              baseKey: null,
               hasFree: curHasFree,
               cardOfferIds: curCardOfferIds,
               shadow,
@@ -629,12 +536,20 @@ async function workerLoop() {
                 boughtCatalogId: chosenEntry?.candidate?.boughtJokerCatalogId,
               })
             : null;
-          const baseTag = is22 ? 'shadow-utility-2.2' : is21Mc ? ACTIVE_SHOP_POLICY_VERSION : is21 ? LEGACY_UTILITY_SHOP_POLICY_VERSION : SHADOW_POLICY_VERSION;
+          const baseTag = is22 ? 'shadow-utility-2.2' : isB2Dev ? 'utility-b2-dev' : is21Mc ? ACTIVE_SHOP_POLICY_VERSION : is21 ? LEGACY_UTILITY_SHOP_POLICY_VERSION : SHADOW_POLICY_VERSION;
           const policyTag = (is21 || is22) && resolvedExploreMode === 'targeted'
             ? `${baseTag}-expT`
             : (is21 || is22) && Number(epsilon) > 0
               ? `${baseTag}-eps${epsilon}`
               : baseTag;
+          const auditTrace = detailedTelemetry
+            ? buildDecisionAuditTrace(state, shadow, {
+                model: is22 ? UTILITY_MODEL_V2_2 : UTILITY_MODEL_V2_1_BT,
+                calibrated: resolvedProfile.calibrated,
+                mcRegime: resolvedProfile.mcRegime,
+                shop2B: resolvedProfile.shop2B,
+              })
+            : null;
           const advice = {
             diagnosis: { priority: null, reason: chosenShop.reason, next: null, later: null, limitations: [] },
             shop: chosenShop,
@@ -646,9 +561,11 @@ async function workerLoop() {
               policyProfile: resolvedProfile,
               phaseA: resolvedPhaseA,
               selectedActionKind: chosenAction?.kind ?? null,
+              selectedActionId: chosenAction?.actionId ?? null,
               exploredActionId,
               ...(targetedExploration ? { exploration: targetedExploration } : {}),
               selectiveSim: compactSelectiveSimTelemetry(shadow.selectiveSim, is21Mc ? 'fast-mc' : 'legacy'),
+              ...(auditTrace ? { auditTrace } : {}),
             },
           };
           parentPort.postMessage({status:'ready',policy:policyTag,action:shopAction(state,chosenShop,structuredPlan),advice});
@@ -698,6 +615,8 @@ export function createLiveAdvisor(options = {}) {
   );
   // Active utility-2.1-mc shares the promoted A2-2b profile with browser (`shop-policy-profile.ts`);
   // explicit phaseA arms and historical profiles remain strictly isolated.
+  const b2Flags = options.b2Flags ?? undefined;
+  const detailedTelemetryDefault = Boolean(options.detailedTelemetry);
   const policyProfile = policyMode === SHADOW22_DP_POLICY_VERSION
     ? null
     : resolveShopPolicyProfile({
@@ -711,6 +630,7 @@ export function createLiveAdvisor(options = {}) {
               shop2B: options.shop2B,
             })
           : undefined,
+        ...(b2Flags ? { b2Flags } : {}),
         consumer: 'sweep',
       });
   const phaseA = policyProfile
@@ -772,6 +692,8 @@ export function createLiveAdvisor(options = {}) {
           policyMode,
           epsilon,
           phaseA,
+          ...(b2Flags ? { b2Flags } : {}),
+          ...(Boolean(consultOptions?.detailedTelemetry ?? detailedTelemetryDefault) ? { detailedTelemetry: true } : {}),
           exploreMode,
           exploreContext: consultOptions?.exploreContext ?? null,
           ...(Number.isFinite(consultOptions?.selectiveSimBudgetMs) ? { selectiveSimBudgetMs: consultOptions.selectiveSimBudgetMs } : {}),

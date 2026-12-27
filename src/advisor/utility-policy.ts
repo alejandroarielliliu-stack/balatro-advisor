@@ -4,15 +4,18 @@ import type {GameStateV02} from '../state/model.js';
 import {generateShopCandidates} from './candidate-generator.js';
 import type {GeneratedShopCandidate} from './candidate-generator.js';
 import type {CandidateAction,StrategicFeatureVector,StrategicRegime,UtilityModelArtifact} from './decision-contract.js';
+import {classifyHandIntent} from './hand-intent.js';
+import type {HandIntentClassification} from './hand-intent.js';
 import {UTILITY_MODEL_V2_0_SEED} from './models/utility-v2.0-seed.js';
 import {estimatePartialRunScore} from './partial-score-proxy.js';
 import type {PartialScoreProxyEstimate} from './partial-score-proxy.js';
 import type {PackEvContext} from './pack-ev.js';
 import type {ShopPlan} from './shop-context.js';
 import type {ShopRecommendation,VisiblePurchaseKind} from './shop-fallback.js';
-import {projectEconomicHorizon} from './shop-fallback.js';
-import {extractStrategicFeatures} from './strategic-features.js';
-import type {SimulationScenarioMeta,SimulationSignal} from './strategic-features.js';
+import {effectiveInterestReserve,projectEconomicHorizon} from './shop-fallback.js';
+import {inferPrimaryHand} from './skip-tag-strategy.js';
+import {computeTacticalCashReserve,extractStrategicFeatures} from './strategic-features.js';
+import type {HorizonCashCacheEntry,SimulationScenarioMeta,SimulationSignal} from './strategic-features.js';
 import {predictStateValue} from './value-estimator.js';
 import type {ValueEstimatorArtifact} from './value-estimator.js';
 
@@ -92,7 +95,7 @@ export function scoreFeatureVector(
  return Number(total.toFixed(4));
 }
 
-function topPositiveContributions(
+export function topPositiveContributions(
  chosen:StrategicFeatureVector,
  hold:StrategicFeatureVector,
  model:UtilityModelArtifact,
@@ -146,22 +149,30 @@ function zeroMcSummaryEs(sim?:SimulationSignal|undefined):string|null {
  return `0 de ${samples} simulaciones superadas (${formatScenarioLabelEs(sim.scenario)})`;
 }
 
+export interface SpanishReasonContext {
+ baseInterestCapReserve?:number|undefined;
+ tacticalReserve?:number|undefined;
+}
+
 export function buildSpanishReason(
  chosen:ScoredShadowCandidate,
  regime:StrategicRegime,
  baseProxy:PartialScoreProxyEstimate,
  sim?:SimulationSignal|undefined,
+ reasonCtx?:SpanishReasonContext|undefined,
 ):string {
  const action=chosen.candidate.action;
  const regimeLabel=REGIME_LABELS_ES[regime];
- const zeroMc=zeroMcSummaryEs(sim);
+ const isInherited=sim?.provenance==='inherited';
+ const ownZeroMc=!isInherited?zeroMcSummaryEs(sim):null;
+ const anyZeroMc=zeroMcSummaryEs(sim);
  if(action.kind==='hold'){
-  if(zeroMc){
-   return `${regimeLabel}: ${zeroMc}; ninguna oferta visible resuelve la ciega; conviene conservar ${action.moneyAfter??0}.`;
+  if(anyZeroMc){
+   return `${regimeLabel}: ${anyZeroMc}; ninguna alternativa evaluada superó el umbral; conviene conservar ${action.moneyAfter??0}.`;
   }
   const marginNote=baseProxy.logScoreToNextBlind>=0.12
    ?'tu mesa mantiene margen estimado frente a la ciega'
-   :'ninguna oferta visible supera el coste de oportunidad';
+   :'ninguna alternativa evaluada superó el umbral';
   return `${regimeLabel}: ${marginNote}; conviene conservar ${action.moneyAfter??0}.`;
  }
  const reasons=chosen.topContributions
@@ -172,14 +183,21 @@ export function buildSpanishReason(
  // `buy` and `plan` recommendations already receive balance text from the shop speech UI;
  // keep balance explicit for `reroll` and `open_pack` where the UI prints `reason` as-is.
  const appendsOwnBalance=action.kind==='reroll'||action.kind==='open_pack';
- const moneySuffix=appendsOwnBalance&&action.moneyAfter!==null?` Quedan ${action.moneyAfter}.`:'';
+ const underCapReroll=action.kind==='reroll'
+  &&action.moneyAfter!==null
+  &&reasonCtx?.baseInterestCapReserve!==undefined
+  &&action.moneyAfter<reasonCtx.baseInterestCapReserve;
+ const moneySuffix=underCapReroll
+  ?` Reserva táctica ${reasonCtx.tacticalReserve??reasonCtx.baseInterestCapReserve}; quedan ${action.moneyAfter}.`
+  :(appendsOwnBalance&&action.moneyAfter!==null?` Quedan ${action.moneyAfter}.`:'');
  const freePrefix=action.metadata.isFree&&!summary.includes('$0')?'Oferta gratuita ($0): ':'';
  const revealNote=action.revealsHiddenInfo?' Contenido oculto (EV de catálogo H1).':'';
- const zeroMcSuffix=zeroMc?` Alerta MC: ${zeroMc}.`:'';
- return `${regimeLabel}: ${freePrefix}${summary}.${zeroMcSuffix}${moneySuffix}${revealNote}`;
+ const inheritedNote=isInherited?' Sin simulación propia.':'';
+ const zeroMcSuffix=ownZeroMc?` Alerta MC: ${ownZeroMc}.`:'';
+ return `${regimeLabel}: ${freePrefix}${summary}.${zeroMcSuffix}${inheritedNote}${moneySuffix}${revealNote}`;
 }
 
-function toShopRecommendation(
+export function toShopRecommendation(
  chosen:ScoredShadowCandidate,
  reason:string,
 ):ShopRecommendation {
@@ -240,6 +258,12 @@ export interface ShadowShopOptions {
  shop2B?:boolean|undefined;
  /** Shared only between the two ranking passes of one shop assessment. */
  bossProxyCache?:WeakMap<GameStateV02,PartialScoreProxyEstimate>|undefined;
+ /** Shared 3-round horizon cash cache per immutable GameStateV02 across ranking passes. */
+ horizonCashCache?:WeakMap<GameStateV02,HorizonCashCacheEntry>|undefined;
+ /** Precomputed shared hand-intent classification reused across all candidates and passes. */
+ handIntent?:HandIntentClassification|undefined;
+ /** Control explanatory contribution computation: 'all' (default), 'chosen' (hot-path), or 'none' (pass-1). */
+ computeContributions?:'all'|'chosen'|'none'|undefined;
  /** Internal optimization: reuse pre-generated candidates when `packCtx` is unchanged (e.g. second pass of `assessShopWithSelectiveSim`). */
  pregeneratedCandidates?:readonly GeneratedShopCandidate[]|undefined;
 }
@@ -283,13 +307,19 @@ export function assessShopShadow(
   cache?.set(projected,estimate);
   return estimate;
  };
- const baseProxy=shop2B?cachedProxy(state):estimatePartialRunScore(state,proxyOpts);
+ const baseProxy=options.bossProxyCache?cachedProxy(state):estimatePartialRunScore(state,proxyOpts);
  const moneyNow=state.observed.money.status==='known'?state.observed.money.value:0;
  const baseHorizonCash=projectEconomicHorizon(state,moneyNow,3,false);
  const baseValue=options.valueModel
   ?predictStateValue(state,options.valueModel,{proxy:baseProxy,horizonCash3R:baseHorizonCash})
   :undefined;
  const simHold=options.simByActionId?.get('hold');
+ const sharedHandIntent=options.handIntent??(()=>{
+  const baseIntent=classifyHandIntent(state);
+  return (baseIntent.backed.length===0||baseIntent.status==='tie')
+   ?classifyHandIntent(state,{deckPrimary:inferPrimaryHand(state)})
+   :baseIntent;
+ })();
  // Under calibrated mode, avoid the abrupt packEv cliff when selective-sim triggers
  // with a stable board (baseWinRate >= cutoff): only pass simulated instability when baseWinRate < cutoff.
  const packCtx:PackEvContext=options.packContext??(calibrated
@@ -309,7 +339,7 @@ export function assessShopShadow(
  const eligible=hygiene?candidates.filter(c=>c.soldJokerCatalogId!=='stencil'&&hygiene.permits(c)):candidates;
  const extracted=eligible.map(candidate=>{
   let luchadorGain:number|undefined;
-  const afterProxy=shop2B&&candidate.action.kind!=='hold'?cachedProxy(candidate.projectedState):undefined;
+  const afterProxy=options.bossProxyCache&&candidate.action.kind!=='hold'?cachedProxy(candidate.projectedState):undefined;
   if(shop2B&&candidate.boughtJokerCatalogId==='luchador'&&baseProxy.logScoreToBoss<0){
    const disabled=bossScenario(candidate.projectedState,true);
    if(disabled){
@@ -321,6 +351,8 @@ export function assessShopShadow(
   const features=extractStrategicFeatures(state,candidate,{
    baseProxy,
    baseHorizonCash,
+   ...(options.horizonCashCache?{horizonCashCache:options.horizonCashCache}:{}),
+   handIntent:sharedHandIntent,
    simByActionId:options.simByActionId,
    valueModel:options.valueModel,
    baseValue,
@@ -328,7 +360,8 @@ export function assessShopShadow(
    ...(mcRegime?{mcRegime:true}:{}),
    ...(strictObservedCounters?{strictObservedCounters:true}:{}),
    ...(shopCal2B?{shopCal2B:true}:{}),
-   ...(shop2B?{shop2B:true,luchadorGain,afterProxy}:{}),
+   ...(shop2B?{shop2B:true,luchadorGain}:{}),
+   ...(afterProxy?{afterProxy}:{}),
   });
   const utility=scoreFeatureVector(features,model);
   const adjusted=luchadorGain===undefined?utility:utility+5*luchadorGain;
@@ -340,12 +373,13 @@ export function assessShopShadow(
  const regime=holdEntry.features.regime;
  const holdThreshold=model.regimes[regime].holdThreshold;
 
+ const contribMode=options.computeContributions??'all';
  const scored:ScoredShadowCandidate[]=extracted.map(entry=>({
   candidate:entry.candidate,
   features:entry.features,
   score:entry.score,
   marginOverHold:Number((entry.score-holdEntry.score).toFixed(4)),
-  topContributions:topPositiveContributions(entry.features,holdEntry.features,model),
+  topContributions:contribMode==='all'?topPositiveContributions(entry.features,holdEntry.features,model):[],
  })).sort(candidateTieOrder);
 
  const holdScored=scored.find(s=>s.candidate.action.kind==='hold')??scored[0]!;
@@ -361,15 +395,28 @@ export function assessShopShadow(
  // Respect explicit holdThreshold and optional user shop plan objective.
  const bestNonHold=scored.find(s=>s.candidate.action.kind!=='hold'&&fitsObjective(s));
  const chosen=bestNonHold&&bestNonHold.marginOverHold>=holdThreshold?bestNonHold:holdScored;
+ if(contribMode==='chosen'){
+  chosen.topContributions=topPositiveContributions(chosen.features,holdEntry.features,model);
+  if(bestNonHold&&bestNonHold!==chosen){
+   bestNonHold.topContributions=topPositiveContributions(bestNonHold.features,holdEntry.features,model);
+  }
+ }
 
  const runnerUp=scored.find(s=>s.candidate.action.actionId!==chosen.candidate.action.actionId);
  const gap=runnerUp?Math.max(0,chosen.score-runnerUp.score):2.0;
  const uncertainty=Number((1/(1+gap)).toFixed(4));
  const chosenSim=options.simByActionId?.get(chosen.candidate.action.actionId);
  const saveZeroMc=objective?.need==='save'&&chosen.candidate.action.kind==='hold'?zeroMcSummaryEs(chosenSim):null;
+ const baseInterestCapReserve=effectiveInterestReserve(state)??25;
+ const tacticalReserve=reserve??computeTacticalCashReserve(state,baseProxy,regime,chosenSim,{
+  calibrated,
+  mcRegime,
+  shop2B,
+  deltaLogBoss:chosen.features.values.deltaProxyLogBoss,
+ });
  const reason=objective?.need==='save'&&chosen.candidate.action.kind==='hold'
   ?`Plan activo de ahorro: conserva ${chosen.candidate.action.moneyAfter??0} para una compra posterior.${saveZeroMc?` Alerta MC: ${saveZeroMc}.`:''}`
-  :buildSpanishReason(chosen,regime,baseProxy,chosenSim);
+  :buildSpanishReason(chosen,regime,baseProxy,chosenSim,{baseInterestCapReserve,tacticalReserve});
  const shop=toShopRecommendation(chosen,reason);
 
  return {

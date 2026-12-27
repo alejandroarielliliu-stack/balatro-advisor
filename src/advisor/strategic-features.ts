@@ -56,9 +56,15 @@ export interface SimulationSignal {
  provenance?:SimulationProvenance|undefined;
 }
 
+export interface HorizonCashCacheEntry {
+ money:number;
+ value:number|null;
+}
+
 export interface FeatureExtractionContext {
  baseProxy?:PartialScoreProxyEstimate|undefined;
  baseHorizonCash?:number|null|undefined;
+ horizonCashCache?:WeakMap<GameStateV02,HorizonCashCacheEntry>|undefined;
  simByActionId?:ReadonlyMap<string,SimulationSignal>|undefined;
  valueModel?:ValueEstimatorArtifact|undefined;
  baseValue?:StateValuePrediction|undefined;
@@ -141,6 +147,43 @@ export function detectStrategicRegime(
  return 'growth';
 }
 
+export interface TacticalCashReserveOptions {
+ calibrated?:boolean|undefined;
+ mcRegime?:boolean|undefined;
+ shop2B?:boolean|undefined;
+ deltaLogBoss?:number|undefined;
+ luchadorGain?:number|undefined;
+}
+
+/** Pure tactical cash reserve (0/5/10/15/20 or interest cap reserve) shared across feature extraction,
+ * Spanish explanations, and audit traces. */
+export function computeTacticalCashReserve(
+ state:GameStateV02,
+ baseProxy:PartialScoreProxyEstimate,
+ regime:StrategicRegime,
+ sim?:SimulationSignal|undefined,
+ options:TacticalCashReserveOptions={},
+):number {
+ const baseReserve=effectiveInterestReserve(state)??25;
+ const ownsCashScaler=ownsCashScalingJoker(state);
+ const ante=shopAnte(state)??1;
+ let reserve=baseReserve;
+ if(options.calibrated&&!ownsCashScaler){
+  if(isFinalBossShop(state)){
+   reserve=0;
+  } else if(regime==='survival'){
+   const criticalDanger=options.mcRegime&&sim?sim.baseWinRate<0.40:baseProxy.logScoreToNextBlind<0.05;
+   reserve=criticalDanger?Math.min(baseReserve,10):Math.min(baseReserve,15);
+  } else if(ante>=6&&baseProxy.logScoreToBoss<0.20){
+   reserve=Math.min(baseReserve,ante>=7?15:20);
+  }
+ }
+ const bossRescue=options.shop2B===true&&baseProxy.logScoreToBoss<0
+  &&((options.deltaLogBoss??0)>0.05||(options.luchadorGain!==undefined&&options.luchadorGain>0));
+ if(bossRescue)reserve=Math.min(reserve,5);
+ return reserve;
+}
+
 /** Single shared H1 feature extractor (`features-1`) reused verbatim by browser
  * inference and offline Bradley-Terry / Ridge training (zero training-serving skew). */
 export function extractStrategicFeatures(
@@ -173,7 +216,6 @@ export function extractStrategicFeatures(
  const ante=shopAnte(state)??1;
  const moneyBefore=value(state.observed.money)??0;
  const moneyAfter=candidate.action.moneyAfter??moneyBefore;
- const baseReserve=effectiveInterestReserve(state)??25;
  const owned=value(state.observed.jokers)??[];
  const slots=value(state.observed.resources.jokerSlots)??5;
  const openSlots=Math.max(0,slots-owned.length);
@@ -189,7 +231,18 @@ export function extractStrategicFeatures(
  );
 
  const baseHorizon=context.baseHorizonCash!==undefined?context.baseHorizonCash:projectEconomicHorizon(state,moneyBefore,3,false);
- const afterHorizon=candidate.action.kind==='hold'?baseHorizon:projectEconomicHorizon(candidate.projectedState,moneyAfter,3,false);
+ let afterHorizon:number|null;
+ if(candidate.action.kind==='hold'){
+  afterHorizon=baseHorizon;
+ } else {
+  const cachedH=context.horizonCashCache?.get(candidate.projectedState);
+  if(cachedH&&cachedH.money===moneyAfter){
+   afterHorizon=cachedH.value;
+  } else {
+   afterHorizon=projectEconomicHorizon(candidate.projectedState,moneyAfter,3,false);
+   context.horizonCashCache?.set(candidate.projectedState,{money:moneyAfter,value:afterHorizon});
+  }
+ }
  const deltaHorizon=baseHorizon!==null&&afterHorizon!==null?afterHorizon-baseHorizon:null;
 
  // Short-horizon learned state-value delta (Phase 2.2).
@@ -370,20 +423,15 @@ export function extractStrategicFeatures(
  // Created cash (Hermit / Temperance) creates net wealth; selling a Joker merely liquidates an existing asset.
  // Under calibrated mode, soften rigid interest reserves ($50 Seed Money / $25 cap) when survival is threatened
  // or in Ante 6+ with thin boss margin (< 0.20 log10), while still respecting cash-scaling jokers (Bull/Bootstraps).
- let reserve=baseReserve;
- if(calibrated&&!ownsCashScaler){
-  if(isFinalBossShop(state)){
-   reserve=0;
-  } else if(regime==='survival'){
-   const criticalDanger=mcRegime&&sim?sim.baseWinRate<0.40:baseProxy.logScoreToNextBlind<0.05;
-   reserve=criticalDanger?Math.min(baseReserve,10):Math.min(baseReserve,15);
-  } else if(ante>=6&&baseProxy.logScoreToBoss<0.20){
-   reserve=Math.min(baseReserve,ante>=7?15:20);
-  }
- }
  const bossRescue=shop2B&&baseProxy.logScoreToBoss<0
   &&(deltaLogBoss>0.05||context.luchadorGain!==undefined&&context.luchadorGain>0);
- if(bossRescue)reserve=Math.min(reserve,5);
+ const reserve=computeTacticalCashReserve(state,baseProxy,regime,sim,{
+  calibrated,
+  mcRegime,
+  shop2B,
+  deltaLogBoss,
+  luchadorGain:context.luchadorGain,
+ });
  const surplusBefore=Math.max(0,moneyBefore-reserve);
  const holdExcessCashBase=!ownsCashScaler
   ?(isFinalBossShop(state)?clamp(moneyBefore/20,0,2.5):clamp(Math.max(0,moneyBefore-reserve-4)/20,0,2.5))
@@ -515,10 +563,13 @@ export function extractStrategicFeatures(
   if(!Number.isFinite(values[key]))values[key]=0;
  }
 
+ // Separate own MC simulation from inherited imputation anchor:
+ // inherited signals keep deltaSimWinRate = 0 and knownFlags = 0 while preserving exact score parity.
+ const hasOwnMc=Boolean(sim&&(sim.provenance==='simulated'||sim.provenance===undefined));
  const knownFlags:Record<string,0|1>={
-  simWinRate:sim?1:0,
-  deltaSimWinRate:sim?1:0,
-  simSpareHandRate:sim?1:0,
+  simWinRate:hasOwnMc?1:0,
+  deltaSimWinRate:hasOwnMc?1:0,
+  simSpareHandRate:hasOwnMc?1:0,
   deltaValueSurvive3R:valueKnown,
   deltaValueExpectedAnte:valueKnown,
   deltaHorizonCash3RNorm:deltaHorizon!==null?1:0,

@@ -2,13 +2,19 @@ import {bossScenario} from './boss-scenario.js';
 import type {GameStateV02} from '../state/model.js';
 import {generateShopCandidates,refreshPackCandidatesEv} from './candidate-generator.js';
 import {estimateFastBlindMc,FAST_BLIND_MC_DEFAULT_SAMPLES} from './fast-blind-mc.js';
+import {classifyHandIntent} from './hand-intent.js';
 import {estimateBlindSurvival} from './next-blind-survival.js';
 import type {BlindSurvivalEstimate,BlindSurvivalOptions} from './next-blind-survival.js';
 import type {PackEvContext} from './pack-ev.js';
+import type {PartialScoreProxyEstimate} from './partial-score-proxy.js';
+import {effectiveInterestReserve} from './shop-fallback.js';
 import {projectUpcomingRound} from './shop-joker-survival.js';
-import type {SimulationProvenance,SimulationQuantiles,SimulationScenarioMeta,SimulationSignal} from './strategic-features.js';
-import {assessShopShadow} from './utility-policy.js';
-import type {ShadowShopAssessment,ShadowShopOptions} from './utility-policy.js';
+import {inferPrimaryHand} from './skip-tag-strategy.js';
+import {computeTacticalCashReserve} from './strategic-features.js';
+import type {HorizonCashCacheEntry,SimulationProvenance,SimulationQuantiles,SimulationScenarioMeta,SimulationSignal} from './strategic-features.js';
+import {assessShopShadow,buildSpanishReason,toShopRecommendation,topPositiveContributions} from './utility-policy.js';
+import type {FeatureContribution,ScoredShadowCandidate,ShadowShopAssessment,ShadowShopOptions} from './utility-policy.js';
+import {UTILITY_MODEL_V2_0_SEED} from './models/utility-v2.0-seed.js';
 
 export const SELECTIVE_SIM_UNCERTAINTY_THRESHOLD=0.65;
 export const SELECTIVE_SIM_BUDGET_MS=250;
@@ -20,6 +26,7 @@ export const FAST_MC_SELECTIVE_BUDGET_MS=60;
 export const FAST_MC_CACHE_MAX_ENTRIES=64;
 
 export type SelectiveSimEngine='legacy'|'fast-mc';
+export type SelectiveSimScenarioReason='binding_boss'|'next_blind'|'scenario_unavailable';
 
 export type SelectiveEstimateFn=(
  state:GameStateV02,
@@ -38,6 +45,8 @@ export interface SelectiveSimOptions {
  strictObservedCounters?:boolean|undefined;
  /** Optional session-scoped deterministic cache for fast-mc evaluations (mirrors `cachedRunEstimator` for reconsults). */
  fastMcCache?:Map<string,unknown>|undefined;
+ /** Optional injectable monotonic clock (defaults to `performance.now`). */
+ now?:(()=>number)|undefined;
 }
 
 export type SkippedSimCandidateReason='reveal'|'cutoff'|'budget'|'error';
@@ -48,14 +57,30 @@ export interface SkippedSimCandidate {
  reason:SkippedSimCandidateReason;
 }
 
+export interface SelectiveSimScenarioSelection {
+ evalState:GameStateV02;
+ bindingBoss:boolean;
+ next:SimulationScenarioMeta;
+ visibleBoss:SimulationScenarioMeta|null;
+ evaluated:SimulationScenarioMeta;
+ distance:number|null;
+ scenarioReason:SelectiveSimScenarioReason;
+}
+
 export interface SelectiveSimResult {
  triggered:boolean;
  simByActionId:ReadonlyMap<string,SimulationSignal>|undefined;
  simulatedActionIds:string[];
+ reusedSimulatedActionIds?:string[]|undefined;
+ newlySimulatedActionIds?:string[]|undefined;
  baseWinRate:number|null;
  elapsedMs:number;
  budgetExhausted:boolean;
  scenario:SimulationScenarioMeta|null;
+ nextScenario?:SimulationScenarioMeta|null|undefined;
+ visibleBossScenario?:SimulationScenarioMeta|null|undefined;
+ distance?:number|null|undefined;
+ scenarioReason?:SelectiveSimScenarioReason|undefined;
  samples:number;
  baseWinCount:number|null;
  baseRelativeDeficit:number|null;
@@ -69,7 +94,7 @@ export interface SelectiveShopAssessment extends ShadowShopAssessment {
  selectiveSim:SelectiveSimResult;
 }
 
-interface EvaluatedSim {
+export interface EvaluatedSim {
  winRate:number;
  spareHandRate:number;
  samples:number;
@@ -80,7 +105,58 @@ interface EvaluatedSim {
  scenario:SimulationScenarioMeta;
 }
 
-function extractScenarioMeta(
+export interface FastMcCacheKeyOptions {
+ samples:number;
+ strictObservedCounters?:boolean|undefined;
+ shop2B?:boolean|undefined;
+}
+
+const DECK_SIGNATURE_CACHE=new WeakMap<object,string>();
+
+/** Compute a collision-free deck signature, cached by deck object/array identity. */
+export function computeDeckSignature(state:GameStateV02):string {
+ const deck=state.observed.deck;
+ if(deck.status!=='known')return 'U';
+ const val=deck.value;
+ if('cards' in val){
+  const cached=DECK_SIGNATURE_CACHE.get(val.cards);
+  if(cached!==undefined)return cached;
+  const sig=val.cards.map(c=>`${c.rank}${c.suit}:${c.enhancement}:${c.edition}:${c.seal}:${c.extraChips}:${c.debuff?1:0}`).join(',');
+  DECK_SIGNATURE_CACHE.set(val.cards,sig);
+  return sig;
+ }
+ const cached=DECK_SIGNATURE_CACHE.get(val);
+ if(cached!==undefined)return cached;
+ const sig=JSON.stringify(val);
+ DECK_SIGNATURE_CACHE.set(val,sig);
+ return sig;
+}
+
+/** Deterministic Fast-MC cache key covering ruleset, samples, flags, deck, and all non-shop observed state. */
+export function buildFastMcCacheKey(evalState:GameStateV02,options:FastMcCacheKeyOptions):string {
+ const obs=evalState.observed;
+ const deckSig=computeDeckSignature(evalState);
+ const {shop:_shop,deck:_deck,...rest}=obs;
+ return `${evalState.rulesetId}|${options.samples}|${options.strictObservedCounters?1:0}|${options.shop2B===true?1:0}|${deckSig}|${JSON.stringify(rest)}`;
+}
+
+/** Deterministic base state key for subset retry invalidation.
+ * Any change in runId, shopId, Ante, target, boss, counters, composition, inventory, vouchers/packs, rules, or profile yields a distinct key. */
+export function buildShopStateBaseKey(
+ state:GameStateV02,
+ profileId:string,
+ arm:string,
+ extraKey='',
+):string {
+ const obs=state.observed;
+ const shopVal=obs.shop.status==='known'?obs.shop.value:null;
+ const deckSig=computeDeckSignature(state);
+ const {shop:_shop,deck:_deck,...rest}=obs;
+ const vouchersPacks=shopVal?{id:shopVal.shopId,v:shopVal.voucherOffers??[],p:shopVal.packOffers??[],pt:shopVal.pricingTags??[],rt:shopVal.rarityTagsSpentOnEntry??false}:null;
+ return `${state.runId}|${profileId}|${arm}|${extraKey}|${state.rulesetId}|${deckSig}|${JSON.stringify(rest)}|${JSON.stringify(vouchersPacks)}`;
+}
+
+export function extractScenarioMeta(
  scenarioState:GameStateV02,
  targetOverride?:number,
  bossIdOverride?:string|null,
@@ -98,6 +174,34 @@ function extractScenarioMeta(
  return {blindKind,ante,bossName,targetChips};
 }
 
+export function blindDistance(kind:SimulationScenarioMeta['blindKind']):number|null {
+ if(kind==='small')return 2;
+ if(kind==='big')return 1;
+ if(kind==='boss')return 0;
+ return null;
+}
+
+/** Pure scenario selector shared by primary evaluation and subset retries. */
+export function selectSelectiveSimScenario(
+ state:GameStateV02,
+ baseProxy:Pick<PartialScoreProxyEstimate,'logScoreToBoss'|'logScoreToNextBlind'>,
+ options:{shop2B?:boolean|undefined}={},
+):SelectiveSimScenarioSelection {
+ const next=extractScenarioMeta(state);
+ const bossState=bossScenario(state);
+ const visibleBoss=bossState?extractScenarioMeta(bossState):null;
+ const distance=blindDistance(next.blindKind);
+ const bindingBoss=options.shop2B===true
+  &&baseProxy.logScoreToBoss<baseProxy.logScoreToNextBlind
+  &&bossState!==null;
+ const evalState=bindingBoss&&bossState?bossState:state;
+ const evaluated=bindingBoss&&visibleBoss?visibleBoss:next;
+ const scenarioReason:SelectiveSimScenarioReason=next.blindKind==='unknown'||evaluated.targetChips===null
+  ?'scenario_unavailable'
+  :(bindingBoss?'binding_boss':'next_blind');
+ return {evalState,bindingBoss,next,visibleBoss,evaluated,distance,scenarioReason};
+}
+
 function ratesFromEstimate(est:Extract<BlindSurvivalEstimate,{status:'estimated'}>):{winRate:number;spareHandRate:number;samples:number;winCount:number} {
  const samples=Math.max(1,est.sampleCount);
  const rescued=est.margin?.rescuedCount??0;
@@ -111,6 +215,58 @@ function ratesFromEstimate(est:Extract<BlindSurvivalEstimate,{status:'estimated'
  };
 }
 
+function evaluateFastMcWithCache(
+ evalState:GameStateV02,
+ options:{
+  samples:8|16|32|64|128;
+  deadlineMs:number;
+  strictObservedCounters?:boolean|undefined;
+  shop2B?:boolean|undefined;
+  fastMcCache?:Map<string,EvaluatedSim>|undefined;
+  now:()=>number;
+ },
+):EvaluatedSim|null {
+ const cKey=options.fastMcCache
+  ?buildFastMcCacheKey(evalState,{
+    samples:options.samples,
+    strictObservedCounters:options.strictObservedCounters,
+    shop2B:options.shop2B,
+   })
+  :null;
+ if(cKey!==null&&options.fastMcCache!.has(cKey)){
+  const hit=options.fastMcCache!.get(cKey)!;
+  options.fastMcCache!.delete(cKey);
+  options.fastMcCache!.set(cKey,hit);
+  return hit;
+ }
+ if(options.now()>=options.deadlineMs)return null;
+ const remainingMs=Math.max(0,options.deadlineMs-options.now());
+ const est=estimateFastBlindMc(evalState,{
+  samples:options.samples,
+  deadlineMs:performance.now()+remainingMs,
+  ...(options.strictObservedCounters?{strictObservedCounters:true}:{}),
+  ...(options.shop2B===true?{shop2B:true}:{}),
+ });
+ if(est.status!=='estimated')return null;
+ const evaluated:EvaluatedSim={
+  winRate:est.winProb,
+  spareHandRate:est.spareHandRate,
+  samples:est.samples,
+  winCount:est.winCount,
+  relativeDeficit:est.meanRelativeDeficit,
+  quantiles:{p10:est.p10Score,p50:est.medianScore,p90:est.p90Score},
+  handsPerRound:est.handsPerRound,
+  scenario:extractScenarioMeta(evalState,est.target,est.bossId),
+ };
+ if(cKey!==null&&options.fastMcCache){
+  options.fastMcCache.set(cKey,evaluated);
+  while(options.fastMcCache.size>FAST_MC_CACHE_MAX_ENTRIES){
+   options.fastMcCache.delete(options.fastMcCache.keys().next().value!);
+  }
+ }
+ return evaluated;
+}
+
 /** Run bounded paired Monte Carlo ONLY when the deck is H1-known AND the analytical
  * utility model has high uncertainty (`>= 0.65`), strictly capped at `budgetMs` (default 250 ms).
  * Preserves fairness vs unsimulated/reveal actions by anchoring them to baseline survival (`deltaSimWinRate = 0`). */
@@ -119,11 +275,13 @@ export function runSelectiveShopSimulation(
  initial:ShadowShopAssessment,
  options:SelectiveSimOptions={},
 ):SelectiveSimResult {
+ const now=options.now??(()=>performance.now());
  const isFastMc=options.engine==='fast-mc';
  const threshold=options.uncertaintyThreshold??(isFastMc?0:SELECTIVE_SIM_UNCERTAINTY_THRESHOLD);
  const budgetMs=options.budgetMs??(isFastMc&&options.shop2B===true?12:undefined)??(isFastMc?FAST_MC_SELECTIVE_BUDGET_MS:SELECTIVE_SIM_BUDGET_MS);
  const maxCandidates=options.maxCandidates??(isFastMc&&options.shop2B===true?2:undefined)??(isFastMc?FAST_MC_SELECTIVE_MAX_CANDIDATES:SELECTIVE_SIM_MAX_CANDIDATES);
  const samples=options.samples??(isFastMc?FAST_MC_SELECTIVE_SAMPLES:SELECTIVE_SIM_SAMPLES);
+ const scenarioSel=selectSelectiveSimScenario(state,initial.baseProxy,{shop2B:options.shop2B});
 
  const fastMcCache=options.fastMcCache as Map<string,EvaluatedSim>|undefined;
  const cacheOnlyRetry=isFastMc&&!options.estimate&&Boolean(fastMcCache)&&budgetMs<=0;
@@ -135,7 +293,11 @@ export function runSelectiveShopSimulation(
    baseWinRate:null,
    elapsedMs:0,
    budgetExhausted:false,
-   scenario:extractScenarioMeta(state),
+   scenario:scenarioSel.next,
+   nextScenario:scenarioSel.next,
+   visibleBossScenario:scenarioSel.visibleBoss,
+   distance:scenarioSel.distance,
+   scenarioReason:scenarioSel.scenarioReason,
    samples:0,
    baseWinCount:null,
    baseRelativeDeficit:null,
@@ -146,57 +308,21 @@ export function runSelectiveShopSimulation(
   };
  }
 
- const started=performance.now();
+ const started=now();
  const deadlineMs=started+budgetMs;
+ const bindingBoss=scenarioSel.bindingBoss;
 
- // Simulate only the binding blind. The proxy still measures the other one.
- const bindingBoss=options.shop2B===true&&initial.baseProxy.logScoreToBoss<initial.baseProxy.logScoreToNextBlind
-  &&!!bossScenario(state);
- const fastMcCacheKey=(evalState:GameStateV02):string=>{
-  const obs=evalState.observed;
-  const deckSig=obs.deck.status==='known'
-   ?('cards' in obs.deck.value
-     ?obs.deck.value.cards.map(c=>`${c.rank}${c.suit}:${c.enhancement}:${c.edition}:${c.seal}:${c.extraChips}:${c.debuff?1:0}`).join(',')
-     :JSON.stringify(obs.deck.value))
-   :'U';
-  const {shop:_shop,deck:_deck,...rest}=obs;
-  return `${evalState.rulesetId}|${samples}|${options.strictObservedCounters?1:0}|${options.shop2B===true?1:0}|${deckSig}|${JSON.stringify(rest)}`;
- };
  const evaluateOne=(candState:GameStateV02,losesBoss=false):EvaluatedSim|null=>{
   if(isFastMc&&!options.estimate){
    const evalState=bindingBoss?(bossScenario(candState,losesBoss)??candState):candState;
-   const cKey=fastMcCache?fastMcCacheKey(evalState):null;
-   if(cKey!==null&&fastMcCache!.has(cKey)){
-    const hit=fastMcCache!.get(cKey)!;
-    fastMcCache!.delete(cKey);
-    fastMcCache!.set(cKey,hit);
-    return hit;
-   }
-   if(performance.now()>=deadlineMs)return null;
-   const est=estimateFastBlindMc(evalState,{
+   return evaluateFastMcWithCache(evalState,{
     samples,
     deadlineMs,
-    ...(options.strictObservedCounters?{strictObservedCounters:true}:{}),
-    ...(options.shop2B===true?{shop2B:true}:{}),
+    strictObservedCounters:options.strictObservedCounters,
+    shop2B:options.shop2B,
+    fastMcCache,
+    now,
    });
-   if(est.status!=='estimated')return null;
-   const evaluated:EvaluatedSim={
-    winRate:est.winProb,
-    spareHandRate:est.spareHandRate,
-    samples:est.samples,
-    winCount:est.winCount,
-    relativeDeficit:est.meanRelativeDeficit,
-    quantiles:{p10:est.p10Score,p50:est.medianScore,p90:est.p90Score},
-    handsPerRound:est.handsPerRound,
-    scenario:extractScenarioMeta(evalState,est.target,est.bossId),
-   };
-   if(cKey!==null&&fastMcCache){
-    fastMcCache.set(cKey,evaluated);
-    while(fastMcCache.size>FAST_MC_CACHE_MAX_ENTRIES){
-     fastMcCache.delete(fastMcCache.keys().next().value!);
-    }
-   }
-   return evaluated;
   }
   const estimate:SelectiveEstimateFn=options.estimate
    ??((s,opts)=>estimateBlindSurvival(s,opts as BlindSurvivalOptions));
@@ -218,15 +344,18 @@ export function runSelectiveShopSimulation(
 
  const baseEval=evaluateOne(state);
  if(!baseEval){
-  const baseScenarioState=bindingBoss?(bossScenario(state)??state):state;
   return {
    triggered:true,
    simByActionId:undefined,
    simulatedActionIds:[],
    baseWinRate:null,
-   elapsedMs:Number((performance.now()-started).toFixed(2)),
-   budgetExhausted:performance.now()>=deadlineMs,
-   scenario:extractScenarioMeta(baseScenarioState),
+   elapsedMs:Number((now()-started).toFixed(2)),
+   budgetExhausted:now()>=deadlineMs,
+   scenario:scenarioSel.evaluated,
+   nextScenario:scenarioSel.next,
+   visibleBossScenario:scenarioSel.visibleBoss,
+   distance:scenarioSel.distance,
+   scenarioReason:scenarioSel.scenarioReason,
    samples:0,
    baseWinCount:null,
    baseRelativeDeficit:null,
@@ -283,7 +412,7 @@ export function runSelectiveShopSimulation(
 
  for(let i=0;i<topDeterministic.length;i++){
   const item=topDeterministic[i]!;
-  if(performance.now()>=deadlineMs&&!cacheOnlyRetry){
+  if(now()>=deadlineMs&&!cacheOnlyRetry){
    // Still allow zero-cost cache hits when fastMcCache is active; only break on cache miss past deadline.
    if(!fastMcCache){
     budgetExhausted=true;
@@ -296,7 +425,7 @@ export function runSelectiveShopSimulation(
   }
   const candEval=evaluateOne(item.candidate.projectedState,item.candidate.boughtJokerCatalogId==='luchador');
   if(!candEval){
-   if(performance.now()>=deadlineMs){
+   if(now()>=deadlineMs){
     budgetExhausted=true;
     skippedCandidates.push({actionId:item.candidate.action.actionId,kind:item.candidate.action.kind,reason:'budget'});
     if(!fastMcCache){
@@ -330,10 +459,16 @@ export function runSelectiveShopSimulation(
   triggered:true,
   simByActionId:map,
   simulatedActionIds,
+  reusedSimulatedActionIds:[],
+  newlySimulatedActionIds:[...simulatedActionIds],
   baseWinRate:baseEval.winRate,
-  elapsedMs:Number((performance.now()-started).toFixed(2)),
+  elapsedMs:Number((now()-started).toFixed(2)),
   budgetExhausted,
   scenario:baseEval.scenario,
+  nextScenario:scenarioSel.next,
+  visibleBossScenario:scenarioSel.visibleBoss,
+  distance:scenarioSel.distance,
+  scenarioReason:scenarioSel.scenarioReason,
   samples:baseEval.samples,
   baseWinCount:baseEval.winCount,
   baseRelativeDeficit:baseEval.relativeDeficit??null,
@@ -350,9 +485,13 @@ export function assessShopWithSelectiveSim(
  state:GameStateV02,
  options:ShadowShopOptions&{selectiveSim?:SelectiveSimOptions|false|undefined}={},
 ):SelectiveShopAssessment {
+ const now=options.selectiveSim&&typeof options.selectiveSim==='object'&&options.selectiveSim.now
+  ?options.selectiveSim.now
+  :(()=>performance.now());
  if(options.selectiveSim===false||options.simByActionId){
   const initial=assessShopShadow(state,options);
   const holdSig=options.simByActionId?.get('hold');
+  const scenarioSel=selectSelectiveSimScenario(state,initial.baseProxy,{shop2B:options.shop2B});
   return {
    ...initial,
    selectiveSim:{
@@ -362,7 +501,11 @@ export function assessShopWithSelectiveSim(
     baseWinRate:holdSig?.baseWinRate??null,
     elapsedMs:0,
     budgetExhausted:false,
-    scenario:holdSig?.scenario??extractScenarioMeta(state),
+    scenario:holdSig?.scenario??scenarioSel.next,
+    nextScenario:scenarioSel.next,
+    visibleBossScenario:scenarioSel.visibleBoss,
+    distance:scenarioSel.distance,
+    scenarioReason:scenarioSel.scenarioReason,
     samples:holdSig?.samples??0,
     baseWinCount:holdSig?.winCount??null,
     baseRelativeDeficit:holdSig?.relativeDeficit??null,
@@ -374,14 +517,27 @@ export function assessShopWithSelectiveSim(
   };
  }
 
- const started=performance.now();
+ const started=now();
  const basePackCtx:PackEvContext=options.packContext??{
   simulated:false,
   ...(options.objective?{objective:options.objective}:{}),
  };
  const baseCandidates=options.pregeneratedCandidates??generateShopCandidates(state,basePackCtx,options.shopCal2B?{shopCal2B:true}:undefined);
- const proxyCache=options.shop2B===true?{bossProxyCache:new WeakMap()}:{};
- const initial=assessShopShadow(state,{...options,...proxyCache,pregeneratedCandidates:baseCandidates});
+ const bossProxyCache=options.bossProxyCache??new WeakMap<GameStateV02,PartialScoreProxyEstimate>();
+ const horizonCashCache=options.horizonCashCache??new WeakMap<GameStateV02,HorizonCashCacheEntry>();
+ const sharedHandIntent=options.handIntent??(()=>{
+  const baseIntent=classifyHandIntent(state);
+  return (baseIntent.backed.length===0||baseIntent.status==='tie')
+   ?classifyHandIntent(state,{deckPrimary:inferPrimaryHand(state)})
+   :baseIntent;
+ })();
+ const sharedCaches={bossProxyCache,horizonCashCache,handIntent:sharedHandIntent};
+ const initial=assessShopShadow(state,{
+  ...options,
+  ...sharedCaches,
+  computeContributions:'none',
+  pregeneratedCandidates:baseCandidates,
+ });
 
  const selectiveSim=runSelectiveShopSimulation(state,initial,{
   ...options.selectiveSim,
@@ -391,9 +547,17 @@ export function assessShopWithSelectiveSim(
    :{}),
  });
  if(!selectiveSim.simByActionId){
+  const finalNoSim=options.computeContributions==='none'
+   ?initial
+   :assessShopShadow(state,{
+     ...options,
+     ...sharedCaches,
+     computeContributions:options.computeContributions??'chosen',
+     pregeneratedCandidates:baseCandidates,
+    });
   return {
-   ...initial,
-   elapsedMs:Number((performance.now()-started).toFixed(2)),
+   ...finalNoSim,
+   elapsedMs:Number((now()-started).toFixed(2)),
    selectiveSim,
   };
  }
@@ -421,14 +585,405 @@ export function assessShopWithSelectiveSim(
   );
  const refined=assessShopShadow(state,{
   ...options,
-  ...proxyCache,
+  ...sharedCaches,
+  computeContributions:options.computeContributions??'chosen',
   simByActionId:selectiveSim.simByActionId,
   ...(useMcRegime?{mcRegime:true}:{}),
   pregeneratedCandidates:pass2Candidates,
  });
  return {
   ...refined,
-  elapsedMs:Number((performance.now()-started).toFixed(2)),
+  elapsedMs:Number((now()-started).toFixed(2)),
   selectiveSim,
+ };
+}
+
+const CARD_OFFER_ACTION_KINDS=new Set([
+ 'buy_joker','swap_joker','buy_playing_card','buy_use_planet','buy_use_tarot','buy_consumable',
+]);
+
+export interface SubsetShopRetryOptions {
+ maxCandidates:number;
+ samples:8|16|32|64|128;
+ budgetMs:number;
+ isFastMc:boolean;
+ prevState?:GameStateV02|undefined;
+ fastMcCache?:Map<string,unknown>|undefined;
+ now?:(()=>number)|undefined;
+}
+
+function offerContentSignature(offer:{
+ offerId:string;
+ catalogId:string;
+ kind:string;
+ price:unknown;
+ edition:unknown;
+ stickers:unknown;
+ couponed?:boolean|undefined;
+ counters?:unknown;
+ card?:unknown;
+}):string {
+ return JSON.stringify([
+  offer.offerId,
+  offer.catalogId,
+  offer.kind,
+  offer.price,
+  offer.edition,
+  offer.stickers,
+  Boolean(offer.couponed),
+  offer.counters??null,
+  offer.card??null,
+ ]);
+}
+
+/** Pure subset-offer retry evaluator unified from `advice.mjs`:
+ * removes excluded card offers, validates surviving offer payloads against `prevState`,
+ * reuses prior MC simulations, simulates only newly promoted top-K
+ * candidates within remaining budget, keeps `skippedCandidates` strictly disjoint from `simulatedActionIds`,
+ * and finalizes ranking + Spanish reason consistently with `assessShopWithSelectiveSim`.
+ * Returns `null` if a full re-evaluation is required. */
+export function evaluateSubsetShopRetry(
+ prev:SelectiveShopAssessment,
+ currentState:GameStateV02,
+ shadowOptions:ShadowShopOptions,
+ retryOptions:SubsetShopRetryOptions,
+):SelectiveShopAssessment|null {
+ const now=retryOptions.now??(()=>performance.now());
+ const curShop=currentState.observed.shop.status==='known'?currentState.observed.shop.value:null;
+ if(!curShop)return null;
+ if(retryOptions.prevState){
+  const prevState=retryOptions.prevState;
+  const prevShop=prevState.observed.shop.status==='known'?prevState.observed.shop.value:null;
+  if(!prevShop||prevState.runId!==currentState.runId||prevShop.shopId!==curShop.shopId)return null;
+  const prevById=new Map(prevShop.cardOffers.map(o=>[o.offerId,offerContentSignature(o)]));
+  for(const offer of curShop.cardOffers){
+   const prevSig=prevById.get(offer.offerId);
+   if(prevSig===undefined||prevSig!==offerContentSignature(offer))return null;
+  }
+ }
+ const curCardOfferIds=new Set(curShop.cardOffers.map(c=>c.offerId));
+ const filteredRanked=prev.ranked.filter(entry=>{
+  const act=entry.candidate.action;
+  if(!CARD_OFFER_ACTION_KINDS.has(act.kind))return true;
+  return Boolean(act.offerId&&curCardOfferIds.has(act.offerId));
+ });
+ if(filteredRanked.length===0)return null;
+
+ const prevSimulatedSet=new Set(prev.selectiveSim.simulatedActionIds);
+ const remainingDetAll=filteredRanked.filter(r=>r.candidate.action.kind!=='hold'&&!r.candidate.action.revealsHiddenInfo);
+ const remainingTopDet=remainingDetAll.slice(0,retryOptions.maxCandidates);
+ const deltaToSim=prev.selectiveSim.triggered
+  ?remainingTopDet.filter(r=>!prevSimulatedSet.has(r.candidate.action.actionId))
+  :[];
+
+ const filteredIds=new Set(filteredRanked.map(r=>r.candidate.action.actionId));
+ const reusedSimulatedIds=prev.selectiveSim.simulatedActionIds.filter(id=>filteredIds.has(id));
+
+ const buildDisjointSkipped=(
+  simulatedSet:ReadonlySet<string>,
+  extraSkipped:readonly SkippedSimCandidate[]=[],
+ ):SkippedSimCandidate[]=>{
+  const seen=new Set<string>();
+  const out:SkippedSimCandidate[]=[];
+  const pushUnique=(entry:SkippedSimCandidate)=>{
+   if(simulatedSet.has(entry.actionId)||seen.has(entry.actionId))return;
+   seen.add(entry.actionId);
+   out.push(entry);
+  };
+  for(const r of filteredRanked){
+   if(r.candidate.action.revealsHiddenInfo){
+    pushUnique({actionId:r.candidate.action.actionId,kind:r.candidate.action.kind,reason:'reveal'});
+   }
+  }
+  for(const r of remainingDetAll.slice(retryOptions.maxCandidates)){
+   pushUnique({actionId:r.candidate.action.actionId,kind:r.candidate.action.kind,reason:'cutoff'});
+  }
+  for(const ex of extraSkipped)pushUnique(ex);
+  return out;
+ };
+
+ if(deltaToSim.length===0){
+  const model=shadowOptions.model??UTILITY_MODEL_V2_0_SEED;
+  const holdScored=filteredRanked.find(r=>r.candidate.action.kind==='hold')??filteredRanked[0]!;
+  const objective=shadowOptions.objective;
+  const reserve=objective?.purchaseReserve;
+  const fitsObjective=(item:ScoredShadowCandidate)=>{
+   if(objective?.need==='save')return false;
+   if(reserve===undefined)return true;
+   const act=item.candidate.action;
+   if(act.price===0||(item.candidate.immediateNetCashGain??-1)>=0)return true;
+   return act.moneyAfter===null||act.moneyAfter>=reserve;
+  };
+  const bestNonHold=filteredRanked.find(r=>r.candidate.action.kind!=='hold'&&fitsObjective(r));
+  const holdThreshold=model.regimes[prev.regime]?.holdThreshold??0.25;
+  const chosen=bestNonHold&&bestNonHold.marginOverHold>=holdThreshold?bestNonHold:holdScored;
+  if(chosen.topContributions.length===0){
+   chosen.topContributions=topPositiveContributions(chosen.features,holdScored.features,model);
+  }
+  const mergedSim=prev.selectiveSim.simByActionId
+   ?new Map([...prev.selectiveSim.simByActionId.entries()].filter(([k])=>filteredIds.has(k)))
+   :undefined;
+  const chosenSim=mergedSim?.get(chosen.candidate.action.actionId);
+  const baseInterestCapReserve=effectiveInterestReserve(currentState)??25;
+  const tacticalReserve=reserve??computeTacticalCashReserve(currentState,prev.baseProxy,prev.regime,chosenSim,{
+   calibrated:shadowOptions.calibrated,
+   mcRegime:shadowOptions.mcRegime,
+   shop2B:shadowOptions.shop2B,
+   deltaLogBoss:chosen.features.values.deltaProxyLogBoss,
+  });
+  const chosenReason=objective?.need==='save'&&chosen.candidate.action.kind==='hold'
+   ?`Plan activo de ahorro: conserva ${chosen.candidate.action.moneyAfter??0} para una compra posterior.`
+   :buildSpanishReason(chosen,prev.regime,prev.baseProxy,chosenSim,{baseInterestCapReserve,tacticalReserve});
+  const reusedSet=new Set(reusedSimulatedIds);
+  const nextSkipped=buildDisjointSkipped(reusedSet);
+  return {
+   ...prev,
+   ranked:filteredRanked,
+   selectedAction:chosen.candidate.action,
+   shop:toShopRecommendation(chosen,chosenReason),
+   elapsedMs:0,
+   selectiveSim:{
+    ...prev.selectiveSim,
+    simByActionId:mergedSim,
+    simulatedActionIds:reusedSimulatedIds,
+    reusedSimulatedActionIds:reusedSimulatedIds,
+    newlySimulatedActionIds:[],
+    skippedCandidates:nextSkipped,
+    elapsedMs:0,
+    budgetExhausted:false,
+   },
+  };
+ }
+
+ if(!retryOptions.isFastMc||!prev.selectiveSim.simByActionId||prev.selectiveSim.baseWinRate===null){
+  return null;
+ }
+
+ const deltaStarted=now();
+ const deltaDeadline=deltaStarted+Math.max(0,retryOptions.budgetMs);
+ const fastMcCache=retryOptions.fastMcCache as Map<string,EvaluatedSim>|undefined;
+ const scenarioSel=selectSelectiveSimScenario(currentState,prev.baseProxy,{shop2B:shadowOptions.shop2B});
+ const bindingBoss=scenarioSel.bindingBoss;
+
+ const mergedSim=new Map<string,SimulationSignal>();
+ for(const [k,v] of prev.selectiveSim.simByActionId.entries()){
+  if(filteredIds.has(k))mergedSim.set(k,v);
+ }
+ const nextSimulatedIds=[...reusedSimulatedIds];
+ const newlySimulatedIds:string[]=[];
+ const extraSkipped:SkippedSimCandidate[]=[];
+ let deltaBudgetExhausted=false;
+
+ for(const entry of deltaToSim){
+  const candState=entry.candidate.projectedState;
+  const evalState=bindingBoss
+   ?(bossScenario(candState,entry.candidate.boughtJokerCatalogId==='luchador')??candState)
+   :candState;
+  const evaluated=evaluateFastMcWithCache(evalState,{
+   samples:retryOptions.samples,
+   deadlineMs:deltaDeadline,
+   strictObservedCounters:shadowOptions.strictObservedCounters,
+   shop2B:shadowOptions.shop2B,
+   fastMcCache,
+   now,
+  });
+  if(evaluated){
+   mergedSim.set(entry.candidate.action.actionId,{
+    baseWinRate:prev.selectiveSim.baseWinRate,
+    candidateWinRate:evaluated.winRate,
+    candidateSpareHandRate:evaluated.spareHandRate,
+    scenario:evaluated.scenario,
+    samples:evaluated.samples,
+    winCount:evaluated.winCount,
+    ...(evaluated.relativeDeficit!==undefined?{relativeDeficit:evaluated.relativeDeficit}:{}),
+    ...(evaluated.quantiles!==undefined?{quantiles:evaluated.quantiles}:{}),
+    ...(evaluated.handsPerRound!==undefined?{handsPerRound:evaluated.handsPerRound}:{}),
+    provenance:'simulated',
+   });
+   nextSimulatedIds.push(entry.candidate.action.actionId);
+   newlySimulatedIds.push(entry.candidate.action.actionId);
+  } else {
+   const hitBudget=now()>=deltaDeadline;
+   if(hitBudget)deltaBudgetExhausted=true;
+   extraSkipped.push({
+    actionId:entry.candidate.action.actionId,
+    kind:entry.candidate.action.kind,
+    reason:hitBudget?'budget':'error',
+   });
+  }
+ }
+
+ const nextSimulatedSet=new Set(nextSimulatedIds);
+ const nextSkipped=buildDisjointSkipped(nextSimulatedSet,extraSkipped);
+ const rescored=assessShopShadow(currentState,{
+  ...shadowOptions,
+  computeContributions:shadowOptions.computeContributions??'chosen',
+  simByActionId:mergedSim,
+  pregeneratedCandidates:filteredRanked.map(r=>r.candidate),
+ });
+ const deltaElapsed=Number((now()-deltaStarted).toFixed(2));
+ return {
+  ...rescored,
+  elapsedMs:deltaElapsed,
+  selectiveSim:{
+   ...prev.selectiveSim,
+   simByActionId:mergedSim,
+   simulatedActionIds:nextSimulatedIds,
+   reusedSimulatedActionIds:reusedSimulatedIds,
+   newlySimulatedActionIds:newlySimulatedIds,
+   elapsedMs:deltaElapsed,
+   budgetExhausted:deltaBudgetExhausted,
+   skippedCandidates:nextSkipped,
+   nextScenario:scenarioSel.next,
+   visibleBossScenario:scenarioSel.visibleBoss,
+   distance:scenarioSel.distance,
+   scenarioReason:scenarioSel.scenarioReason,
+  },
+ };
+}
+
+export interface AuditTraceCandidateDetail {
+ actionId:string;
+ kind:string;
+ rank:number;
+ marginOverHold:number;
+ provenance:SimulationProvenance;
+ hasOwnMC:boolean;
+ targetChips:number|null;
+ samples:number|null;
+ winCount:number|null;
+ relativeDeficit:number|null;
+ quantiles:SimulationQuantiles|null;
+ spareHandRate:number|null;
+ topContributions:FeatureContribution[];
+}
+
+export interface AuditTraceCompactCandidate {
+ actionId:string;
+ kind:string;
+ rank:number;
+ marginOverHold:number;
+ skipReason:SkippedSimCandidateReason|null;
+}
+
+export interface DecisionAuditTrace {
+ schemaVersion:'b2.1-trace-v1';
+ next:SimulationScenarioMeta|null;
+ visibleBoss:SimulationScenarioMeta|null;
+ evaluated:SimulationScenarioMeta|null;
+ distance:number|null;
+ scenarioReason:SelectiveSimScenarioReason;
+ selectedActionId:string;
+ regime:ShadowShopAssessment['regime'];
+ regimeMix:{survival:number;growth:number;endgame:number};
+ holdThreshold:number;
+ marginBeforeThreshold:number;
+ passedThreshold:boolean;
+ moneyBefore:number|null;
+ moneyAfter:number|null;
+ tacticalReserve:number;
+ interestCapReserve:number|null;
+ interestLost:number;
+ elapsedMs:number;
+ simElapsedMs:number;
+ detailedCandidates:AuditTraceCandidateDetail[];
+ otherCandidates:AuditTraceCompactCandidate[];
+}
+
+/** On-demand detailed decision audit trace (kept strictly off the normal hot path unless requested). */
+export function buildDecisionAuditTrace(
+ state:GameStateV02,
+ assessment:SelectiveShopAssessment,
+ options:{
+  model?:ShadowShopOptions['model'];
+  calibrated?:boolean|undefined;
+  mcRegime?:boolean|undefined;
+  shop2B?:boolean|undefined;
+ }={},
+):DecisionAuditTrace {
+ const model=options.model??UTILITY_MODEL_V2_0_SEED;
+ const holdThreshold=model.regimes[assessment.regime].holdThreshold;
+ const holdEntry=assessment.ranked.find(r=>r.candidate.action.kind==='hold')??assessment.ranked[0]!;
+ const chosenEntry=assessment.ranked.find(r=>r.candidate.action.actionId===assessment.selectedAction.actionId)??holdEntry;
+ const bestAlt=assessment.ranked.find(r=>r.candidate.action.kind!=='hold')??null;
+ const simMap=assessment.selectiveSim.simByActionId;
+ const simulatedSet=new Set(assessment.selectiveSim.simulatedActionIds);
+ const skipById=new Map(assessment.selectiveSim.skippedCandidates.map(s=>[s.actionId,s.reason]));
+
+ const detailIds=new Set<string>(['hold',chosenEntry.candidate.action.actionId,...simulatedSet]);
+ if(bestAlt)detailIds.add(bestAlt.candidate.action.actionId);
+
+ const detailedCandidates:AuditTraceCandidateDetail[]=[];
+ const otherCandidates:AuditTraceCompactCandidate[]=[];
+ for(let i=0;i<assessment.ranked.length;i++){
+  const item=assessment.ranked[i]!;
+  const act=item.candidate.action;
+  if(detailIds.has(act.actionId)){
+   const sig=simMap?.get(act.actionId);
+   const provenance:SimulationProvenance=sig?.provenance??'unavailable';
+   const hasOwnMC=provenance==='simulated';
+   const contribs=item.topContributions.length>0||act.kind==='hold'
+    ?item.topContributions
+    :topPositiveContributions(item.features,holdEntry.features,model);
+   detailedCandidates.push({
+    actionId:act.actionId,
+    kind:act.kind,
+    rank:i+1,
+    marginOverHold:item.marginOverHold,
+    provenance,
+    hasOwnMC,
+    targetChips:sig?.scenario?.targetChips??null,
+    samples:sig?.samples??null,
+    winCount:sig?.winCount??null,
+    relativeDeficit:sig?.relativeDeficit??null,
+    quantiles:sig?.quantiles??null,
+    spareHandRate:sig?.candidateSpareHandRate??null,
+    topContributions:contribs.slice(0,8),
+   });
+  } else {
+   otherCandidates.push({
+    actionId:act.actionId,
+    kind:act.kind,
+    rank:i+1,
+    marginOverHold:item.marginOverHold,
+    skipReason:skipById.get(act.actionId)??null,
+   });
+  }
+ }
+
+ const moneyBefore=state.observed.money.status==='known'?state.observed.money.value:null;
+ const chosenSim=simMap?.get(chosenEntry.candidate.action.actionId);
+ const tacticalReserve=computeTacticalCashReserve(state,assessment.baseProxy,assessment.regime,chosenSim,{
+  calibrated:options.calibrated??true,
+  mcRegime:options.mcRegime??true,
+  shop2B:options.shop2B??true,
+  deltaLogBoss:chosenEntry.features.values.deltaProxyLogBoss,
+ });
+ return {
+  schemaVersion:'b2.1-trace-v1',
+  next:assessment.selectiveSim.nextScenario??extractScenarioMeta(state),
+  visibleBoss:assessment.selectiveSim.visibleBossScenario??null,
+  evaluated:assessment.selectiveSim.scenario,
+  distance:assessment.selectiveSim.distance??null,
+  scenarioReason:assessment.selectiveSim.scenarioReason??'next_blind',
+  selectedActionId:assessment.selectedAction.actionId,
+  regime:assessment.regime,
+  regimeMix:{
+   survival:assessment.regime==='survival'?1:0,
+   growth:assessment.regime==='growth'?1:0,
+   endgame:assessment.regime==='endgame'?1:0,
+  },
+  holdThreshold,
+  marginBeforeThreshold:bestAlt?bestAlt.marginOverHold:0,
+  passedThreshold:Boolean(bestAlt&&bestAlt.marginOverHold>=holdThreshold&&chosenEntry.candidate.action.kind!=='hold'),
+  moneyBefore,
+  moneyAfter:chosenEntry.candidate.action.moneyAfter,
+  tacticalReserve,
+  interestCapReserve:effectiveInterestReserve(state),
+  interestLost:chosenEntry.candidate.action.interestLost,
+  elapsedMs:assessment.elapsedMs,
+  simElapsedMs:assessment.selectiveSim.elapsedMs,
+  detailedCandidates,
+  otherCandidates,
  };
 }

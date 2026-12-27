@@ -288,6 +288,45 @@ export function inspectRunJournal(runDir, options = {}) {
   const pendingPlays = new Map();
   const scoreMismatches = [];
   let sessionSeed = '?';
+  let lastShopExit = null; // { scenario, baseWinRate }
+  let skipsSinceShopExit = 0;
+  let lastScenarioAlignment = 'unknown'; // 'alignedDirect' | 'alignedAfterSkip' | 'different' | 'unknown'
+  let lastAlignedShopFastMcWin = null;
+
+  const normalizeBlindKindFromVisible = vis => {
+    const blinds = vis?.blinds ?? {};
+    for (const k of ['small', 'big', 'boss']) {
+      if (['SELECT', 'CURRENT'].includes(blinds[k]?.status)) {
+        return {
+          blindKind: k,
+          ante: Number.isSafeInteger(vis?.ante_num) ? vis.ante_num : null,
+          targetChips: Number.isFinite(blinds[k]?.score) ? blinds[k].score : null,
+        };
+      }
+    }
+    return null;
+  };
+
+  const classifyScenarioAlignment = (simScenario, selectedBlind, skips) => {
+    if (
+      !simScenario
+      || !selectedBlind
+      || simScenario.blindKind === 'unknown'
+      || simScenario.ante === null
+      || selectedBlind.ante === null
+      || simScenario.targetChips === null
+      || selectedBlind.targetChips === null
+    ) {
+      return 'unknown';
+    }
+    const sameKind = simScenario.blindKind === selectedBlind.blindKind;
+    const sameAnte = simScenario.ante === selectedBlind.ante;
+    const sameTarget = simScenario.targetChips === selectedBlind.targetChips;
+    if (sameKind && sameAnte && sameTarget) {
+      return skips === 0 ? 'alignedDirect' : 'alignedAfterSkip';
+    }
+    return 'different';
+  };
 
   for (const line of readFileSync(journalPath, 'utf8').split(/\r?\n/u)) {
     if (!line) continue;
@@ -307,7 +346,23 @@ export function inspectRunJournal(runDir, options = {}) {
       }
       const wr = row.shadow?.selectiveSim?.baseWinRate;
       if (Number.isFinite(wr)) lastShopFastMcWin = wr;
+      if (row.executedAction?.method === 'next_round') {
+        lastShopExit = {
+          scenario: row.shadow?.selectiveSim?.scenario ?? null,
+          baseWinRate: Number.isFinite(wr) ? wr : null,
+        };
+        skipsSinceShopExit = 0;
+      }
     } else if (row.type === 'intent' && row.visible) {
+      if (row.decision?.method === 'skip') {
+        skipsSinceShopExit++;
+      } else if (row.decision?.method === 'select' && lastShopExit) {
+        const selectedBlind = normalizeBlindKindFromVisible(row.visible);
+        lastScenarioAlignment = classifyScenarioAlignment(lastShopExit.scenario, selectedBlind, skipsSinceShopExit);
+        lastAlignedShopFastMcWin = lastShopExit.baseWinRate;
+        lastShopExit = null;
+        skipsSinceShopExit = 0;
+      }
       if (row.decision?.method === 'sell') {
         soldRounds.add(`${row.visible.ante_num}:${row.visible.round_num}`);
       } else if (row.decision?.method === 'play' && row.id !== undefined) {
@@ -342,6 +397,8 @@ export function inspectRunJournal(runDir, options = {}) {
     sawTrueWin,
     lastVisible,
     lastShopFastMcWin,
+    lastScenarioAlignment,
+    lastAlignedShopFastMcWin,
     lastKnownJokers,
     lastKnownJokerLimit,
     soldInFatalBlind,
@@ -385,6 +442,10 @@ export function reconcileRunOutcome(run, journalInfo = null) {
   const lastFastMcWin = Number.isFinite(journalInfo?.lastShopFastMcWin)
     ? journalInfo.lastShopFastMcWin
     : (Number.isFinite(run.lastFastMcWin) ? run.lastFastMcWin : null);
+  const scenarioAlignment = journalInfo?.lastScenarioAlignment ?? run.scenarioAlignment ?? 'unknown';
+  const alignedFastMcWin = Number.isFinite(journalInfo?.lastAlignedShopFastMcWin)
+    ? journalInfo.lastAlignedShopFastMcWin
+    : (Number.isFinite(run.alignedFastMcWin) ? run.alignedFastMcWin : lastFastMcWin);
   const soldInFatalBlind = Boolean(journalInfo?.soldInFatalBlind ?? run.soldInFatalBlind ?? false);
   const scoreMismatches = Array.isArray(journalInfo?.scoreMismatches)
     ? journalInfo.scoreMismatches.map(m => ({ ...m, seed: run.seed ?? m.seed }))
@@ -403,6 +464,8 @@ export function reconcileRunOutcome(run, journalInfo = null) {
     }
   }
 
+  const gapDirect = outcome === 'lost' && scenarioAlignment === 'alignedDirect' && alignedFastMcWin !== null && alignedFastMcWin >= 0.70;
+
   return {
     ...run,
     outcome,
@@ -414,6 +477,8 @@ export function reconcileRunOutcome(run, journalInfo = null) {
     jokerLimit,
     ...(fatalBlindName !== null ? { fatalBlindName } : {}),
     ...(lastFastMcWin !== null ? { lastFastMcWin } : {}),
+    scenarioAlignment,
+    gapDirect,
     ...(soldInFatalBlind ? { soldInFatalBlind: true } : {}),
     ...(scoreMismatches.length ? { scoreMismatches } : {}),
     ...(finalState !== null ? { finalState } : {}),
@@ -792,6 +857,8 @@ export function classifyDefeat(run) {
     jokerLimit,
     xMultCount,
     lastFastMcWin,
+    scenarioAlignment: run.scenarioAlignment ?? 'unknown',
+    gapDirect: Boolean(run.gapDirect),
     tags,
   };
 }

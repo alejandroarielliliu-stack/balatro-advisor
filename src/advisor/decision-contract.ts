@@ -4,6 +4,29 @@ import type {GameStateV02} from '../state/model.js';
  * advisor modules and offline decision-bank / training / competition tools. */
 export const DECISION_CONTRACT_VERSION = 'decision-contract-1' as const;
 export const FEATURE_SCHEMA_VERSION = 'features-1' as const;
+export type FeatureExtractorVersion = 'features-1' | 'features-b2-1';
+export type ShopManifestSchemaVersion = 'b1.1-manifest-v1' | 'b2.1-trace-v1';
+
+/** Independent opt-in switches for Bloque 2 (all default to false on utility-2.1-mc). */
+export interface B2FeatureFlags {
+ readonly traceV2: boolean;
+ readonly nextBlindScenario: boolean;
+ readonly continuousDeficit: boolean;
+ readonly swapOpportunityCost: boolean;
+ readonly cashOnce: boolean;
+ readonly revealContinuation: boolean;
+ readonly btRecalibrated: boolean;
+}
+
+export const DEFAULT_B2_FEATURE_FLAGS: Readonly<B2FeatureFlags> = Object.freeze({
+ traceV2: false,
+ nextBlindScenario: false,
+ continuousDeficit: false,
+ swapOpportunityCost: false,
+ cashOnce: false,
+ revealContinuation: false,
+ btRecalibrated: false,
+});
 
 export type DecisionPhase = 'shop' | 'blind_select';
 export type DatasetSplit = 'train' | 'dev' | 'val' | 'exam';

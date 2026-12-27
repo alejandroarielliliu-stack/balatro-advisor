@@ -72,6 +72,7 @@ export const MANIFEST_DEPENDENCY_PATHS = Object.freeze([
   'dist/src/advisor/candidate-generator.js',
   'dist/src/advisor/boss-scenario.js',
   'dist/src/advisor/hand-intent.js',
+  'dist/src/advisor/decision-contract.js',
   'dist/src/advisor/shop-policy-profile.js',
   'dist/src/advisor/pack-ev.js',
   'dist/src/advisor/partial-score-proxy.js',
@@ -1200,6 +1201,10 @@ async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stake, outD
     stake,
     policy: advisor.policy ?? null,
     phaseA: advisor.phaseA ?? null,
+    ...(advisor.policyProfile ? {
+      extractorVersion: advisor.policyProfile.extractorVersion,
+      b2Flags: advisor.policyProfile.b2Flags,
+    } : {}),
     epsilon: advisor.epsilon ?? 0,
     exploreMode: advisor.exploreMode ?? 'none',
     maxActions,
@@ -1456,6 +1461,7 @@ async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stake, outD
           action: blocked.action, proposedAction: blocked.action, blockedBy,
           ...(releaseReason ? { releaseReason } : {}),
           ...(trayRelease ? { trayRelease } : {}),
+          ...(blocked.advice?.shadow ? { shadow: blocked.advice.shadow } : {}),
           executedAction: null,
           title: blocked.advice?.shop?.title, reason: blocked.advice?.shop?.reason,
           elapsedMs: blocked.elapsedMs, mapped: null });
@@ -1733,8 +1739,15 @@ async function main() {
   const maxActions = values['max-actions'] ? Number(values['max-actions']) : 600;
   mkdirSync(outDir, { recursive: true });
   const cfgPath = resolve(outDir, 'sweep-config.json');
+  const batchProfile = values.policy === 'shadow-2.2-dp'
+    ? null
+    : resolveShopPolicyProfile({ policy: values.policy, phaseA: values.phaseA, consumer: 'sweep' });
   const effectiveConfig = {
     deck, stake, policy: values.policy,
+    ...(batchProfile ? {
+      extractorVersion: batchProfile.extractorVersion,
+      b2Flags: batchProfile.b2Flags,
+    } : {}),
     ...(values.dpMarginTau !== undefined ? { dpMarginTau: values.dpMarginTau } : {}),
     ...(values.dpStochasticM !== undefined ? { dpStochasticM: values.dpStochasticM } : {}),
     epsilon: values.epsilon, exploreMode: values.exploreMode, phaseA: values.phaseA, maxActions,

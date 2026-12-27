@@ -50,7 +50,7 @@ export type {ShopRecommendation} from './shop-fallback.js';
 
 export const RUN_DIAGNOSIS_POLICY='run-diagnosis-1.9';
 export const LEGACY_UTILITY_SHOP_POLICY_VERSION='utility-2.1-bt';
-export type ShopDiagnosisEngine='utility-2.1-mc'|'utility-2.1-bt'|'legacy-1.9';
+export type ShopDiagnosisEngine='utility-2.1-mc'|'utility-b2-dev'|'utility-2.1-bt'|'legacy-1.9';
 export const ACTIVE_SHOP_ENGINE:ShopDiagnosisEngine='utility-2.1-mc';
 export const ACTIVE_SHOP_POLICY_VERSION='utility-2.1-mc';
 export type RunPriority='survival'|'consistency'|'economy'|'scaling'|'optimization';
