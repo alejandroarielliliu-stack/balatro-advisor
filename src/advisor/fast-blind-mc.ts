@@ -882,13 +882,12 @@ function scorePlay(
      break;
    }
   }
-  if(!own.disabled){
-   if(own.ed===ED_POLY)mult*=1.5;
-   if(own.rarity===2){
-    for(let bi=0;bi<nJokers;bi++){
-     const bei=effIdx[bi]??-1;
-     if(bei>=0&&jokers[bei]!.id==='baseball')mult*=1.5;
-    }
+  if(!own.disabled&&own.ed===ED_POLY)mult*=1.5;
+  // B2.1a (SLYYLEGV): Baseball Card triggers X1.5 on each Uncommon joker slot even if that joker is debuffed.
+  if(own.rarity===2){
+   for(let bi=0;bi<nJokers;bi++){
+    const bei=effIdx[bi]??-1;
+    if(bei>=0&&jokers[bei]!.id==='baseball')mult*=1.5;
    }
   }
  }
@@ -1251,10 +1250,13 @@ export function estimateFastBlindMc(
 
   let score=0;
   let guard=0;
+  // Crimson Heart disables one random joker per hand played; discards preserve the currently disabled joker.
+  let crimsonNeedsRoll=cfg.boss==='crimson_heart'&&rt.jokers.length>0;
   while(rt.handsLeft>0&&score<cfg.target&&hand.length>0&&guard++<16){
-   if(cfg.boss==='crimson_heart'&&rt.jokers.length>0){
+   if(crimsonNeedsRoll){
     for(const j of rt.jokers)j.disabled=false;
     rt.jokers[Math.floor(rng()*rt.jokers.length)]!.disabled=true;
+    crimsonNeedsRoll=false;
    }
 
    const forcedCard=cfg.boss==='cerulean_bell'&&hand.length>0
@@ -1365,6 +1367,7 @@ export function estimateFastBlindMc(
     });
    }
    rt.handsLeft--;
+   if(cfg.boss==='crimson_heart'&&rt.jokers.length>0)crimsonNeedsRoll=true;
 
    const hIdx=outcome.handIdx;
    rt.playedHandsMask|=(1<<hIdx);

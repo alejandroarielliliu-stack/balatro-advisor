@@ -221,6 +221,12 @@ function encodeJokerTuple(
   const disabled = joker.debuffed ? 1 : 0;
   const sellValue = joker.sellValue ?? 0;
 
+  // B2.1a (SLYYLEGV): Baseball Card triggers X1.5 on debuffed Uncommon jokers at their exact slot
+  // without activating their own ability or edition. Encode as verified rarity-2 no-op (ID 8, base edition, enabled).
+  if (disabled && ALL_JOKER_FACTS[idStr]?.rarity === 2) {
+    return [PASSIVE_NOOP_BY_RARITY[2]!, 0, 0, 0, sellValue];
+  }
+
   const efId = EFHIII_JOKER_IDS[idStr];
   if (efId === undefined) {
     const fact = ALL_JOKER_FACTS[idStr];
@@ -712,14 +718,15 @@ function scoreWithVisibleFallback(
     let addMult = 0;
     let xMult = 1;
     let moneyGain = 0;
-    if (slot.debuffed || !slot.own) return { addChips, addMult, xMult, moneyGain };
+    if (!slot.own) return { addChips, addMult, xMult, moneyGain };
 
-    const ed = slot.own.edition ?? 'base';
-    if (ed === 'foil') addChips += 50;
-    else if (ed === 'holographic') addMult += 10;
+    if (!slot.debuffed) {
+      const ed = slot.own.edition ?? 'base';
+      if (ed === 'foil') addChips += 50;
+      else if (ed === 'holographic') addMult += 10;
 
-    const eff = slot.effect;
-    if (eff) {
+      const eff = slot.effect;
+      if (eff) {
       const k = eff.catalogId;
       const ht = HAND_TYPE_JOKERS[k];
       if (ht) {
@@ -798,9 +805,10 @@ function scoreWithVisibleFallback(
       }
     }
 
-    if (ed === 'polychrome') xMult *= 1.5;
+      if (ed === 'polychrome') xMult *= 1.5;
+    }
 
-    // Baseball Card triggers X1.5 on each Uncommon joker in slot order.
+    // Baseball Card triggers X1.5 on each Uncommon joker in slot order, even if that Uncommon joker is debuffed.
     if (baseballCount > 0) {
       const rarity = ALL_JOKER_FACTS[slot.own.catalogId]?.rarity ?? 0;
       if (rarity === 2) {
@@ -1284,17 +1292,18 @@ export function scoreMouthHighCardRepeatable(input: RoundInput, playedIndices: r
   const emptyJokerSlots = Math.max(0, input.jokerSlots - input.jokers.length);
 
   for (const slot of effectiveSlots) {
-    if (slot.debuffed || !slot.own) continue;
-    const ed = slot.own.edition ?? 'base';
-    if (ed === 'foil') chips += 50;
-    else if (ed === 'holographic') mult += 10;
+    if (!slot.own) continue;
+    if (!slot.debuffed) {
+      const ed = slot.own.edition ?? 'base';
+      if (ed === 'foil') chips += 50;
+      else if (ed === 'holographic') mult += 10;
 
-    const eff = slot.effect;
-    if (eff && !VOLATILE_MOUTH_HIGH_CARD_JOKERS.has(eff.catalogId)) {
-      const k = eff.catalogId;
-      const ht = HAND_TYPE_JOKERS[k];
-      if (ht) {
-        if (CONTAINED_HANDS[ht.need]?.has('high_card')) {
+      const eff = slot.effect;
+      if (eff && !VOLATILE_MOUTH_HIGH_CARD_JOKERS.has(eff.catalogId)) {
+        const k = eff.catalogId;
+        const ht = HAND_TYPE_JOKERS[k];
+        if (ht) {
+          if (CONTAINED_HANDS[ht.need]?.has('high_card')) {
           if (ht.chips) chips += ht.chips;
           if (ht.mult) mult += ht.mult;
           if (ht.xmult) mult *= ht.xmult;
@@ -1344,7 +1353,8 @@ export function scoreMouthHighCardRepeatable(input: RoundInput, playedIndices: r
       }
     }
 
-    if (ed === 'polychrome') mult *= 1.5;
+      if (ed === 'polychrome') mult *= 1.5;
+    }
     if (baseballCount > 0) {
       const rarity = ALL_JOKER_FACTS[slot.own.catalogId]?.rarity ?? 0;
       if (rarity === 2) {
@@ -1419,17 +1429,18 @@ export function estimateMouthOpeningHandScore(
   }
 
   for (const slot of effectiveSlots) {
-    if (slot.debuffed || !slot.own) continue;
-    const ed = slot.own.edition ?? 'base';
-    if (ed === 'foil') chips += 50;
-    else if (ed === 'holographic') mult += 10;
+    if (!slot.own) continue;
+    if (!slot.debuffed) {
+      const ed = slot.own.edition ?? 'base';
+      if (ed === 'foil') chips += 50;
+      else if (ed === 'holographic') mult += 10;
 
-    const eff = slot.effect;
-    if (eff && !VOLATILE_MOUTH_HIGH_CARD_JOKERS.has(eff.catalogId)) {
-      const k = eff.catalogId;
-      const ht = HAND_TYPE_JOKERS[k];
-      if (ht) {
-        if (CONTAINED_HANDS[ht.need]?.has(handId)) {
+      const eff = slot.effect;
+      if (eff && !VOLATILE_MOUTH_HIGH_CARD_JOKERS.has(eff.catalogId)) {
+        const k = eff.catalogId;
+        const ht = HAND_TYPE_JOKERS[k];
+        if (ht) {
+          if (CONTAINED_HANDS[ht.need]?.has(handId)) {
           if (ht.chips) chips += ht.chips;
           if (ht.mult) mult += ht.mult;
           if (ht.xmult) mult *= ht.xmult;
@@ -1473,7 +1484,8 @@ export function estimateMouthOpeningHandScore(
       }
     }
 
-    if (ed === 'polychrome') mult *= 1.5;
+      if (ed === 'polychrome') mult *= 1.5;
+    }
     if (baseballCount > 0) {
       const rarity = ALL_JOKER_FACTS[slot.own.catalogId]?.rarity ?? 0;
       if (rarity === 2) {
