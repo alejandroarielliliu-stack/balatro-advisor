@@ -1,5 +1,5 @@
 import {shopDeckHygiene} from './deck-hygiene.js';
-import {bossScenario} from './boss-scenario.js';
+import {bossScenario,canSellLuchador,computeBossDistance} from './boss-scenario.js';
 import type {GameStateV02} from '../state/model.js';
 import {generateShopCandidates} from './candidate-generator.js';
 import type {GeneratedShopCandidate} from './candidate-generator.js';
@@ -256,6 +256,10 @@ export interface ShadowShopOptions {
  shopCal2B?:boolean|undefined;
  /** Bloque 2B (`A2-2b`): opt-in analytical shop improvements. Defaults to `false` (A0/A1/A2/A2-cal zero drift). */
  shop2B?:boolean|undefined;
+ /** PR B2.2: single immediate-blind MC scenario + boss-distance discount and Luchador no-double-count lock. */
+ nextBlindScenario?:boolean|undefined;
+ /** PR B2.2 ablation switch: discount boss proxy terms by `1/(1+d)` and zero `*Boss` at `d=0` (defaults to `nextBlindScenario`). */
+ bossDistanceDiscount?:boolean|undefined;
  /** Shared only between the two ranking passes of one shop assessment. */
  bossProxyCache?:WeakMap<GameStateV02,PartialScoreProxyEstimate>|undefined;
  /** Shared 3-round horizon cash cache per immutable GameStateV02 across ranking passes. */
@@ -295,9 +299,20 @@ export function assessShopShadow(
  const strictObservedCounters=Boolean(options.strictObservedCounters);
  const shopCal2B=Boolean(options.shopCal2B);
  const shop2B=options.shop2B===true;
+ const nextBlindScenario=options.nextBlindScenario===true;
+ const applyBossDistance=options.bossDistanceDiscount??nextBlindScenario;
+ const bossDist=(nextBlindScenario||applyBossDistance)?computeBossDistance(state):undefined;
+ const baseAlreadyCanSellLuchador=nextBlindScenario?canSellLuchador(state):false;
+ const manualReserve=objective?.purchaseReserve;
  const simSurvivalCutoff=mcRegime?0.65:0.85;
- const proxyOpts=(calibrated||strictObservedCounters||shopCal2B||shop2B)
-  ?{...(calibrated?{calibrated:true}:{}),...(strictObservedCounters?{strictObservedCounters:true}:{}),...(shopCal2B?{shopCal2B:true}:{}),...(shop2B?{shop2B:true}:{})}
+ const proxyOpts=(calibrated||strictObservedCounters||shopCal2B||shop2B||nextBlindScenario)
+  ?{
+    ...(calibrated?{calibrated:true}:{}),
+    ...(strictObservedCounters?{strictObservedCounters:true}:{}),
+    ...(shopCal2B?{shopCal2B:true}:{}),
+    ...(shop2B?{shop2B:true}:{}),
+    ...(nextBlindScenario?{nextBlindScenario:true}:{}),
+   }
   :undefined;
  const cachedProxy=(projected:GameStateV02)=>{
   const cache=options.bossProxyCache;
@@ -340,8 +355,20 @@ export function assessShopShadow(
  const extracted=eligible.map(candidate=>{
   let luchadorGain:number|undefined;
   const afterProxy=options.bossProxyCache&&candidate.action.kind!=='hold'?cachedProxy(candidate.projectedState):undefined;
-  if(shop2B&&candidate.boughtJokerCatalogId==='luchador'&&baseProxy.logScoreToBoss<0){
-   const disabled=bossScenario(candidate.projectedState,true);
+  const candSim=options.simByActionId?.get(candidate.action.actionId);
+  const mcSimulatedLuchador=Boolean(
+   nextBlindScenario
+   &&bossDist?.distance===0
+   &&candSim?.provenance==='simulated'
+   &&candSim.legalIntervention==='luchador_boss_disable',
+  );
+  const allowLuchadorProxy=shop2B
+   &&!mcSimulatedLuchador
+   &&candidate.boughtJokerCatalogId==='luchador'
+   &&baseProxy.logScoreToBoss<0
+   &&(!nextBlindScenario||(!baseAlreadyCanSellLuchador&&Boolean(bossDist?.hasSameAnteBoss)));
+  if(allowLuchadorProxy){
+   const disabled=bossScenario(candidate.projectedState,true,nextBlindScenario);
    if(disabled){
     const rescued=estimatePartialRunScore(disabled,proxyOpts);
     const confidence=(margin:number)=>1/(1+Math.exp(-6*margin));
@@ -361,12 +388,20 @@ export function assessShopShadow(
    ...(strictObservedCounters?{strictObservedCounters:true}:{}),
    ...(shopCal2B?{shopCal2B:true}:{}),
    ...(shop2B?{shop2B:true,luchadorGain}:{}),
+   ...(nextBlindScenario?{nextBlindScenario:true}:{}),
+   ...(options.bossDistanceDiscount!==undefined?{bossDistanceDiscount:options.bossDistanceDiscount}:{}),
+   ...(bossDist?{bossDistance:bossDist}:{}),
+   ...(manualReserve!==undefined?{manualReserve}:{}),
    ...(afterProxy?{afterProxy}:{}),
   });
   const utility=scoreFeatureVector(features,model);
-  const adjusted=luchadorGain===undefined?utility:utility+5*luchadorGain;
+  // PR B2.2 lock: omit analytical +5 * luchadorGain when d = 0 and MC already simulated legal Luchador sale;
+  // when d > 0 (distant boss), weight analytical rescue once by b = 1 / (1 + d).
+  const luchadorScale=applyBossDistance&&bossDist?bossDist.bossDiscount:1;
+  const luchadorBonus=luchadorGain===undefined||mcSimulatedLuchador?0:5*luchadorScale*luchadorGain;
+  const adjusted=utility+luchadorBonus;
   const score=hygiene?adjusted-hygiene.penalty(candidate):adjusted;
-  return {candidate,features,score};
+  return {candidate,features,score,luchadorGain};
  });
 
  const holdEntry=extracted.find(e=>e.candidate.action.kind==='hold')??extracted[0]!;
@@ -408,11 +443,19 @@ export function assessShopShadow(
  const chosenSim=options.simByActionId?.get(chosen.candidate.action.actionId);
  const saveZeroMc=objective?.need==='save'&&chosen.candidate.action.kind==='hold'?zeroMcSummaryEs(chosenSim):null;
  const baseInterestCapReserve=effectiveInterestReserve(state)??25;
+ const chosenExtracted=extracted.find(e=>e.candidate.action.actionId===chosen.candidate.action.actionId);
+ const chosenIsVerifiable=chosen.candidate.action.kind!=='hold'&&!chosen.candidate.action.revealsHiddenInfo;
  const tacticalReserve=reserve??computeTacticalCashReserve(state,baseProxy,regime,chosenSim,{
   calibrated,
   mcRegime,
   shop2B,
+  ...(nextBlindScenario?{nextBlindScenario:true}:{}),
+  ...(bossDist?{bossDistance:bossDist}:{}),
+  deltaLogNext:chosen.features.values.deltaProxyLogScore,
   deltaLogBoss:chosen.features.values.deltaProxyLogBoss,
+  luchadorGain:chosenExtracted?.luchadorGain,
+  verifiableAction:chosenIsVerifiable,
+  manualReserve:reserve,
  });
  const reason=objective?.need==='save'&&chosen.candidate.action.kind==='hold'
   ?`Plan activo de ahorro: conserva ${chosen.candidate.action.moneyAfter??0} para una compra posterior.${saveZeroMc?` Alerta MC: ${saveZeroMc}.`:''}`

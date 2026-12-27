@@ -548,6 +548,7 @@ async function workerLoop() {
                 calibrated: resolvedProfile.calibrated,
                 mcRegime: resolvedProfile.mcRegime,
                 shop2B: resolvedProfile.shop2B,
+                nextBlindScenario: resolvedProfile.b2Flags.nextBlindScenario,
               })
             : null;
           const advice = {

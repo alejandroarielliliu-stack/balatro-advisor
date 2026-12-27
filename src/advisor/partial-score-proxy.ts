@@ -51,6 +51,8 @@ export interface PartialScoreProxyOptions {
  /** Paso 2B (`A2-cal`): canonical ID matching in scaling/econ composition sets (`trousers`, `caino`, `golden_joker`).
   * Defaults to `false` so A0/A1/A2 remain strictly without drift. */
  shopCal2B?:boolean|undefined;
+ /** PR B2.2: propagate same-Ante bossCounterPenalty (raw, discounted once in features) and honor Burglar vs The Needle. */
+ nextBlindScenario?:boolean|undefined;
 }
 
 const DECAYING_IDS=new Set(['popcorn','ice_cream','selzer','gros_michel']);
@@ -561,6 +563,7 @@ export function estimatePartialRunScore(
  const calibrated=Boolean(options.calibrated);
  const strictObservedCounters=Boolean(options.strictObservedCounters);
  const shopCal2B=Boolean(options.shopCal2B);
+ const nextBlindScenario=options.nextBlindScenario===true;
  const jokers=value(state.observed.jokers)??[];
  const nextBlind=value(state.observed.nextBlind);
  const visibleBoss=value(state.observed.visibleBoss);
@@ -766,9 +769,15 @@ export function estimatePartialRunScore(
 
  const chosen=bestEval!;
  let bossRoundScore=chosen.roundScore;
+ let projectedBossCounterPenalty:number|undefined;
  if(bossAware&&nextBlind?.kind!=='boss'){
   const scenario=bossScenario(state);
-  if(scenario){const projection=estimatePartialRunScore(scenario,options);bossRoundScore=projection.roundScoreEstimate;bossTarget=projection.nextBlindTarget;}
+  if(scenario){
+   const projection=estimatePartialRunScore(scenario,options);
+   bossRoundScore=projection.roundScoreEstimate;
+   bossTarget=projection.nextBlindTarget;
+   if(nextBlindScenario)projectedBossCounterPenalty=projection.composition.bossCounterPenalty;
+  }
  } else if(calibrated&&nextBlind?.kind!=='boss'&&bossId!=='none'&&!hasChicot){
   if(bossId==='the_needle')bossRoundScore=Math.max(1,Math.floor(chosen.perHand*0.80));
   else if(bossId==='the_flint')bossRoundScore=Math.max(1,Math.floor(chosen.roundScore*0.45));
@@ -781,10 +790,12 @@ export function estimatePartialRunScore(
   }
  }
 
- const bossCounterPenalty=
-  (bossId==='the_plant'&&!hasChicot&&jokers.some(j=>FACE_RELIANT_IDS.has(j.catalogId)))?1
+ const needleSingleHand=nextBlindScenario?effectiveHands<=1:true;
+ const bossCounterPenalty=projectedBossCounterPenalty!==undefined
+  ?projectedBossCounterPenalty
+  :(bossId==='the_plant'&&!hasChicot&&jokers.some(j=>FACE_RELIANT_IDS.has(j.catalogId)))?1
   :(bossId==='the_eye'&&!hasChicot&&jokers.some(j=>j.catalogId==='card_sharp'))?0.8
-  :(bossId==='the_needle'&&!hasChicot&&chosen.perHand<bossTarget)?0.7
+  :(bossId==='the_needle'&&!hasChicot&&needleSingleHand&&chosen.perHand<bossTarget)?0.7
   :0;
 
  const inSet2B=(id:string,set:ReadonlySet<string>):boolean=>{

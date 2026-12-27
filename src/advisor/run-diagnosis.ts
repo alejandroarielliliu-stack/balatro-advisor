@@ -1022,6 +1022,7 @@ export function assessRunWithActiveShopPolicy(
    calibrated:profile.calibrated,
    ...(profile.strictObservedCounters?{strictObservedCounters:true}:{}),
    ...(profile.shop2B?{shop2B:true}:{}),
+   ...(profile.b2Flags.nextBlindScenario?{nextBlindScenario:true}:{}),
   });
   const regime:StrategicRegime=baseProxy.logScoreToNextBlind<0?'survival':'growth';
   const limitations=[missing.reason];

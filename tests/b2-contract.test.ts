@@ -104,18 +104,21 @@ function makeTracker(ante = 4, knownDeck = true) {
 test('PR B2.1 contrato: flags apagados preservan paridad exacta (utility-2.1-mc vs utility-b2-dev) y sin mutación H2', async () => {
   assert.equal(ACTIVE_SHOP_POLICY_PROFILE.id, 'utility-2.1-mc');
   assert.equal(ACTIVE_SHOP_POLICY_PROFILE.b2Flags.traceV2, false);
+  assert.equal(ACTIVE_SHOP_POLICY_PROFILE.b2Flags.nextBlindScenario, false);
   assert.equal(B2_DEV_SHOP_POLICY_PROFILE.id, 'utility-b2-dev');
+  assert.equal(B2_DEV_SHOP_POLICY_PROFILE.extractorVersion, 'features-b2-2');
   assert.equal(B2_DEV_SHOP_POLICY_PROFILE.b2Flags.traceV2, true);
-  assert.equal(B2_DEV_SHOP_POLICY_PROFILE.b2Flags.nextBlindScenario, false);
+  assert.equal(B2_DEV_SHOP_POLICY_PROFILE.b2Flags.nextBlindScenario, true);
+  assert.equal(B2_DEV_SHOP_POLICY_PROFILE.b2Flags.continuousDeficit, false);
 
   const adviceMod = await loadAdviceMod();
   const state = adviceMod.adaptLiveState(makeVisibleShop(), makeTracker(4), { phaseA: 'A2-2b' }).state;
   const snapshotBefore = JSON.stringify(state);
   const pMc = resolveShopPolicyProfile({ policy: 'utility-2.1-mc', consumer: 'sweep' });
-  const pB2 = resolveShopPolicyProfile({ policy: 'utility-b2-dev', consumer: 'sweep' });
+  const pB2Off = resolveShopPolicyProfile({ policy: 'utility-b2-dev', b2Flags: { nextBlindScenario: false }, consumer: 'sweep' });
 
   const resMc = assessShopWithSelectiveSim(state, buildSelectiveSimOptionsForProfile(pMc));
-  const resB2 = assessShopWithSelectiveSim(state, buildSelectiveSimOptionsForProfile(pB2));
+  const resB2 = assessShopWithSelectiveSim(state, buildSelectiveSimOptionsForProfile(pB2Off));
 
   assert.equal(JSON.stringify(state), snapshotBefore, 'H2: el estado de entrada nunca debe mutarse');
   assert.equal(resB2.selectedAction.actionId, resMc.selectedAction.actionId);

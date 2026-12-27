@@ -1,6 +1,8 @@
 import {ALL_JOKER_FACTS} from '../catalog/all-joker-facts.js';
 import type {HandId} from '../catalog/initial.js';
 import type {Fact,GameStateV02} from '../state/model.js';
+import {computeBossDistance} from './boss-scenario.js';
+import type {BossDistanceInfo} from './boss-scenario.js';
 import type {GeneratedShopCandidate} from './candidate-generator.js';
 import {FEATURE_SCHEMA_VERSION} from './decision-contract.js';
 import type {StrategicFeatureVector,StrategicRegime} from './decision-contract.js';
@@ -29,6 +31,7 @@ const UNIVERSAL_SCALING_XMULT=new Set([
 ]);
 
 export type SimulationProvenance='simulated'|'inherited'|'unavailable';
+export type LegalSimIntervention='luchador_boss_disable';
 
 export interface SimulationScenarioMeta {
  blindKind:'small'|'big'|'boss'|'unknown';
@@ -54,6 +57,7 @@ export interface SimulationSignal {
  quantiles?:SimulationQuantiles|undefined;
  handsPerRound?:number|undefined;
  provenance?:SimulationProvenance|undefined;
+ legalIntervention?:LegalSimIntervention|undefined;
 }
 
 export interface HorizonCashCacheEntry {
@@ -83,6 +87,14 @@ export interface FeatureExtractionContext {
  /** Bloque 2B (`A2-2b`): opt-in analytical improvements (Stencil dead-weight sell, off-build planet guard,
   * smooth reroll over-cap curve). Defaults to `false` so A0/A1/A2/A2-cal remain strictly bit-for-bit identical. */
  shop2B?:boolean|undefined;
+ /** PR B2.2: single immediate-blind MC scenario + boss-distance reserve guards. */
+ nextBlindScenario?:boolean|undefined;
+ /** PR B2.2 ablation switch: discount boss proxy terms by `1/(1+d)` and zero `*Boss` at `d=0` (defaults to `nextBlindScenario`). */
+ bossDistanceDiscount?:boolean|undefined;
+ /** Optional precomputed boss distance info (1 pass per shop state). */
+ bossDistance?:BossDistanceInfo|undefined;
+ /** Optional explicit user manual cash reserve (from `objective.purchaseReserve`). */
+ manualReserve?:number|undefined;
  luchadorGain?:number|undefined;
  afterProxy?:PartialScoreProxyEstimate|undefined;
  /** Optional precomputed shared hand-intent classification (1 pass per state). */
@@ -151,8 +163,40 @@ export interface TacticalCashReserveOptions {
  calibrated?:boolean|undefined;
  mcRegime?:boolean|undefined;
  shop2B?:boolean|undefined;
+ nextBlindScenario?:boolean|undefined;
+ bossDistance?:BossDistanceInfo|undefined;
+ deltaLogNext?:number|undefined;
  deltaLogBoss?:number|undefined;
  luchadorGain?:number|undefined;
+ verifiableAction?:boolean|undefined;
+ manualReserve?:number|undefined;
+}
+
+/** Determine whether a candidate qualifies for immediate boss-rescue cash/interest relief.
+ * Under B2.2 (`nextBlindScenario=true`), disabled for distant bosses (`d > 0`), respects Bull/Bootstraps
+ * and manual reserves, and requires a verifiable deterministic rescue action at `d = 0`. */
+export function isImmediateBossRescue(
+ state:GameStateV02,
+ baseProxy:PartialScoreProxyEstimate,
+ sim:SimulationSignal|undefined,
+ options:TacticalCashReserveOptions={},
+):boolean {
+ if(options.shop2B!==true)return false;
+ if(!options.nextBlindScenario){
+  return baseProxy.logScoreToBoss<0
+   &&((options.deltaLogBoss??0)>0.05||(options.luchadorGain!==undefined&&options.luchadorGain>0));
+ }
+ const dist=options.bossDistance??computeBossDistance(state);
+ if(dist.distance!==0)return false;
+ if(ownsCashScalingJoker(state))return false;
+ if(options.manualReserve!==undefined)return false;
+ if(options.verifiableAction===false)return false;
+ if(baseProxy.logScoreToNextBlind>=0)return false;
+ if(sim?.provenance==='simulated'&&sim.candidateWinRate<sim.baseWinRate)return false;
+ const deltaImmediate=options.deltaLogNext??options.deltaLogBoss??0;
+ const luchadorRescue=(options.luchadorGain!==undefined&&options.luchadorGain>0)
+  ||(sim?.legalIntervention==='luchador_boss_disable'&&sim.candidateWinRate>sim.baseWinRate);
+ return deltaImmediate>0.05||luchadorRescue;
 }
 
 /** Pure tactical cash reserve (0/5/10/15/20 or interest cap reserve) shared across feature extraction,
@@ -167,6 +211,7 @@ export function computeTacticalCashReserve(
  const baseReserve=effectiveInterestReserve(state)??25;
  const ownsCashScaler=ownsCashScalingJoker(state);
  const ante=shopAnte(state)??1;
+ const dist=options.nextBlindScenario?(options.bossDistance??computeBossDistance(state)):undefined;
  let reserve=baseReserve;
  if(options.calibrated&&!ownsCashScaler){
   if(isFinalBossShop(state)){
@@ -174,13 +219,11 @@ export function computeTacticalCashReserve(
   } else if(regime==='survival'){
    const criticalDanger=options.mcRegime&&sim?sim.baseWinRate<0.40:baseProxy.logScoreToNextBlind<0.05;
    reserve=criticalDanger?Math.min(baseReserve,10):Math.min(baseReserve,15);
-  } else if(ante>=6&&baseProxy.logScoreToBoss<0.20){
+  } else if(ante>=6&&(!options.nextBlindScenario?baseProxy.logScoreToBoss<0.20:(dist!.distance===0&&baseProxy.logScoreToNextBlind<0.20))){
    reserve=Math.min(baseReserve,ante>=7?15:20);
   }
  }
- const bossRescue=options.shop2B===true&&baseProxy.logScoreToBoss<0
-  &&((options.deltaLogBoss??0)>0.05||(options.luchadorGain!==undefined&&options.luchadorGain>0));
- if(bossRescue)reserve=Math.min(reserve,5);
+ if(isImmediateBossRescue(state,baseProxy,sim,options))reserve=Math.min(reserve,5);
  return reserve;
 }
 
@@ -196,8 +239,17 @@ export function extractStrategicFeatures(
  const strictObservedCounters=Boolean(context.strictObservedCounters);
  const shopCal2B=Boolean(context.shopCal2B);
  const shop2B=context.shop2B===true;
- const proxyOpts=(calibrated||strictObservedCounters||shopCal2B||shop2B)
-  ?{...(calibrated?{calibrated:true}:{}),...(strictObservedCounters?{strictObservedCounters:true}:{}),...(shopCal2B?{shopCal2B:true}:{}),...(shop2B?{shop2B:true}:{})}
+ const nextBlindScenario=context.nextBlindScenario===true;
+ const applyBossDistance=context.bossDistanceDiscount??nextBlindScenario;
+ const bossDist=(nextBlindScenario||applyBossDistance)?(context.bossDistance??computeBossDistance(state)):undefined;
+ const proxyOpts=(calibrated||strictObservedCounters||shopCal2B||shop2B||nextBlindScenario)
+  ?{
+    ...(calibrated?{calibrated:true}:{}),
+    ...(strictObservedCounters?{strictObservedCounters:true}:{}),
+    ...(shopCal2B?{shopCal2B:true}:{}),
+    ...(shop2B?{shop2B:true}:{}),
+    ...(nextBlindScenario?{nextBlindScenario:true}:{}),
+   }
   :undefined;
  const baseProxy=context.baseProxy??estimatePartialRunScore(state,proxyOpts);
  const afterProxy=candidate.action.kind==='hold'?baseProxy:context.afterProxy??estimatePartialRunScore(candidate.projectedState,proxyOpts);
@@ -423,15 +475,21 @@ export function extractStrategicFeatures(
  // Created cash (Hermit / Temperance) creates net wealth; selling a Joker merely liquidates an existing asset.
  // Under calibrated mode, soften rigid interest reserves ($50 Seed Money / $25 cap) when survival is threatened
  // or in Ante 6+ with thin boss margin (< 0.20 log10), while still respecting cash-scaling jokers (Bull/Bootstraps).
- const bossRescue=shop2B&&baseProxy.logScoreToBoss<0
-  &&(deltaLogBoss>0.05||context.luchadorGain!==undefined&&context.luchadorGain>0);
- const reserve=computeTacticalCashReserve(state,baseProxy,regime,sim,{
+ const isVerifiableAction=candidate.action.kind!=='hold'&&!candidate.action.revealsHiddenInfo;
+ const reserveOpts:TacticalCashReserveOptions={
   calibrated,
   mcRegime,
   shop2B,
+  ...(nextBlindScenario?{nextBlindScenario:true}:{}),
+  ...(bossDist?{bossDistance:bossDist}:{}),
+  deltaLogNext,
   deltaLogBoss,
   luchadorGain:context.luchadorGain,
- });
+  verifiableAction:isVerifiableAction,
+  manualReserve:context.manualReserve,
+ };
+ const bossRescue=isImmediateBossRescue(state,baseProxy,sim,reserveOpts);
+ const reserve=computeTacticalCashReserve(state,baseProxy,regime,sim,reserveOpts);
  const surplusBefore=Math.max(0,moneyBefore-reserve);
  const holdExcessCashBase=!ownsCashScaler
   ?(isFinalBossShop(state)?clamp(moneyBefore/20,0,2.5):clamp(Math.max(0,moneyBefore-reserve-4)/20,0,2.5))
@@ -487,6 +545,17 @@ export function extractStrategicFeatures(
   &&(candidate.action.metadata.catalogId==='c_emperor'||candidate.action.metadata.catalogId==='c_high_priestess')
   &&candidate.action.price<=2&&hasConsRoom?1:0;
 
+ const rawProxyLogBoss=clamp(afterProxy.logScoreToBoss,-2,2);
+ const rawDeltaLogBoss=isOffBuildPlanet2B?Math.min(0,clamp(deltaLogBoss,-1.5,2.0)):clamp(deltaLogBoss,-1.5,2.0);
+ const rawClosesBossGap=isOffBuildPlanet2B?0:closesBossGap;
+ const rawBossCounter=afterProxy.composition.bossCounterPenalty;
+ // PR B2.2 lock: when d = 0 (next === boss), zero out *Boss features so the immediate boss is never
+ // double-counted with the `next` block; when d > 0, weight by same-Ante discount b = 1/(1+d) (0 if stale/absent).
+ const bossSignalScale=applyBossDistance&&bossDist
+  ?(bossDist.distance===0?0:bossDist.bossDiscount)
+  :1;
+ const bossCounterScale=applyBossDistance&&bossDist?bossDist.bossDiscount:1;
+
  const values:Record<string,number>={
   // 1. Exact MC survival (knownFlag=1 only when MC actually simulated this candidate).
   simWinRate:sim?sim.candidateWinRate:0,
@@ -500,11 +569,11 @@ export function extractStrategicFeatures(
   // 2. Analytical H1 partial-deck score proxy (ALWAYS available, zero hidden draws).
   proxyLogScoreToNext:clamp(afterProxy.logScoreToNextBlind,-2,2),
   deltaProxyLogScore:isOffBuildPlanet2B?Math.min(0,clamp(deltaLogNext,-1.5,2.0)):clamp(deltaLogNext,-1.5,2.0),
-  proxyLogScoreToBoss:clamp(afterProxy.logScoreToBoss,-2,2),
-  deltaProxyLogBoss:isOffBuildPlanet2B?Math.min(0,clamp(deltaLogBoss,-1.5,2.0)):clamp(deltaLogBoss,-1.5,2.0),
+  proxyLogScoreToBoss:bossSignalScale===0?0:rawProxyLogBoss*bossSignalScale,
+  deltaProxyLogBoss:bossSignalScale===0?0:rawDeltaLogBoss*bossSignalScale,
   closesNextBlindGap:isOffBuildPlanet2B?0:closesNextGap,
-  closesBossGap:isOffBuildPlanet2B?0:closesBossGap,
-  bossCounterPenalty:afterProxy.composition.bossCounterPenalty,
+  closesBossGap:bossSignalScale===0?0:rawClosesBossGap*bossSignalScale,
+  bossCounterPenalty:bossCounterScale===0?0:rawBossCounter*bossCounterScale,
 
   // 3. Composition balance.
   addsMissingBaseMult:isBuyOrSwap&&needsBaseMult&&deltaFlatMult>=4?clamp(deltaFlatMult/15,0.4,1.5):0,
@@ -566,6 +635,9 @@ export function extractStrategicFeatures(
  // Separate own MC simulation from inherited imputation anchor:
  // inherited signals keep deltaSimWinRate = 0 and knownFlags = 0 while preserving exact score parity.
  const hasOwnMc=Boolean(sim&&(sim.provenance==='simulated'||sim.provenance===undefined));
+ const bossProxyKnown:0|1=applyBossDistance&&bossDist
+  ?(bossDist.hasSameAnteBoss&&bossDist.distance!==0?1:0)
+  :1;
  const knownFlags:Record<string,0|1>={
   simWinRate:hasOwnMc?1:0,
   deltaSimWinRate:hasOwnMc?1:0,
@@ -576,8 +648,8 @@ export function extractStrategicFeatures(
   packEvNetNorm:candidate.packEv?1:0,
   proxyLogScoreToNext:1,
   deltaProxyLogScore:1,
-  proxyLogScoreToBoss:1,
-  deltaProxyLogBoss:1,
+  proxyLogScoreToBoss:bossProxyKnown,
+  deltaProxyLogBoss:bossProxyKnown,
   moneyAfterNorm:1,
   interestLostNorm:1,
  };
