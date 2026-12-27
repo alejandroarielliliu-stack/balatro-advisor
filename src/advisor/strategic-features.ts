@@ -89,6 +89,8 @@ export interface FeatureExtractionContext {
  shop2B?:boolean|undefined;
  /** PR B2.2: single immediate-blind MC scenario + boss-distance reserve guards. */
  nextBlindScenario?:boolean|undefined;
+ /** PR B2.3: continuous MC deficit relief, smooth gap closure, smooth survival blend & reserve, dedicated off-build planet feature. */
+ continuousDeficit?:boolean|undefined;
  /** PR B2.2 ablation switch: discount boss proxy terms by `1/(1+d)` and zero `*Boss` at `d=0` (defaults to `nextBlindScenario`). */
  bossDistanceDiscount?:boolean|undefined;
  /** Optional precomputed boss distance info (1 pass per shop state). */
@@ -159,11 +161,118 @@ export function detectStrategicRegime(
  return 'growth';
 }
 
+const clip01=(x:number)=>Math.min(1,Math.max(0,x));
+
+export interface SurvivalMix {
+ survival:number;
+ growth:number;
+ endgame:number;
+ otherRegime:'growth'|'endgame';
+}
+
+/** PR B2.3: continuous survival blend `s = clip((0.75 - p) / 0.20)` with no-Mult safeguard forcing `s = 1`.
+ * When MC is absent (`baseSimWinRate === undefined`), falls back to discrete B1 proxy regime. */
+export function computeSurvivalMix(
+ state:GameStateV02,
+ baseProxy:PartialScoreProxyEstimate,
+ baseSimWinRate?:number,
+ mcRegime=false,
+):SurvivalMix {
+ const ante=shopAnte(state)??1;
+ const otherRegime:'growth'|'endgame'=(ante>=7||isFinalBossShop(state))?'endgame':'growth';
+ if(mcRegime&&baseSimWinRate!==undefined&&Number.isFinite(baseSimWinRate)){
+  const noMultSafeguard=ante>=2
+   &&baseProxy.composition.activeFlatMult===0
+   &&baseProxy.composition.activeXMultCount===0
+   &&baseProxy.composition.unknownCounterCount===0;
+  const s=noMultSafeguard?1:clip01((0.75-baseSimWinRate)/0.20);
+  return {
+   survival:s,
+   growth:otherRegime==='growth'?1-s:0,
+   endgame:otherRegime==='endgame'?1-s:0,
+   otherRegime,
+  };
+ }
+ const legacy=detectStrategicRegime(state,baseProxy,baseSimWinRate,undefined,mcRegime);
+ return {
+  survival:legacy==='survival'?1:0,
+  growth:legacy==='growth'?1:0,
+  endgame:legacy==='endgame'?1:0,
+  otherRegime,
+ };
+}
+
+/** PR B2.3: continuous deficit loss `L = 0.5*D + 0.125*q10 + 0.25*q50 + 0.125*q90` for a complete own MC result. */
+export function computeContinuousDeficit(sim?:SimulationSignal|undefined):number|null {
+ if(!sim||sim.provenance!=='simulated')return null;
+ const samples=sim.samples??0;
+ const T=sim.scenario?.targetChips;
+ const D=sim.relativeDeficit;
+ const q=sim.quantiles;
+ if(
+  !Number.isFinite(samples)||samples<=0
+  ||T===undefined||T===null||!Number.isFinite(T)||T<=0
+  ||D===undefined||!Number.isFinite(D)||D<0
+  ||!q||!Number.isFinite(q.p10)||!Number.isFinite(q.p50)||!Number.isFinite(q.p90)
+ ){
+  return null;
+ }
+ const q10=clip01(1-q.p10/T);
+ const q50=clip01(1-q.p50/T);
+ const q90=clip01(1-q.p90/T);
+ return 0.5*clip01(D)+0.125*q10+0.25*q50+0.125*q90;
+}
+
+export interface DeficitReliefResult {
+ relief:number;
+ known:0|1;
+ holdLoss:number|null;
+ candLoss:number|null;
+}
+
+/** PR B2.3: compare candidate `a` against `hold` via `relief = L(h) - L(a)`.
+ * Returns `relief = 0, known = 0` if either signal is inherited/missing, sample counts differ, or scenarios are incompatible. */
+export function computeDeficitRelief(
+ holdSim?:SimulationSignal|undefined,
+ candSim?:SimulationSignal|undefined,
+):DeficitReliefResult {
+ const holdLoss=computeContinuousDeficit(holdSim);
+ const candLoss=computeContinuousDeficit(candSim);
+ if(holdLoss===null||candLoss===null||!holdSim||!candSim){
+  return {relief:0,known:0,holdLoss,candLoss};
+ }
+ if(holdSim.samples!==candSim.samples){
+  return {relief:0,known:0,holdLoss,candLoss};
+ }
+ const hSc=holdSim.scenario;
+ const cSc=candSim.scenario;
+ if(!hSc||!cSc||hSc.blindKind==='unknown'||cSc.blindKind==='unknown'||hSc.ante===null||cSc.ante===null){
+  return {relief:0,known:0,holdLoss,candLoss};
+ }
+ const sameSlot=hSc.ante===cSc.ante&&hSc.blindKind===cSc.blindKind;
+ const sameTargetAndBoss=hSc.targetChips===cSc.targetChips&&hSc.bossName===cSc.bossName;
+ const validIntervention=sameSlot&&candSim.legalIntervention==='luchador_boss_disable';
+ if(!sameSlot||(!sameTargetAndBoss&&!validIntervention)){
+  return {relief:0,known:0,holdLoss,candLoss};
+ }
+ const diff=holdLoss-candLoss;
+ return {relief:Object.is(diff,-0)?0:diff,known:1,holdLoss,candLoss};
+}
+
+/** PR B2.3: smooth gap-closure curve replacing the discrete `deltaLog > 0.08` step. */
+export function computeSmoothGapClosure(marginBefore:number,deltaLog:number):number {
+ const need=clip01((0.15-marginBefore)/0.15);
+ if(need<=0||deltaLog<=0||!Number.isFinite(marginBefore)||!Number.isFinite(deltaLog))return 0;
+ const denom=Math.max(0.15,0.15-marginBefore);
+ return need*Math.min(1.5,deltaLog/denom);
+}
+
 export interface TacticalCashReserveOptions {
  calibrated?:boolean|undefined;
  mcRegime?:boolean|undefined;
  shop2B?:boolean|undefined;
  nextBlindScenario?:boolean|undefined;
+ continuousDeficit?:boolean|undefined;
  bossDistance?:BossDistanceInfo|undefined;
  deltaLogNext?:number|undefined;
  deltaLogBoss?:number|undefined;
@@ -212,6 +321,26 @@ export function computeTacticalCashReserve(
  const ownsCashScaler=ownsCashScalingJoker(state);
  const ante=shopAnte(state)??1;
  const dist=options.nextBlindScenario?(options.bossDistance??computeBossDistance(state)):undefined;
+ if(options.continuousDeficit){
+  if(options.manualReserve!==undefined)return options.manualReserve;
+  if(ownsCashScaler)return baseReserve;
+  if(isFinalBossShop(state))return 0;
+  let reserve=baseReserve;
+  if(options.calibrated){
+   if(options.mcRegime&&sim!==undefined&&Number.isFinite(sim.baseWinRate)){
+    const p=sim.baseWinRate;
+    const s=computeSurvivalMix(state,baseProxy,p,true).survival;
+    const rCrit=10+5*clip01((p-0.30)/0.20);
+    reserve=(1-s)*baseReserve+s*Math.min(baseReserve,rCrit);
+   } else if(regime==='survival'){
+    reserve=baseProxy.logScoreToNextBlind<0.05?Math.min(baseReserve,10):Math.min(baseReserve,15);
+   } else if(ante>=6&&(!options.nextBlindScenario?baseProxy.logScoreToBoss<0.20:(dist!.distance===0&&baseProxy.logScoreToNextBlind<0.20))){
+    reserve=Math.min(baseReserve,ante>=7?15:20);
+   }
+  }
+  if(isImmediateBossRescue(state,baseProxy,sim,options))reserve=Math.min(reserve,5);
+  return reserve;
+ }
  let reserve=baseReserve;
  if(options.calibrated&&!ownsCashScaler){
   if(isFinalBossShop(state)){
@@ -240,6 +369,7 @@ export function extractStrategicFeatures(
  const shopCal2B=Boolean(context.shopCal2B);
  const shop2B=context.shop2B===true;
  const nextBlindScenario=context.nextBlindScenario===true;
+ const continuousDeficit=context.continuousDeficit===true;
  const applyBossDistance=context.bossDistanceDiscount??nextBlindScenario;
  const bossDist=(nextBlindScenario||applyBossDistance)?(context.bossDistance??computeBossDistance(state)):undefined;
  const proxyOpts=(calibrated||strictObservedCounters||shopCal2B||shop2B||nextBlindScenario)
@@ -317,12 +447,16 @@ export function extractStrategicFeatures(
 
  const deltaLogNext=afterProxy.logScoreToNextBlind-baseProxy.logScoreToNextBlind;
  const deltaLogBoss=afterProxy.logScoreToBoss-baseProxy.logScoreToBoss;
- const closesNextGap=baseProxy.logScoreToNextBlind<0.15&&deltaLogNext>0.08
-  ?clamp(deltaLogNext/Math.max(0.15,-baseProxy.logScoreToNextBlind+0.15),0,1.5)
-  :0;
- const closesBossGap=baseProxy.logScoreToBoss<0.15&&deltaLogBoss>0.08
-  ?clamp(deltaLogBoss/Math.max(0.15,-baseProxy.logScoreToBoss+0.15),0,1.5)
-  :0;
+ const closesNextGap=continuousDeficit
+  ?computeSmoothGapClosure(baseProxy.logScoreToNextBlind,deltaLogNext)
+  :(baseProxy.logScoreToNextBlind<0.15&&deltaLogNext>0.08
+    ?clamp(deltaLogNext/Math.max(0.15,-baseProxy.logScoreToNextBlind+0.15),0,1.5)
+    :0);
+ const closesBossGap=continuousDeficit
+  ?computeSmoothGapClosure(baseProxy.logScoreToBoss,deltaLogBoss)
+  :(baseProxy.logScoreToBoss<0.15&&deltaLogBoss>0.08
+    ?clamp(deltaLogBoss/Math.max(0.15,-baseProxy.logScoreToBoss+0.15),0,1.5)
+    :0);
 
  // Composition balance features (directly addresses WHITE5A1 5x-xMult-0-flatMult and WHITE5B2 Vampire X1.0!).
  const needsBaseMult=baseProxy.composition.activeFlatMult<6&&baseProxy.composition.unknownCounterCount===0;
@@ -461,9 +595,11 @@ export function extractStrategicFeatures(
 
  // Pack EV and Buffoon open-slot signal from pack-ev.ts.
  const packEvNetNorm=candidate.packEv?clamp(candidate.packEv.netUtilityScore/4,-1.5,2.5):0;
- const packRecommendedSignal=candidate.packEv?.recommended
-  ?(candidate.packEv.tier==='strong'?1.0:0.65)
-  :0;
+ const packRecommendedSignal=candidate.packEv?.recommendedSignal!==undefined
+  ?candidate.packEv.recommendedSignal
+  :(candidate.packEv?.recommended
+    ?(candidate.packEv.tier==='strong'?1.0:0.65)
+    :0);
  const isLateFullSlotSpectral=candidate.action.kind==='open_pack'
   &&candidate.action.metadata.packFamily==='spectral'&&ante>=6&&openSlots===0?1:0;
  const packBuffoonOpenSlotValue=candidate.action.kind==='open_pack'
@@ -481,6 +617,7 @@ export function extractStrategicFeatures(
   mcRegime,
   shop2B,
   ...(nextBlindScenario?{nextBlindScenario:true}:{}),
+  ...(continuousDeficit?{continuousDeficit:true}:{}),
   ...(bossDist?{bossDistance:bossDist}:{}),
   deltaLogNext,
   deltaLogBoss,
@@ -556,10 +693,16 @@ export function extractStrategicFeatures(
   :1;
  const bossCounterScale=applyBossDistance&&bossDist?bossDist.bossDiscount:1;
 
+ const holdSim=context.simByActionId?.get('hold');
+ const reliefInfo=continuousDeficit?computeDeficitRelief(holdSim,sim):{relief:0,known:0 as const,holdLoss:null,candLoss:null};
+ const reliefBoost=continuousDeficit?0.25*reliefInfo.relief:0;
+
  const values:Record<string,number>={
   // 1. Exact MC survival (knownFlag=1 only when MC actually simulated this candidate).
-  simWinRate:sim?sim.candidateWinRate:0,
-  deltaSimWinRate:sim?clamp(sim.candidateWinRate-sim.baseWinRate,-1,1):0,
+  // Under B2.3 (`continuousDeficit`), adds `0.25 * relief` to both centered probability features so the linear
+  // margin receives `0.25 * (wSim + wDelta) * relief` while raw `p` stays untouched on `SimulationSignal`.
+  simWinRate:sim?sim.candidateWinRate+reliefBoost:0,
+  deltaSimWinRate:sim?clamp(sim.candidateWinRate-sim.baseWinRate,-1,1)+reliefBoost:0,
   simSpareHandRate:sim?sim.candidateSpareHandRate:0,
 
   // 1b. Learned 3-round state value delta (Phase 2.2; 0 when no valueModel or reveal action).
@@ -585,7 +728,10 @@ export function extractStrategicFeatures(
   sellsUnknownCounterScaler,
   replacesWeakOrDecaying:replacesWeakOrDecaying?1:0,
   isDecayingLate:isBuyOrSwap&&boughtIsDecayingLate?1:0,
-  isPureUtilityEarly:(isBuyOrSwap&&boughtIsPureUtility&&ante<=2&&openSlots>=3)||isOffBuildPlanet2B?1:0,
+  isPureUtilityEarly:continuousDeficit
+   ?(isBuyOrSwap&&boughtIsPureUtility&&ante<=2&&openSlots>=3?1:0)
+   :((isBuyOrSwap&&boughtIsPureUtility&&ante<=2&&openSlots>=3)||isOffBuildPlanet2B?1:0),
+  ...(continuousDeficit?{isOffBuildPlanet:isOffBuildPlanet2B?1:0}:{}),
   boughtIsRental:isBuyOrSwap&&boughtIsRental?1:0,
   nerfsStencil:nerfsStencil?1:0,
   sellsAstronomerWithFreeOffers:sellsAstronomerWithFree?1:0,
@@ -642,6 +788,7 @@ export function extractStrategicFeatures(
   simWinRate:hasOwnMc?1:0,
   deltaSimWinRate:hasOwnMc?1:0,
   simSpareHandRate:hasOwnMc?1:0,
+  ...(continuousDeficit?{simDeficitRelief:reliefInfo.known}:{}),
   deltaValueSurvive3R:valueKnown,
   deltaValueExpectedAnte:valueKnown,
   deltaHorizonCash3RNorm:deltaHorizon!==null?1:0,

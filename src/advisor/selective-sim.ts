@@ -10,9 +10,9 @@ import type {PartialScoreProxyEstimate} from './partial-score-proxy.js';
 import {effectiveInterestReserve} from './shop-fallback.js';
 import {projectUpcomingRound} from './shop-joker-survival.js';
 import {inferPrimaryHand} from './skip-tag-strategy.js';
-import {computeTacticalCashReserve} from './strategic-features.js';
+import {computeContinuousDeficit,computeDeficitRelief,computeSurvivalMix,computeTacticalCashReserve} from './strategic-features.js';
 import type {HorizonCashCacheEntry,LegalSimIntervention,SimulationProvenance,SimulationQuantiles,SimulationScenarioMeta,SimulationSignal} from './strategic-features.js';
-import {assessShopShadow,buildSpanishReason,toShopRecommendation,topPositiveContributions} from './utility-policy.js';
+import {assessShopShadow,buildSpanishReason,interpolateRegimeParams,toShopRecommendation,topPositiveContributions,topPositiveContributionsWithWeights} from './utility-policy.js';
 import type {FeatureContribution,ScoredShadowCandidate,ShadowShopAssessment,ShadowShopOptions} from './utility-policy.js';
 import {UTILITY_MODEL_V2_0_SEED} from './models/utility-v2.0-seed.js';
 
@@ -632,18 +632,33 @@ export function assessShopWithSelectiveSim(
  const useMcRegime=Boolean(options.mcRegime||(options.selectiveSim&&options.selectiveSim.engine==='fast-mc'));
  const simCutoff=useMcRegime?0.65:0.85;
  const simHold=selectiveSim.simByActionId.get('hold');
- const packCtxUnchanged=Boolean(options.packContext||(options.calibrated&&simHold&&simHold.baseWinRate>=simCutoff));
+ const survivalMix=options.continuousDeficit===true&&options.calibrated&&simHold!==undefined
+  ?computeSurvivalMix(state,initial.baseProxy,simHold.baseWinRate,useMcRegime)
+  :undefined;
+ const packCtxUnchanged=Boolean(
+  options.packContext
+  ||(survivalMix
+    ?survivalMix.survival<=0
+    :(options.calibrated&&simHold&&simHold.baseWinRate>=simCutoff)),
+ );
  const pass2Candidates=packCtxUnchanged
   ?baseCandidates
   :refreshPackCandidatesEv(
    state,
    baseCandidates,
    options.calibrated
-    ?{
-      simulated:Boolean(simHold&&simHold.baseWinRate<simCutoff),
-      ...(simHold&&simHold.baseWinRate<simCutoff?{baseWinRate:simHold.baseWinRate,baseStable:false}:{}),
-      ...(options.objective?{objective:options.objective}:{}),
-     }
+    ?(survivalMix
+      ?{
+        simulated:survivalMix.survival>0,
+        ...(survivalMix.survival>0?{baseWinRate:simHold!.baseWinRate,baseStable:false}:{}),
+        survivalMix:survivalMix.survival,
+        ...(options.objective?{objective:options.objective}:{}),
+       }
+      :{
+        simulated:Boolean(simHold&&simHold.baseWinRate<simCutoff),
+        ...(simHold&&simHold.baseWinRate<simCutoff?{baseWinRate:simHold.baseWinRate,baseStable:false}:{}),
+        ...(options.objective?{objective:options.objective}:{}),
+       })
     :{
       simulated:Boolean(simHold),
       ...(simHold?{baseWinRate:simHold.baseWinRate,baseStable:simHold.baseWinRate>=0.9}:{}),
@@ -794,10 +809,16 @@ export function evaluateSubsetShopRetry(
    return act.moneyAfter===null||act.moneyAfter>=reserve;
   };
   const bestNonHold=filteredRanked.find(r=>r.candidate.action.kind!=='hold'&&fitsObjective(r));
-  const holdThreshold=model.regimes[prev.regime]?.holdThreshold??0.25;
+  const holdThreshold=prev.effectiveHoldThreshold??model.regimes[prev.regime]?.holdThreshold??0.25;
   const chosen=bestNonHold&&bestNonHold.marginOverHold>=holdThreshold?bestNonHold:holdScored;
   if(chosen.topContributions.length===0){
-   chosen.topContributions=topPositiveContributions(chosen.features,holdScored.features,model);
+   if(prev.regimeMix){
+    const otherRegime:'growth'|'endgame'=prev.regimeMix.endgame>0?'endgame':'growth';
+    const eff=interpolateRegimeParams(model,{survival:prev.regimeMix.survival,otherRegime});
+    chosen.topContributions=topPositiveContributionsWithWeights(chosen.features,holdScored.features,eff.weights);
+   } else {
+    chosen.topContributions=topPositiveContributions(chosen.features,holdScored.features,model);
+   }
   }
   const mergedSim=prev.selectiveSim.simByActionId
    ?new Map([...prev.selectiveSim.simByActionId.entries()].filter(([k])=>filteredIds.has(k)))
@@ -810,6 +831,7 @@ export function evaluateSubsetShopRetry(
    mcRegime:shadowOptions.mcRegime,
    shop2B:shadowOptions.shop2B,
    nextBlindScenario,
+   continuousDeficit:shadowOptions.continuousDeficit,
    deltaLogNext:chosen.features.values.deltaProxyLogScore,
    deltaLogBoss:chosen.features.values.deltaProxyLogBoss,
    verifiableAction:chosenIsVerifiable,
@@ -945,6 +967,8 @@ export interface AuditTraceCandidateDetail {
  samples:number|null;
  winCount:number|null;
  relativeDeficit:number|null;
+ deficitLoss?:number|null|undefined;
+ deficitRelief?:number|null|undefined;
  quantiles:SimulationQuantiles|null;
  spareHandRate:number|null;
  topContributions:FeatureContribution[];
@@ -992,19 +1016,28 @@ export function buildDecisionAuditTrace(
   mcRegime?:boolean|undefined;
   shop2B?:boolean|undefined;
   nextBlindScenario?:boolean|undefined;
+  continuousDeficit?:boolean|undefined;
  }={},
 ):DecisionAuditTrace {
  const model=options.model??UTILITY_MODEL_V2_0_SEED;
- const holdThreshold=model.regimes[assessment.regime].holdThreshold;
+ const holdThreshold=assessment.effectiveHoldThreshold??model.regimes[assessment.regime].holdThreshold;
  const holdEntry=assessment.ranked.find(r=>r.candidate.action.kind==='hold')??assessment.ranked[0]!;
  const chosenEntry=assessment.ranked.find(r=>r.candidate.action.actionId===assessment.selectedAction.actionId)??holdEntry;
  const bestAlt=assessment.ranked.find(r=>r.candidate.action.kind!=='hold')??null;
  const simMap=assessment.selectiveSim.simByActionId;
+ const holdSim=simMap?.get('hold');
  const simulatedSet=new Set(assessment.selectiveSim.simulatedActionIds);
  const skipById=new Map(assessment.selectiveSim.skippedCandidates.map(s=>[s.actionId,s.reason]));
 
  const detailIds=new Set<string>(['hold',chosenEntry.candidate.action.actionId,...simulatedSet]);
  if(bestAlt)detailIds.add(bestAlt.candidate.action.actionId);
+
+ const activeWeights=assessment.regimeMix
+  ?interpolateRegimeParams(model,{
+    survival:assessment.regimeMix.survival,
+    otherRegime:assessment.regimeMix.endgame>0?'endgame':'growth',
+   }).weights
+  :model.regimes[assessment.regime].weights;
 
  const detailedCandidates:AuditTraceCandidateDetail[]=[];
  const otherCandidates:AuditTraceCompactCandidate[]=[];
@@ -1017,7 +1050,9 @@ export function buildDecisionAuditTrace(
    const hasOwnMC=provenance==='simulated';
    const contribs=item.topContributions.length>0||act.kind==='hold'
     ?item.topContributions
-    :topPositiveContributions(item.features,holdEntry.features,model);
+    :topPositiveContributionsWithWeights(item.features,holdEntry.features,activeWeights);
+   const deficitLoss=options.continuousDeficit?computeContinuousDeficit(sig):undefined;
+   const deficitRelief=options.continuousDeficit?(act.kind==='hold'?0:computeDeficitRelief(holdSim,sig).relief):undefined;
    detailedCandidates.push({
     actionId:act.actionId,
     kind:act.kind,
@@ -1029,6 +1064,7 @@ export function buildDecisionAuditTrace(
     samples:sig?.samples??null,
     winCount:sig?.winCount??null,
     relativeDeficit:sig?.relativeDeficit??null,
+    ...(options.continuousDeficit?{deficitLoss:deficitLoss??null,deficitRelief:deficitRelief??null}:{}),
     quantiles:sig?.quantiles??null,
     spareHandRate:sig?.candidateSpareHandRate??null,
     topContributions:contribs.slice(0,8),
@@ -1052,6 +1088,7 @@ export function buildDecisionAuditTrace(
   mcRegime:options.mcRegime??true,
   shop2B:options.shop2B??true,
   ...(options.nextBlindScenario?{nextBlindScenario:true}:{}),
+  ...(options.continuousDeficit?{continuousDeficit:true}:{}),
   deltaLogNext:chosenEntry.features.values.deltaProxyLogScore,
   deltaLogBoss:chosenEntry.features.values.deltaProxyLogBoss,
   verifiableAction:chosenIsVerifiable,
@@ -1065,7 +1102,7 @@ export function buildDecisionAuditTrace(
   scenarioReason:assessment.selectiveSim.scenarioReason??'next_blind',
   selectedActionId:assessment.selectedAction.actionId,
   regime:assessment.regime,
-  regimeMix:{
+  regimeMix:assessment.regimeMix??{
    survival:assessment.regime==='survival'?1:0,
    growth:assessment.regime==='growth'?1:0,
    endgame:assessment.regime==='endgame'?1:0,

@@ -34,6 +34,8 @@ export interface PackEvContext {
   baseWinRate?: number | undefined;
   baseStable?: boolean | undefined;
   laterUnstable?: boolean | undefined;
+  /** PR B2.3: continuous survival mix `s in [0, 1]` for smooth pack stability interpolation. */
+  survivalMix?: number | undefined;
   objective?: ShopPlan | undefined;
 }
 
@@ -50,6 +52,8 @@ export interface PackEvAssessment {
   hitProbability: number;
   netUtilityScore: number;
   recommended: boolean;
+  /** Optional continuous recommendation signal in [0, 1] when `survivalMix` interpolates contexts. */
+  recommendedSignal?: number | undefined;
   tier: PackEvTier;
   reason: string;
 }
@@ -151,6 +155,60 @@ export function evaluatePackOfferEv(state: GameStateV02, offer: PackOffer, conte
       || (err.code === 'unknown_data'
         && (err.path === '$.observed.jokerContext.consumables' || err.path === '$.observed.jokerContext.consumableSlots')));
   if (!legal.ok && !onlyHallucinationOutcome) return basePass('No es legal abrir este sobre con el estado actual.');
+
+  const evalLegalPack = (ctx: PackEvContext): PackEvAssessment => evaluateLegalPackOfferEv(state, offer, pack, money, price, moneyAfter, family, size, basePass, ctx);
+
+  if (context.survivalMix !== undefined && Number.isFinite(context.survivalMix)) {
+    const s = Math.min(1, Math.max(0, context.survivalMix));
+    const recSignal = (a: PackEvAssessment) => (a.recommended ? (a.tier === 'strong' ? 1.0 : 0.65) : 0);
+    if (s <= 0) {
+      const stable = evalLegalPack({ simulated: false, ...(context.objective ? { objective: context.objective } : {}) });
+      return { ...stable, recommendedSignal: recSignal(stable) };
+    }
+    if (s >= 1) {
+      const unstable = evalLegalPack({
+        simulated: true,
+        ...(context.baseWinRate !== undefined ? { baseWinRate: context.baseWinRate } : {}),
+        baseStable: false,
+        ...(context.objective ? { objective: context.objective } : {}),
+      });
+      return { ...unstable, recommendedSignal: recSignal(unstable) };
+    }
+    const stable = evalLegalPack({ simulated: false, ...(context.objective ? { objective: context.objective } : {}) });
+    const unstable = evalLegalPack({
+      simulated: true,
+      ...(context.baseWinRate !== undefined ? { baseWinRate: context.baseWinRate } : {}),
+      baseStable: false,
+      ...(context.objective ? { objective: context.objective } : {}),
+    });
+    const netUtilityScore = s * unstable.netUtilityScore + (1 - s) * stable.netUtilityScore;
+    const recommendedSignal = s * recSignal(unstable) + (1 - s) * recSignal(stable);
+    const recommended = recommendedSignal >= 0.5;
+    const tier: PackEvTier = recommendedSignal >= 0.825 ? 'strong' : (netUtilityScore > 0 ? 'moderate' : 'pass');
+    return {
+      ...(s >= 0.5 ? unstable : stable),
+      netUtilityScore,
+      recommended,
+      recommendedSignal,
+      tier,
+    };
+  }
+
+  return evalLegalPack(context);
+}
+
+function evaluateLegalPackOfferEv(
+  state: GameStateV02,
+  offer: PackOffer,
+  pack: (typeof BOOSTER_CATALOG)[number],
+  money: number,
+  price: number,
+  moneyAfter: number,
+  family: PackFamily,
+  size: PackSize,
+  basePass: (reason: string, hitProbability?: number, expectedDirectCash?: number, interestCostNow?: number, netUtilityScore?: number) => PackEvAssessment,
+  context: PackEvContext,
+): PackEvAssessment {
 
   const {ante, firstShop, finalBossShop} = roundStateInfo(state);
   const interest = interestImpact(state, money, price);

@@ -14,8 +14,8 @@ import type {ShopPlan} from './shop-context.js';
 import type {ShopRecommendation,VisiblePurchaseKind} from './shop-fallback.js';
 import {effectiveInterestReserve,projectEconomicHorizon} from './shop-fallback.js';
 import {inferPrimaryHand} from './skip-tag-strategy.js';
-import {computeTacticalCashReserve,extractStrategicFeatures} from './strategic-features.js';
-import type {HorizonCashCacheEntry,SimulationScenarioMeta,SimulationSignal} from './strategic-features.js';
+import {computeSurvivalMix,computeTacticalCashReserve,extractStrategicFeatures} from './strategic-features.js';
+import type {HorizonCashCacheEntry,SimulationScenarioMeta,SimulationSignal,SurvivalMix} from './strategic-features.js';
 import {predictStateValue} from './value-estimator.js';
 import type {ValueEstimatorArtifact} from './value-estimator.js';
 
@@ -40,6 +40,8 @@ export interface ShadowShopAssessment {
  policyVersion:string;
  modelVersion:string;
  regime:StrategicRegime;
+ regimeMix?:{survival:number;growth:number;endgame:number}|undefined;
+ effectiveHoldThreshold?:number|undefined;
  baseProxy:PartialScoreProxyEstimate;
  shop:ShopRecommendation;
  selectedAction:CandidateAction;
@@ -82,17 +84,88 @@ const FEATURE_LABELS_ES:Readonly<Record<string,string>>={
  hasFlashCardReroll:'escala Flash Card al renovar',
 };
 
+export interface EffectiveRegimeParams {
+ weights:Record<string,number>;
+ bias:number;
+ holdThreshold:number;
+}
+
+/** PR B2.3: interpolate regime weights, bias, and holdThreshold once per state from `s in [0, 1]`.
+ * Inherits `isOffBuildPlanet` weight from `isPureUtilityEarly` when not explicitly present in the model. */
+export function interpolateRegimeParams(
+ model:UtilityModelArtifact,
+ mix:Pick<SurvivalMix,'survival'|'otherRegime'>,
+):EffectiveRegimeParams {
+ const surv=model.regimes.survival;
+ const other=model.regimes[mix.otherRegime];
+ const s=mix.survival;
+ if(s<=0)return other;
+ if(s>=1)return surv;
+ const o=1-s;
+ const weights:Record<string,number>={};
+ for(const key in surv.weights){
+  weights[key]=s*(surv.weights[key]??0)+o*(other.weights[key]??0);
+ }
+ for(const key in other.weights){
+  if(!(key in weights))weights[key]=o*(other.weights[key]??0);
+ }
+ if(weights.isOffBuildPlanet===undefined&&weights.isPureUtilityEarly!==undefined){
+  weights.isOffBuildPlanet=weights.isPureUtilityEarly;
+ }
+ return {
+  weights,
+  bias:s*surv.bias+o*other.bias,
+  holdThreshold:s*surv.holdThreshold+o*other.holdThreshold,
+ };
+}
+
+export function scoreFeatureVectorWithParams(
+ features:StrategicFeatureVector,
+ params:Pick<EffectiveRegimeParams,'weights'|'bias'>,
+ round=true,
+):number {
+ let total=params.bias;
+ const vals=features.values;
+ const weights=params.weights;
+ for(const key in vals){
+  const val=vals[key]!;
+  if(val===0)continue;
+  const w=weights[key]??(key==='isOffBuildPlanet'?weights.isPureUtilityEarly:undefined);
+  if(w!==undefined)total+=w*val;
+ }
+ return round?Number(total.toFixed(4)):total;
+}
+
 export function scoreFeatureVector(
  features:StrategicFeatureVector,
  model:UtilityModelArtifact=UTILITY_MODEL_V2_0_SEED,
 ):number {
- const params=model.regimes[features.regime];
- let total=params.bias;
- for(const [key,val] of Object.entries(features.values)){
-  const w=params.weights[key];
-  if(w!==undefined&&val!==0)total+=w*val;
+ return scoreFeatureVectorWithParams(features,model.regimes[features.regime],true);
+}
+
+export function topPositiveContributionsWithWeights(
+ chosen:StrategicFeatureVector,
+ hold:StrategicFeatureVector,
+ weights:Readonly<Record<string,number>>,
+):FeatureContribution[] {
+ const items:FeatureContribution[]=[];
+ const seen=new Set<string>();
+ for(const [feature,w] of Object.entries(weights)){
+  seen.add(feature);
+  if(w===0)continue;
+  const deltaValue=(chosen.values[feature]??0)-(hold.values[feature]??0);
+  if(Math.abs(deltaValue)<1e-6)continue;
+  const contribution=w*deltaValue;
+  items.push({feature,deltaValue:Number(deltaValue.toFixed(3)),weight:w,contribution:Number(contribution.toFixed(3))});
  }
- return Number(total.toFixed(4));
+ if(!seen.has('isOffBuildPlanet')&&weights.isPureUtilityEarly!==undefined&&weights.isPureUtilityEarly!==0){
+  const deltaValue=(chosen.values.isOffBuildPlanet??0)-(hold.values.isOffBuildPlanet??0);
+  if(Math.abs(deltaValue)>=1e-6){
+   const w=weights.isPureUtilityEarly;
+   items.push({feature:'isOffBuildPlanet',deltaValue:Number(deltaValue.toFixed(3)),weight:w,contribution:Number((w*deltaValue).toFixed(3))});
+  }
+ }
+ return items.sort((a,b)=>b.contribution-a.contribution);
 }
 
 export function topPositiveContributions(
@@ -100,16 +173,7 @@ export function topPositiveContributions(
  hold:StrategicFeatureVector,
  model:UtilityModelArtifact,
 ):FeatureContribution[] {
- const weights=model.regimes[chosen.regime].weights;
- const items:FeatureContribution[]=[];
- for(const [feature,w] of Object.entries(weights)){
-  if(w===0)continue;
-  const deltaValue=(chosen.values[feature]??0)-(hold.values[feature]??0);
-  if(Math.abs(deltaValue)<1e-6)continue;
-  const contribution=w*deltaValue;
-  items.push({feature,deltaValue:Number(deltaValue.toFixed(3)),weight:w,contribution:Number(contribution.toFixed(3))});
- }
- return items.sort((a,b)=>b.contribution-a.contribution);
+ return topPositiveContributionsWithWeights(chosen,hold,model.regimes[chosen.regime].weights);
 }
 
 const REGIME_LABELS_ES:Readonly<Record<StrategicRegime,string>>={
@@ -258,6 +322,8 @@ export interface ShadowShopOptions {
  shop2B?:boolean|undefined;
  /** PR B2.2: single immediate-blind MC scenario + boss-distance discount and Luchador no-double-count lock. */
  nextBlindScenario?:boolean|undefined;
+ /** PR B2.3: continuous MC deficit relief, smooth gap closure, smooth survival blend & reserve, pack stability interpolation. */
+ continuousDeficit?:boolean|undefined;
  /** PR B2.2 ablation switch: discount boss proxy terms by `1/(1+d)` and zero `*Boss` at `d=0` (defaults to `nextBlindScenario`). */
  bossDistanceDiscount?:boolean|undefined;
  /** Shared only between the two ranking passes of one shop assessment. */
@@ -300,6 +366,7 @@ export function assessShopShadow(
  const shopCal2B=Boolean(options.shopCal2B);
  const shop2B=options.shop2B===true;
  const nextBlindScenario=options.nextBlindScenario===true;
+ const continuousDeficit=options.continuousDeficit===true;
  const applyBossDistance=options.bossDistanceDiscount??nextBlindScenario;
  const bossDist=(nextBlindScenario||applyBossDistance)?computeBossDistance(state):undefined;
  const baseAlreadyCanSellLuchador=nextBlindScenario?canSellLuchador(state):false;
@@ -329,6 +396,10 @@ export function assessShopShadow(
   ?predictStateValue(state,options.valueModel,{proxy:baseProxy,horizonCash3R:baseHorizonCash})
   :undefined;
  const simHold=options.simByActionId?.get('hold');
+ const survivalMix=continuousDeficit&&mcRegime&&simHold!==undefined
+  ?computeSurvivalMix(state,baseProxy,simHold.baseWinRate,true)
+  :undefined;
+ const interpolatedParams=survivalMix?interpolateRegimeParams(model,survivalMix):undefined;
  const sharedHandIntent=options.handIntent??(()=>{
   const baseIntent=classifyHandIntent(state);
   return (baseIntent.backed.length===0||baseIntent.status==='tie')
@@ -337,12 +408,20 @@ export function assessShopShadow(
  })();
  // Under calibrated mode, avoid the abrupt packEv cliff when selective-sim triggers
  // with a stable board (baseWinRate >= cutoff): only pass simulated instability when baseWinRate < cutoff.
+ // Under B2.3 (`continuousDeficit`), interpolate pack stability smoothly via `survivalMix` (s in [0, 1]).
  const packCtx:PackEvContext=options.packContext??(calibrated
-  ?{
-    simulated:Boolean(simHold&&simHold.baseWinRate<simSurvivalCutoff),
-    ...(simHold&&simHold.baseWinRate<simSurvivalCutoff?{baseWinRate:simHold.baseWinRate,baseStable:false}:{}),
-    ...(objective?{objective}:{}),
-   }
+  ?(survivalMix
+    ?{
+      simulated:survivalMix.survival>0,
+      ...(survivalMix.survival>0?{baseWinRate:simHold!.baseWinRate,baseStable:false}:{}),
+      survivalMix:survivalMix.survival,
+      ...(objective?{objective}:{}),
+     }
+    :{
+      simulated:Boolean(simHold&&simHold.baseWinRate<simSurvivalCutoff),
+      ...(simHold&&simHold.baseWinRate<simSurvivalCutoff?{baseWinRate:simHold.baseWinRate,baseStable:false}:{}),
+      ...(objective?{objective}:{}),
+     })
   :{
     simulated:Boolean(simHold),
     ...(simHold?{baseWinRate:simHold.baseWinRate,baseStable:simHold.baseWinRate>=0.9}:{}),
@@ -389,12 +468,15 @@ export function assessShopShadow(
    ...(shopCal2B?{shopCal2B:true}:{}),
    ...(shop2B?{shop2B:true,luchadorGain}:{}),
    ...(nextBlindScenario?{nextBlindScenario:true}:{}),
+   ...(continuousDeficit?{continuousDeficit:true}:{}),
    ...(options.bossDistanceDiscount!==undefined?{bossDistanceDiscount:options.bossDistanceDiscount}:{}),
    ...(bossDist?{bossDistance:bossDist}:{}),
    ...(manualReserve!==undefined?{manualReserve}:{}),
    ...(afterProxy?{afterProxy}:{}),
   });
-  const utility=scoreFeatureVector(features,model);
+  const utility=interpolatedParams
+   ?scoreFeatureVectorWithParams(features,interpolatedParams,true)
+   :scoreFeatureVector(features,model);
   // PR B2.2 lock: omit analytical +5 * luchadorGain when d = 0 and MC already simulated legal Luchador sale;
   // when d > 0 (distant boss), weight analytical rescue once by b = 1 / (1 + d).
   const luchadorScale=applyBossDistance&&bossDist?bossDist.bossDiscount:1;
@@ -406,7 +488,8 @@ export function assessShopShadow(
 
  const holdEntry=extracted.find(e=>e.candidate.action.kind==='hold')??extracted[0]!;
  const regime=holdEntry.features.regime;
- const holdThreshold=model.regimes[regime].holdThreshold;
+ const holdThreshold=interpolatedParams?interpolatedParams.holdThreshold:model.regimes[regime].holdThreshold;
+ const activeWeights=interpolatedParams?interpolatedParams.weights:model.regimes[regime].weights;
 
  const contribMode=options.computeContributions??'all';
  const scored:ScoredShadowCandidate[]=extracted.map(entry=>({
@@ -414,7 +497,7 @@ export function assessShopShadow(
   features:entry.features,
   score:entry.score,
   marginOverHold:Number((entry.score-holdEntry.score).toFixed(4)),
-  topContributions:contribMode==='all'?topPositiveContributions(entry.features,holdEntry.features,model):[],
+  topContributions:contribMode==='all'?topPositiveContributionsWithWeights(entry.features,holdEntry.features,activeWeights):[],
  })).sort(candidateTieOrder);
 
  const holdScored=scored.find(s=>s.candidate.action.kind==='hold')??scored[0]!;
@@ -431,9 +514,9 @@ export function assessShopShadow(
  const bestNonHold=scored.find(s=>s.candidate.action.kind!=='hold'&&fitsObjective(s));
  const chosen=bestNonHold&&bestNonHold.marginOverHold>=holdThreshold?bestNonHold:holdScored;
  if(contribMode==='chosen'){
-  chosen.topContributions=topPositiveContributions(chosen.features,holdEntry.features,model);
+  chosen.topContributions=topPositiveContributionsWithWeights(chosen.features,holdEntry.features,activeWeights);
   if(bestNonHold&&bestNonHold!==chosen){
-   bestNonHold.topContributions=topPositiveContributions(bestNonHold.features,holdEntry.features,model);
+   bestNonHold.topContributions=topPositiveContributionsWithWeights(bestNonHold.features,holdEntry.features,activeWeights);
   }
  }
 
@@ -450,6 +533,7 @@ export function assessShopShadow(
   mcRegime,
   shop2B,
   ...(nextBlindScenario?{nextBlindScenario:true}:{}),
+  ...(continuousDeficit?{continuousDeficit:true}:{}),
   ...(bossDist?{bossDistance:bossDist}:{}),
   deltaLogNext:chosen.features.values.deltaProxyLogScore,
   deltaLogBoss:chosen.features.values.deltaProxyLogBoss,
@@ -466,6 +550,8 @@ export function assessShopShadow(
   policyVersion:SHADOW_POLICY_VERSION,
   modelVersion:model.modelVersion,
   regime,
+  ...(survivalMix?{regimeMix:{survival:survivalMix.survival,growth:survivalMix.growth,endgame:survivalMix.endgame}}:{ }),
+  ...(interpolatedParams?{effectiveHoldThreshold:holdThreshold}:{}),
   baseProxy,
   shop,
   selectedAction:chosen.candidate.action,

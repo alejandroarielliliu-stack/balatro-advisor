@@ -125,13 +125,13 @@ export const ACTIVE_SHOP_POLICY_PROFILE:ShopPolicyProfile=Object.freeze({
  selectiveSimDefaults:FAST_MC_DEFAULTS,
 });
 
-/** Explicit opt-in Bloque 2 development profile (never auto-promoted; enables verified B2.1 + B2.2 flags). */
+/** Explicit opt-in Bloque 2 development profile (never auto-promoted; enables verified B2.1 + B2.2 + B2.3 flags). */
 export const B2_DEV_SHOP_POLICY_PROFILE:ShopPolicyProfile=Object.freeze({
  id:'utility-b2-dev',
  policyVersion:'utility-b2-dev',
  historical:false,
- extractorVersion:'features-b2-2',
- b2Flags:Object.freeze({...DEFAULT_B2_FEATURE_FLAGS,traceV2:true,nextBlindScenario:true}),
+ extractorVersion:'features-b2-3',
+ b2Flags:Object.freeze({...DEFAULT_B2_FEATURE_FLAGS,traceV2:true,nextBlindScenario:true,continuousDeficit:true}),
  phaseA:resolvePhaseAConfig('A2-2b'),
  calibrated:true,
  mcRegime:true,
@@ -348,6 +348,7 @@ export function buildSelectiveSimOptionsForProfile(
   ...(profile.shopCal2B?{shopCal2B:true}:{}),
   ...(profile.shop2B?{shop2B:true}:{}),
   ...(profile.b2Flags.nextBlindScenario?{nextBlindScenario:true}:{}),
+  ...(profile.b2Flags.continuousDeficit?{continuousDeficit:true}:{}),
   ...(runtime.objective?{objective:runtime.objective}:{}),
   ...(runtime.computeContributions?{computeContributions:runtime.computeContributions}:{}),
   selectiveSim,
