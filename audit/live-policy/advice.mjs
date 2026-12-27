@@ -550,6 +550,7 @@ async function workerLoop() {
                 shop2B: resolvedProfile.shop2B,
                 nextBlindScenario: resolvedProfile.b2Flags.nextBlindScenario,
                 continuousDeficit: resolvedProfile.b2Flags.continuousDeficit,
+                swapOpportunityCost: resolvedProfile.b2Flags.swapOpportunityCost,
               })
             : null;
           const advice = {

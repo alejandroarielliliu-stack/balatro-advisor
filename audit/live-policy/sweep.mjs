@@ -74,6 +74,7 @@ export const MANIFEST_DEPENDENCY_PATHS = Object.freeze([
   'dist/src/advisor/hand-intent.js',
   'dist/src/advisor/decision-contract.js',
   'dist/src/advisor/shop-policy-profile.js',
+  'dist/src/advisor/shop-fallback.js',
   'dist/src/advisor/pack-ev.js',
   'dist/src/advisor/partial-score-proxy.js',
   'dist/src/advisor/models/utility-v2.0-seed.js',
@@ -160,6 +161,20 @@ const isEternalCard = card => Boolean(
 );
 const visibleCreditLimit = (jokerCards, excludeIdx = -1) =>
   (jokerCards ?? []).reduce((sum, c, idx) => sum + (idx !== excludeIdx && c?.key === 'j_credit_card' ? 20 : 0), 0);
+
+const BRIDGE_UNSUPPORTED_BLOCK_CODES = new Set([
+  'api_negative_full_slot',
+  'executor_negative_full_slot',
+  'consumables_full',
+  'bridge_consumable_sell_uncertified',
+]);
+
+/** Distinguish BalatroBot bridge limitations from genuine game-rule illegality. */
+export function classifyBlockCategory(code) {
+  if (!code) return null;
+  if (BRIDGE_UNSUPPORTED_BLOCK_CODES.has(code)) return 'bridgeUnsupported';
+  return 'illegal';
+}
 
 /** Validate full pre-sell swap legality against live visible BalatroBot state + executor caps. */
 export function shopStepCost(method, shop2B) {

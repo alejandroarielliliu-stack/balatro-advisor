@@ -292,9 +292,27 @@ export function packEvShopChoice(state:GameStateV02,context:PackEvContext):Extra
  return best?{kind:'pack',offerId:best.offerId,basis:'pool_ev',reason:best.reason}:null;
 }
 
-/** Deterministic multi-round cash projection (0 unused hands in projected rounds, stopping before Ante 8 Boss win).
+export interface EconomicHorizonBreakdown {
+ readonly principal:number;
+ readonly blindRewards:number;
+ readonly interest:number;
+ readonly jokerIncome:number;
+ readonly rentalCost:number;
+ readonly netJokerFlow:number;
+ readonly total:number;
+ readonly roundsProjected:number;
+ readonly modeledEconJokerIds:readonly string[];
+}
+
+/** Deterministic multi-round cash projection with explicit breakdown of principal, blind rewards,
+ * interest, and modeled joker cash flow (stopping before Ante 8 Boss win).
  * Never invents unknown deck cards, Rocket counters or perishable remaining rounds. */
-export function projectEconomicHorizon(state:GameStateV02,startBalance:number,totalRounds:number,startAfterCurrent:boolean):number|null {
+export function projectEconomicHorizonBreakdown(
+ state:GameStateV02,
+ startBalance:number,
+ totalRounds:number,
+ startAfterCurrent:boolean,
+):EconomicHorizonBreakdown|null {
  const blind=value(state.observed.nextBlind),deckId=value(state.observed.deckId),stakeId=value(state.observed.stakeId);
  const deck=deckDefinition(deckId??''),stake=stakeDefinition(stakeId??'');
  const vouchers=value(state.observed.outOfScope)?.vouchers,jokers=value(state.observed.jokers);
@@ -325,6 +343,12 @@ export function projectEconomicHorizon(state:GameStateV02,startBalance:number,to
  const steps=startAfterCurrent?Math.max(0,totalRounds-1):totalRounds;
  let cur=startAfterCurrent?nextBlindAfter(state,blind):blind;
  let balance=startBalance;
+ let blindRewards=0;
+ let interestTotal=0;
+ let jokerIncomeTotal=0;
+ let rentalCostTotal=0;
+ let roundsProjected=0;
+ const modeledIds=new Set<string>();
  const cap=deck.income.interest?interestCap(vouchers):0;
  for(let step=0;step<steps&&cur;step++){
   if(cur.ante===8&&cur.kind==='boss')break;
@@ -332,23 +356,47 @@ export function projectEconomicHorizon(state:GameStateV02,startBalance:number,to
   if(!req.ok)break;
   const rentals=roster.filter(item=>item.rental).length*RENTAL_ROUND_COST;
   balance-=rentals;
+  rentalCostTotal+=rentals;
   const active=roster.filter(item=>item.perishLeft>1);
   const moons=active.filter(item=>item.id==='to_the_moon').length;
+  if(moons>0&&cap>0)modeledIds.add('to_the_moon');
   const interest=cap?Math.min(cap,Math.max(0,Math.floor(balance/5)))*(1+moons):0;
+  interestTotal+=interest;
   let jokerIncome=0;
   for(const item of active){
-   if(item.id==='golden_joker')jokerIncome+=GOLDEN_ROUND_INCOME;
-   else if(item.id==='cloud_9')jokerIncome+=nines;
+   if(item.id==='golden_joker'){jokerIncome+=GOLDEN_ROUND_INCOME;modeledIds.add('golden_joker');}
+   else if(item.id==='cloud_9'){jokerIncome+=nines;modeledIds.add('cloud_9');}
    else if(item.id==='rocket'){
     if(cur.kind==='boss')item.rocketDollars+=2;
     jokerIncome+=item.rocketDollars;
+    modeledIds.add('rocket');
    }
   }
+  jokerIncomeTotal+=jokerIncome;
+  blindRewards+=req.reward;
   for(const item of roster)if(Number.isFinite(item.perishLeft)&&item.perishLeft>0)item.perishLeft--;
   balance+=req.reward+interest+jokerIncome;
+  roundsProjected++;
   cur=nextBlindAfter(state,cur);
  }
- return balance;
+ return {
+  principal:startBalance,
+  blindRewards,
+  interest:interestTotal,
+  jokerIncome:jokerIncomeTotal,
+  rentalCost:rentalCostTotal,
+  netJokerFlow:jokerIncomeTotal-rentalCostTotal,
+  total:balance,
+  roundsProjected,
+  modeledEconJokerIds:[...modeledIds],
+ };
+}
+
+/** Deterministic multi-round cash projection (0 unused hands in projected rounds, stopping before Ante 8 Boss win).
+ * Never invents unknown deck cards, Rocket counters or perishable remaining rounds. */
+export function projectEconomicHorizon(state:GameStateV02,startBalance:number,totalRounds:number,startAfterCurrent:boolean):number|null {
+ const breakdown=projectEconomicHorizonBreakdown(state,startBalance,totalRounds,startAfterCurrent);
+ return breakdown?breakdown.total:null;
 }
 
 function telescopeAlignedWithBuild(state:GameStateV02):boolean {

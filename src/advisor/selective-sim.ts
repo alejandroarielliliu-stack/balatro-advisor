@@ -1,6 +1,8 @@
 import {bossScenario,canSellLuchador} from './boss-scenario.js';
 import type {GameStateV02} from '../state/model.js';
-import {generateShopCandidates,refreshPackCandidatesEv} from './candidate-generator.js';
+import {diagnoseUnavailableJokerSwaps,generateShopCandidates,refreshPackCandidatesEv} from './candidate-generator.js';
+import type {SwapExclusionDiagnostic} from './candidate-generator.js';
+import type {ShopHygieneVetoEntry} from './deck-hygiene.js';
 import {estimateFastBlindMc,FAST_BLIND_MC_DEFAULT_SAMPLES} from './fast-blind-mc.js';
 import {classifyHandIntent} from './hand-intent.js';
 import {estimateBlindSurvival} from './next-blind-survival.js';
@@ -961,6 +963,8 @@ export interface AuditTraceCandidateDetail {
  kind:string;
  rank:number;
  marginOverHold:number;
+ hygieneCost?:number|undefined;
+ swapActionValue?:number|undefined;
  provenance:SimulationProvenance;
  hasOwnMC:boolean;
  targetChips:number|null;
@@ -979,7 +983,23 @@ export interface AuditTraceCompactCandidate {
  kind:string;
  rank:number;
  marginOverHold:number;
+ hygieneCost?:number|undefined;
  skipReason:SkippedSimCandidateReason|null;
+}
+
+export interface AuditTraceMissedSwapBeforeMc {
+ actionId:string;
+ rank:number;
+ marginOverHold:number;
+ deltaProxyLogScore:number;
+ addsActiveXMult:number;
+}
+
+export interface AuditTraceSwapDiagnostics {
+ illegal:SwapExclusionDiagnostic[];
+ bridgeUnsupported:SwapExclusionDiagnostic[];
+ hygieneVetoes:readonly ShopHygieneVetoEntry[];
+ missedPromisingBeforeMc:AuditTraceMissedSwapBeforeMc[];
 }
 
 export interface DecisionAuditTrace {
@@ -1004,6 +1024,7 @@ export interface DecisionAuditTrace {
  simElapsedMs:number;
  detailedCandidates:AuditTraceCandidateDetail[];
  otherCandidates:AuditTraceCompactCandidate[];
+ swapDiagnostics?:AuditTraceSwapDiagnostics|undefined;
 }
 
 /** On-demand detailed decision audit trace (kept strictly off the normal hot path unless requested). */
@@ -1017,6 +1038,7 @@ export function buildDecisionAuditTrace(
   shop2B?:boolean|undefined;
   nextBlindScenario?:boolean|undefined;
   continuousDeficit?:boolean|undefined;
+  swapOpportunityCost?:boolean|undefined;
  }={},
 ):DecisionAuditTrace {
  const model=options.model??UTILITY_MODEL_V2_0_SEED;
@@ -1058,6 +1080,10 @@ export function buildDecisionAuditTrace(
     kind:act.kind,
     rank:i+1,
     marginOverHold:item.marginOverHold,
+    ...(options.swapOpportunityCost?{
+     hygieneCost:item.hygieneCost??0,
+     ...(act.kind==='swap_joker'?{swapActionValue:item.features.values.isSwapAction??1}:{}),
+    }:{}),
     provenance,
     hasOwnMC,
     targetChips:sig?.scenario?.targetChips??null,
@@ -1075,6 +1101,7 @@ export function buildDecisionAuditTrace(
     kind:act.kind,
     rank:i+1,
     marginOverHold:item.marginOverHold,
+    ...(options.swapOpportunityCost?{hygieneCost:item.hygieneCost??0}:{}),
     skipReason:skipById.get(act.actionId)??null,
    });
   }
@@ -1093,6 +1120,36 @@ export function buildDecisionAuditTrace(
   deltaLogBoss:chosenEntry.features.values.deltaProxyLogBoss,
   verifiableAction:chosenIsVerifiable,
  });
+ let swapDiagnostics:AuditTraceSwapDiagnostics|undefined;
+ if(options.swapOpportunityCost){
+  const unavailable=diagnoseUnavailableJokerSwaps(state);
+  const illegal=unavailable.filter(u=>u.category==='illegal');
+  const bridgeUnsupported=unavailable.filter(u=>u.category==='bridgeUnsupported');
+  const missedPromisingBeforeMc:AuditTraceMissedSwapBeforeMc[]=[];
+  for(let i=0;i<assessment.ranked.length;i++){
+   const item=assessment.ranked[i]!;
+   const act=item.candidate.action;
+   if(act.kind!=='swap_joker')continue;
+   if(skipById.get(act.actionId)!=='cutoff')continue;
+   const deltaProxy=item.features.values.deltaProxyLogScore??0;
+   const addX=item.features.values.addsActiveXMult??0;
+   if(item.marginOverHold>0||deltaProxy>0.05||addX>0){
+    missedPromisingBeforeMc.push({
+     actionId:act.actionId,
+     rank:i+1,
+     marginOverHold:item.marginOverHold,
+     deltaProxyLogScore:deltaProxy,
+     addsActiveXMult:addX,
+    });
+   }
+  }
+  swapDiagnostics={
+   illegal,
+   bridgeUnsupported,
+   hygieneVetoes:assessment.hygieneVetoes??[],
+   missedPromisingBeforeMc,
+  };
+ }
  return {
   schemaVersion:'b2.1-trace-v1',
   next:assessment.selectiveSim.nextScenario??extractScenarioMeta(state),
@@ -1119,5 +1176,6 @@ export function buildDecisionAuditTrace(
   simElapsedMs:assessment.selectiveSim.elapsedMs,
   detailedCandidates,
   otherCandidates,
+  ...(swapDiagnostics?{swapDiagnostics}:{}),
  };
 }

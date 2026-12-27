@@ -11,8 +11,9 @@ import type {PartialScoreProxyEstimate} from './partial-score-proxy.js';
 import {
  ECON_JOKERS,ECON_VOUCHERS,PERSISTENT_RESOURCE_VOUCHERS,SURPLUS_SCALING_VOUCHERS,
  TIER0_UTILITY_JOKERS,TIER2_SCALING_JOKERS,TIER3_XMULT_JOKERS,UNMODELED_ACTIVE_ECON_JOKERS,
- effectiveInterestReserve,isFinalBossShop,ownsCashScalingJoker,projectEconomicHorizon,shopAnte,
+ effectiveInterestReserve,isFinalBossShop,ownsCashScalingJoker,projectEconomicHorizon,projectEconomicHorizonBreakdown,shopAnte,
 } from './shop-fallback.js';
+import type {EconomicHorizonBreakdown} from './shop-fallback.js';
 import {inferPrimaryHand} from './skip-tag-strategy.js';
 import {classifyHandIntent} from './hand-intent.js';
 import type {HandIntentClassification} from './hand-intent.js';
@@ -28,6 +29,10 @@ const UNIVERSAL_SCALING_XMULT=new Set([
  'blueprint','brainstorm','constellation','hologram','cavendish','blackboard',
  'card_sharp','ramen','photograph','baseball','steel_joker','drivers_license',
  'triboulet','canio','yorick',
+]);
+const DECK_DEPENDENT_XMULT_JOKERS=new Set([
+ 'baron','steel_joker','drivers_license','blackboard','photograph','triboulet',
+ 'flower_pot','seeing_double','bloodstone','ancient','idol',
 ]);
 
 export type SimulationProvenance='simulated'|'inherited'|'unavailable';
@@ -63,11 +68,13 @@ export interface SimulationSignal {
 export interface HorizonCashCacheEntry {
  money:number;
  value:number|null;
+ breakdown?:EconomicHorizonBreakdown|null|undefined;
 }
 
 export interface FeatureExtractionContext {
  baseProxy?:PartialScoreProxyEstimate|undefined;
  baseHorizonCash?:number|null|undefined;
+ baseHorizonBreakdown?:EconomicHorizonBreakdown|null|undefined;
  horizonCashCache?:WeakMap<GameStateV02,HorizonCashCacheEntry>|undefined;
  simByActionId?:ReadonlyMap<string,SimulationSignal>|undefined;
  valueModel?:ValueEstimatorArtifact|undefined;
@@ -91,6 +98,8 @@ export interface FeatureExtractionContext {
  nextBlindScenario?:boolean|undefined;
  /** PR B2.3: continuous MC deficit relief, smooth gap closure, smooth survival blend & reserve, dedicated off-build planet feature. */
  continuousDeficit?:boolean|undefined;
+ /** PR B2.4: continuous swap xMult ratio, pass-2 structural swap friction relief, and unmodeled econ column. */
+ swapOpportunityCost?:boolean|undefined;
  /** PR B2.2 ablation switch: discount boss proxy terms by `1/(1+d)` and zero `*Boss` at `d=0` (defaults to `nextBlindScenario`). */
  bossDistanceDiscount?:boolean|undefined;
  /** Optional precomputed boss distance info (1 pass per shop state). */
@@ -267,6 +276,73 @@ export function computeSmoothGapClosure(marginBefore:number,deltaLog:number):num
  return need*Math.min(1.5,deltaLog/denom);
 }
 
+/** PR B2.4: continuous known active xMult gain `x = clip(log2(max(1, X_after) / max(1, X_before)))` for swaps.
+ * Returns `{ value: 0, known: 0 }` when activation or relevant counters are uncertain. */
+export function computeSwapActiveXMult(
+ beforeX:number,
+ afterX:number,
+ uncertain:boolean,
+):{value:number;known:0|1} {
+ if(uncertain||!Number.isFinite(beforeX)||!Number.isFinite(afterX)){
+  return {value:0,known:0};
+ }
+ const ratio=Math.max(1,afterX)/Math.max(1,beforeX);
+ return {value:clip01(Math.log2(ratio)),known:1};
+}
+
+export interface SwapFrictionOptions {
+ isFullTraySwap:boolean;
+ holdSim?:SimulationSignal|undefined;
+ candSim?:SimulationSignal|undefined;
+ deltaLogNext:number;
+ relief:number;
+ reliefKnown:0|1;
+ soldHasUnknownCounter:boolean;
+}
+
+export interface SwapFrictionResult {
+ isSwapAction:number;
+ g:number;
+ safe:0|1;
+ applied:boolean;
+}
+
+function hasComparableOwnMc(holdSim?:SimulationSignal|undefined,candSim?:SimulationSignal|undefined):boolean {
+ if(!holdSim||!candSim||holdSim.provenance!=='simulated'||candSim.provenance!=='simulated')return false;
+ const samples=holdSim.samples??0;
+ if(!Number.isFinite(samples)||samples<=0||candSim.samples!==samples)return false;
+ if(!Number.isFinite(holdSim.candidateWinRate)||!Number.isFinite(candSim.candidateWinRate))return false;
+ const hSc=holdSim.scenario;
+ const cSc=candSim.scenario;
+ if(!hSc||!cSc||hSc.blindKind==='unknown'||cSc.blindKind==='unknown'||hSc.ante===null||cSc.ante===null)return false;
+ const sameSlot=hSc.ante===cSc.ante&&hSc.blindKind===cSc.blindKind;
+ const sameTargetAndBoss=hSc.targetChips===cSc.targetChips&&hSc.bossName===cSc.bossName;
+ const validIntervention=sameSlot&&candSim.legalIntervention==='luchador_boss_disable';
+ return sameSlot&&(sameTargetAndBoss||validIntervention);
+}
+
+/** PR B2.4: relieve only BT's structural `isSwapAction` class penalty on pass 2 for full-tray swaps
+ * with own comparable MC signal and no unknown counter on the sold joker.
+ * `g = clip((p_a - p_h) + 0.25 * relief)`, `safe = 1` iff `p_a >= p_h && deltaLogNext >= 0`,
+ * `isSwapAction = 1 - safe * clip(4 * g)` (bounded in [0, 1]). */
+export function computeSwapActionFriction(options:SwapFrictionOptions):SwapFrictionResult {
+ if(!options.isFullTraySwap)return {isSwapAction:0,g:0,safe:0,applied:false};
+ if(
+  options.soldHasUnknownCounter
+  ||!Number.isFinite(options.deltaLogNext)
+  ||!hasComparableOwnMc(options.holdSim,options.candSim)
+ ){
+  return {isSwapAction:1,g:0,safe:0,applied:false};
+ }
+ const pH=options.holdSim!.candidateWinRate;
+ const pA=options.candSim!.candidateWinRate;
+ const relief=options.reliefKnown===1&&Number.isFinite(options.relief)?options.relief:0;
+ const g=clip01((pA-pH)+0.25*relief);
+ const safe:0|1=(pA>=pH&&options.deltaLogNext>=0)?1:0;
+ const isSwapAction=1-safe*clip01(4*g);
+ return {isSwapAction:Object.is(isSwapAction,-0)?0:isSwapAction,g,safe,applied:true};
+}
+
 export interface TacticalCashReserveOptions {
  calibrated?:boolean|undefined;
  mcRegime?:boolean|undefined;
@@ -370,6 +446,7 @@ export function extractStrategicFeatures(
  const shop2B=context.shop2B===true;
  const nextBlindScenario=context.nextBlindScenario===true;
  const continuousDeficit=context.continuousDeficit===true;
+ const swapOpportunityCost=context.swapOpportunityCost===true;
  const applyBossDistance=context.bossDistanceDiscount??nextBlindScenario;
  const bossDist=(nextBlindScenario||applyBossDistance)?(context.bossDistance??computeBossDistance(state)):undefined;
  const proxyOpts=(calibrated||strictObservedCounters||shopCal2B||shop2B||nextBlindScenario)
@@ -412,14 +489,32 @@ export function extractStrategicFeatures(
   ||shop?.cardOffers.some(c=>value(c.price)===0)
  );
 
- const baseHorizon=context.baseHorizonCash!==undefined?context.baseHorizonCash:projectEconomicHorizon(state,moneyBefore,3,false);
+ let baseHorizonBreakdown:EconomicHorizonBreakdown|null|undefined=context.baseHorizonBreakdown;
+ let baseHorizon:number|null;
+ if(swapOpportunityCost){
+  if(baseHorizonBreakdown===undefined){
+   baseHorizonBreakdown=projectEconomicHorizonBreakdown(state,moneyBefore,3,false);
+  }
+  baseHorizon=context.baseHorizonCash!==undefined
+   ?context.baseHorizonCash
+   :(baseHorizonBreakdown?baseHorizonBreakdown.total:null);
+ } else {
+  baseHorizon=context.baseHorizonCash!==undefined?context.baseHorizonCash:projectEconomicHorizon(state,moneyBefore,3,false);
+ }
+ let afterHorizonBreakdown:EconomicHorizonBreakdown|null=null;
  let afterHorizon:number|null;
  if(candidate.action.kind==='hold'){
   afterHorizon=baseHorizon;
+  afterHorizonBreakdown=baseHorizonBreakdown??null;
  } else {
   const cachedH=context.horizonCashCache?.get(candidate.projectedState);
-  if(cachedH&&cachedH.money===moneyAfter){
+  if(cachedH&&cachedH.money===moneyAfter&&(!swapOpportunityCost||cachedH.breakdown!==undefined)){
    afterHorizon=cachedH.value;
+   afterHorizonBreakdown=cachedH.breakdown??null;
+  } else if(swapOpportunityCost){
+   afterHorizonBreakdown=projectEconomicHorizonBreakdown(candidate.projectedState,moneyAfter,3,false);
+   afterHorizon=afterHorizonBreakdown?afterHorizonBreakdown.total:null;
+   context.horizonCashCache?.set(candidate.projectedState,{money:moneyAfter,value:afterHorizon,breakdown:afterHorizonBreakdown});
   } else {
    afterHorizon=projectEconomicHorizon(candidate.projectedState,moneyAfter,3,false);
    context.horizonCashCache?.set(candidate.projectedState,{money:moneyAfter,value:afterHorizon});
@@ -474,6 +569,8 @@ export function extractStrategicFeatures(
   :undefined;
  const soldHasUnknownCounter=!!soldJokerInstance&&Object.values(soldJokerInstance.counters).some(f=>f.status==='unknown')
   &&!Object.values(soldJokerInstance.counters).some(f=>f.status==='known');
+ const soldHasAnyUnknownCounter=candidate.action.kind==='swap_joker'
+  &&(!soldJokerInstance||Object.values(soldJokerInstance.counters).some(f=>f.status==='unknown'));
 
  const boughtIsRental=candidate.boughtJokerStickers?.includes('rental')??false;
  const boughtIsUniversalXMult=inSet(boughtId,UNIVERSAL_SCALING_XMULT);
@@ -694,8 +791,74 @@ export function extractStrategicFeatures(
  const bossCounterScale=applyBossDistance&&bossDist?bossDist.bossDiscount:1;
 
  const holdSim=context.simByActionId?.get('hold');
- const reliefInfo=continuousDeficit?computeDeficitRelief(holdSim,sim):{relief:0,known:0 as const,holdLoss:null,candLoss:null};
+ const reliefInfo=(continuousDeficit||swapOpportunityCost)
+  ?computeDeficitRelief(holdSim,sim)
+  :{relief:0,known:0 as const,holdLoss:null,candLoss:null};
  const reliefBoost=continuousDeficit?0.25*reliefInfo.relief:0;
+
+ // PR B2.4: continuous known active xMult ratio for swaps, pass-2 structural swap friction relief,
+ // and parallel unmodeled econ column (monetary calculation unchanged until B2.5).
+ let addsActiveXMultVal=isBuyOrSwap&&deltaXMult>=0.35
+  ?clamp(Math.log2(Math.max(1,afterProxy.composition.activeXMultProduct/Math.max(1,baseProxy.composition.activeXMultProduct))),0,2.0)
+  :0;
+ let swapXMultKnown:0|1=1;
+ if(swapOpportunityCost&&candidate.action.kind==='swap_joker'){
+  const projectedJokers=value(candidate.projectedState.observed.jokers);
+  const boughtInst=projectedJokers&&projectedJokers.length>0?projectedJokers[projectedJokers.length-1]:undefined;
+  const boughtHasUnknownCounter=Boolean(
+   boughtInst
+   &&Object.values(boughtInst.counters).some(f=>f.status==='unknown'),
+  );
+  const boughtNorm=boughtId?normalizeCanonicalJokerId(boughtId):'';
+  const ownsOops=owned.some(j=>normalizeCanonicalJokerId(j.catalogId)==='oops'&&j.instanceId!==candidate.action.sellInstanceId);
+  const boughtUncertainActivation=
+   boughtNorm==='idol'
+   ||(boughtNorm==='ancient'&&boughtInst?.counters.suit?.status!=='known')
+   ||(boughtNorm==='bloodstone'&&!ownsOops)
+   ||(boughtNorm==='throwback'&&ctx?.blindsSkipped?.status!=='known')
+   ||(DECK_DEPENDENT_XMULT_JOKERS.has(boughtNorm)&&afterProxy.deckAssumed==='unknown_conservative')
+   ||((boughtNorm==='blueprint'||boughtNorm==='brainstorm')&&baseProxy.composition.unknownCounterCount>0);
+  const handSwitchArtifact=afterProxy.bestHand!==baseProxy.bestHand&&deltaLogNext<=0;
+  const swapX=handSwitchArtifact
+   ?{value:0,known:1 as const}
+   :computeSwapActiveXMult(
+     baseProxy.composition.activeXMultProduct,
+     afterProxy.composition.activeXMultProduct,
+     soldHasAnyUnknownCounter||boughtHasUnknownCounter||boughtUncertainActivation,
+    );
+  addsActiveXMultVal=swapX.value;
+  swapXMultKnown=swapX.known;
+ }
+
+ const isFullTraySwap=candidate.action.kind==='swap_joker'&&owned.length>=slots;
+ const isSwapActionVal=candidate.action.kind==='swap_joker'
+  ?(swapOpportunityCost
+    ?computeSwapActionFriction({
+      isFullTraySwap,
+      holdSim,
+      candSim:sim,
+      deltaLogNext,
+      relief:reliefInfo.relief,
+      reliefKnown:reliefInfo.known,
+      soldHasUnknownCounter:soldHasAnyUnknownCounter,
+     }).isSwapAction
+    :1)
+  :0;
+
+ let addsUnmodeledEconEngineVal:number|undefined;
+ if(swapOpportunityCost){
+  if(baseHorizonBreakdown&&afterHorizonBreakdown){
+   const boughtNorm=boughtId?normalizeCanonicalJokerId(boughtId):'';
+   const soldNorm=soldId?normalizeCanonicalJokerId(soldId):'';
+   const boughtAlreadyModeled=Boolean(boughtNorm&&afterHorizonBreakdown.modeledEconJokerIds.includes(boughtNorm));
+   const soldAlreadyModeled=Boolean(soldNorm&&baseHorizonBreakdown.modeledEconJokerIds.includes(soldNorm));
+   const boughtUnmodeled=boughtAlreadyModeled?0:boughtEconVal;
+   const soldUnmodeled=soldAlreadyModeled?0:soldEconVal;
+   addsUnmodeledEconEngineVal=Number((boughtUnmodeled-soldUnmodeled).toFixed(3));
+  } else {
+   addsUnmodeledEconEngineVal=Number((boughtEconVal-soldEconVal).toFixed(3));
+  }
+ }
 
  const values:Record<string,number>={
   // 1. Exact MC survival (knownFlag=1 only when MC actually simulated this candidate).
@@ -721,9 +884,10 @@ export function extractStrategicFeatures(
   // 3. Composition balance.
   addsMissingBaseMult:isBuyOrSwap&&needsBaseMult&&deltaFlatMult>=4?clamp(deltaFlatMult/15,0.4,1.5):0,
   addsMissingChips:isBuyOrSwap&&needsChips&&deltaChips>=30?clamp(deltaChips/80,0.4,1.5):0,
-  addsActiveXMult:isBuyOrSwap&&deltaXMult>=0.35?clamp(Math.log2(Math.max(1,afterProxy.composition.activeXMultProduct/Math.max(1,baseProxy.composition.activeXMultProduct))),0,2.0):0,
+  addsActiveXMult:addsActiveXMultVal,
   addsScalingPotential:Number((boughtScalingVal-soldScalingVal).toFixed(3)),
   addsEconEngine:Number((boughtEconVal-soldEconVal).toFixed(3)),
+  ...(addsUnmodeledEconEngineVal!==undefined?{addsUnmodeledEconEngine:addsUnmodeledEconEngineVal}:{}),
   isDormantXMultWhenStarving:isDormantXMultBought&&needsBaseMult?1:0,
   sellsUnknownCounterScaler,
   replacesWeakOrDecaying:replacesWeakOrDecaying?1:0,
@@ -767,7 +931,7 @@ export function extractStrategicFeatures(
   hasFlashCardReroll:candidate.action.kind==='reroll'&&ownsFlashCard?1:0,
   isLateFullSlotSpectral,
   isHoldAction:candidate.action.kind==='hold'?1:0,
-  isSwapAction:candidate.action.kind==='swap_joker'?1:0,
+  isSwapAction:isSwapActionVal,
   isStandaloneSell:isStandaloneSellVal,
   openSlotRatio:slots>0?openSlots/slots:0,
   anteProgress:clamp(ante/8,0.125,1.25),
@@ -789,6 +953,7 @@ export function extractStrategicFeatures(
   deltaSimWinRate:hasOwnMc?1:0,
   simSpareHandRate:hasOwnMc?1:0,
   ...(continuousDeficit?{simDeficitRelief:reliefInfo.known}:{}),
+  ...(swapOpportunityCost?{addsActiveXMult:swapXMultKnown}:{}),
   deltaValueSurvive3R:valueKnown,
   deltaValueExpectedAnte:valueKnown,
   deltaHorizonCash3RNorm:deltaHorizon!==null?1:0,

@@ -1,4 +1,5 @@
 import {shopDeckHygiene} from './deck-hygiene.js';
+import type {ShopHygieneVetoEntry} from './deck-hygiene.js';
 import {bossScenario,canSellLuchador,computeBossDistance} from './boss-scenario.js';
 import type {GameStateV02} from '../state/model.js';
 import {generateShopCandidates} from './candidate-generator.js';
@@ -12,7 +13,7 @@ import type {PartialScoreProxyEstimate} from './partial-score-proxy.js';
 import type {PackEvContext} from './pack-ev.js';
 import type {ShopPlan} from './shop-context.js';
 import type {ShopRecommendation,VisiblePurchaseKind} from './shop-fallback.js';
-import {effectiveInterestReserve,projectEconomicHorizon} from './shop-fallback.js';
+import {effectiveInterestReserve,projectEconomicHorizon,projectEconomicHorizonBreakdown} from './shop-fallback.js';
 import {inferPrimaryHand} from './skip-tag-strategy.js';
 import {computeSurvivalMix,computeTacticalCashReserve,extractStrategicFeatures} from './strategic-features.js';
 import type {HorizonCashCacheEntry,SimulationScenarioMeta,SimulationSignal,SurvivalMix} from './strategic-features.js';
@@ -33,6 +34,7 @@ export interface ScoredShadowCandidate {
  features:StrategicFeatureVector;
  score:number;
  marginOverHold:number;
+ hygieneCost?:number|undefined;
  topContributions:FeatureContribution[];
 }
 
@@ -42,6 +44,7 @@ export interface ShadowShopAssessment {
  regime:StrategicRegime;
  regimeMix?:{survival:number;growth:number;endgame:number}|undefined;
  effectiveHoldThreshold?:number|undefined;
+ hygieneVetoes?:readonly ShopHygieneVetoEntry[]|undefined;
  baseProxy:PartialScoreProxyEstimate;
  shop:ShopRecommendation;
  selectedAction:CandidateAction;
@@ -324,6 +327,8 @@ export interface ShadowShopOptions {
  nextBlindScenario?:boolean|undefined;
  /** PR B2.3: continuous MC deficit relief, smooth gap closure, smooth survival blend & reserve, pack stability interpolation. */
  continuousDeficit?:boolean|undefined;
+ /** PR B2.4: continuous swap xMult ratio, pass-2 structural swap friction relief, and hygiene/unmodeled econ diagnostics. */
+ swapOpportunityCost?:boolean|undefined;
  /** PR B2.2 ablation switch: discount boss proxy terms by `1/(1+d)` and zero `*Boss` at `d=0` (defaults to `nextBlindScenario`). */
  bossDistanceDiscount?:boolean|undefined;
  /** Shared only between the two ranking passes of one shop assessment. */
@@ -367,6 +372,7 @@ export function assessShopShadow(
  const shop2B=options.shop2B===true;
  const nextBlindScenario=options.nextBlindScenario===true;
  const continuousDeficit=options.continuousDeficit===true;
+ const swapOpportunityCost=options.swapOpportunityCost===true;
  const applyBossDistance=options.bossDistanceDiscount??nextBlindScenario;
  const bossDist=(nextBlindScenario||applyBossDistance)?computeBossDistance(state):undefined;
  const baseAlreadyCanSellLuchador=nextBlindScenario?canSellLuchador(state):false;
@@ -391,7 +397,10 @@ export function assessShopShadow(
  };
  const baseProxy=options.bossProxyCache?cachedProxy(state):estimatePartialRunScore(state,proxyOpts);
  const moneyNow=state.observed.money.status==='known'?state.observed.money.value:0;
- const baseHorizonCash=projectEconomicHorizon(state,moneyNow,3,false);
+ const baseHorizonBreakdown=swapOpportunityCost?projectEconomicHorizonBreakdown(state,moneyNow,3,false):undefined;
+ const baseHorizonCash=swapOpportunityCost
+  ?(baseHorizonBreakdown?baseHorizonBreakdown.total:null)
+  :projectEconomicHorizon(state,moneyNow,3,false);
  const baseValue=options.valueModel
   ?predictStateValue(state,options.valueModel,{proxy:baseProxy,horizonCash3R:baseHorizonCash})
   :undefined;
@@ -430,7 +439,22 @@ export function assessShopShadow(
 
  const candidates=options.pregeneratedCandidates??generateShopCandidates(state,packCtx,shopCal2B?{shopCal2B:true}:undefined);
  const hygiene=shop2B?shopDeckHygiene(state):undefined;
- const eligible=hygiene?candidates.filter(c=>c.soldJokerCatalogId!=='stencil'&&hygiene.permits(c)):candidates;
+ let eligible:readonly GeneratedShopCandidate[]=candidates;
+ let hygieneVetoes:ShopHygieneVetoEntry[]|undefined;
+ if(hygiene){
+  const kept:GeneratedShopCandidate[]=[];
+  for(let i=0;i<candidates.length;i++){
+   const c=candidates[i]!;
+   const veto=hygiene.vetoReason(c);
+   if(veto===null){
+    kept.push(c);
+   } else {
+    if(!hygieneVetoes)hygieneVetoes=[];
+    hygieneVetoes.push({actionId:c.action.actionId,kind:c.action.kind,reason:veto});
+   }
+  }
+  eligible=kept;
+ }
  const extracted=eligible.map(candidate=>{
   let luchadorGain:number|undefined;
   const afterProxy=options.bossProxyCache&&candidate.action.kind!=='hold'?cachedProxy(candidate.projectedState):undefined;
@@ -457,6 +481,7 @@ export function assessShopShadow(
   const features=extractStrategicFeatures(state,candidate,{
    baseProxy,
    baseHorizonCash,
+   ...(baseHorizonBreakdown!==undefined?{baseHorizonBreakdown}:{}),
    ...(options.horizonCashCache?{horizonCashCache:options.horizonCashCache}:{}),
    handIntent:sharedHandIntent,
    simByActionId:options.simByActionId,
@@ -469,6 +494,7 @@ export function assessShopShadow(
    ...(shop2B?{shop2B:true,luchadorGain}:{}),
    ...(nextBlindScenario?{nextBlindScenario:true}:{}),
    ...(continuousDeficit?{continuousDeficit:true}:{}),
+   ...(swapOpportunityCost?{swapOpportunityCost:true}:{}),
    ...(options.bossDistanceDiscount!==undefined?{bossDistanceDiscount:options.bossDistanceDiscount}:{}),
    ...(bossDist?{bossDistance:bossDist}:{}),
    ...(manualReserve!==undefined?{manualReserve}:{}),
@@ -482,8 +508,9 @@ export function assessShopShadow(
   const luchadorScale=applyBossDistance&&bossDist?bossDist.bossDiscount:1;
   const luchadorBonus=luchadorGain===undefined||mcSimulatedLuchador?0:5*luchadorScale*luchadorGain;
   const adjusted=utility+luchadorBonus;
-  const score=hygiene?adjusted-hygiene.penalty(candidate):adjusted;
-  return {candidate,features,score,luchadorGain};
+  const hygieneCost=hygiene?hygiene.penalty(candidate):0;
+  const score=hygiene?adjusted-hygieneCost:adjusted;
+  return {candidate,features,score,hygieneCost,luchadorGain};
  });
 
  const holdEntry=extracted.find(e=>e.candidate.action.kind==='hold')??extracted[0]!;
@@ -497,6 +524,7 @@ export function assessShopShadow(
   features:entry.features,
   score:entry.score,
   marginOverHold:Number((entry.score-holdEntry.score).toFixed(4)),
+  ...(hygiene&&entry.hygieneCost!==0?{hygieneCost:entry.hygieneCost}:{}),
   topContributions:contribMode==='all'?topPositiveContributionsWithWeights(entry.features,holdEntry.features,activeWeights):[],
  })).sort(candidateTieOrder);
 
@@ -552,6 +580,7 @@ export function assessShopShadow(
   regime,
   ...(survivalMix?{regimeMix:{survival:survivalMix.survival,growth:survivalMix.growth,endgame:survivalMix.endgame}}:{ }),
   ...(interpolatedParams?{effectiveHoldThreshold:holdThreshold}:{}),
+  ...(hygieneVetoes?{hygieneVetoes}:{}),
   baseProxy,
   shop,
   selectedAction:chosen.candidate.action,

@@ -802,3 +802,130 @@ export function refreshPackCandidatesEv(
   return {...candidate,packEv};
  });
 }
+
+export type SwapIllegalReason=
+ |'eternal_joker'
+ |'no_slots_after_sell'
+ |'insufficient_money_after_sell'
+ |'credit_card_loss_insufficient_money'
+ |'duplicate_same_edition';
+
+export type SwapBridgeUnsupportedReason=
+ |'api_negative_full_slot'
+ |'executor_negative_full_slot';
+
+export interface SwapExclusionDiagnostic {
+ actionId:string;
+ offerId:string;
+ sellInstanceId?:string|undefined;
+ boughtCatalogId:string;
+ soldCatalogId?:string|undefined;
+ category:'illegal'|'bridgeUnsupported';
+ reason:SwapIllegalReason|SwapBridgeUnsupportedReason;
+}
+
+/** On-demand diagnostic classifying illegal vs bridge-unsupported joker swaps/purchases at full capacity.
+ * Strictly off the normal scoring hot path (called only by opt-in audit traces and tests). */
+export function diagnoseUnavailableJokerSwaps(state:GameStateV02):SwapExclusionDiagnostic[] {
+ if(state.phase!=='shop')return [];
+ const money=value(state.observed.money);
+ const shop=value(state.observed.shop);
+ if(money===undefined||!shop)return [];
+ const owned=value(state.observed.jokers)??[];
+ const slots=value(state.observed.resources.jokerSlots)??5;
+ if(owned.length<slots)return [];
+ const creditBefore=creditLimit(state);
+ const out:SwapExclusionDiagnostic[]=[];
+
+ for(const offer of shop.cardOffers){
+  if(offer.kind!=='joker')continue;
+  const price=value(offer.price);
+  if(price===undefined)continue;
+  const ed=value(offer.edition)??'base';
+  const canAffordDirect=money-price>=-creditBefore;
+  if(ed==='negative'&&canAffordDirect){
+   // Legal in H2 (`buy_joker`), but rejected by BalatroBot v1.5.2 buy.lua:134 when joker tray is full.
+   out.push({
+    actionId:`buy_joker:${offer.offerId}`,
+    offerId:offer.offerId,
+    boughtCatalogId:offer.catalogId,
+    category:'bridgeUnsupported',
+    reason:'api_negative_full_slot',
+   });
+   continue;
+  }
+  for(const held of owned){
+   const actionId=`swap_joker:${held.instanceId}:${offer.offerId}`;
+   const heldStickers=value(held.stickers)??[];
+   if(heldStickers.includes('eternal')){
+    out.push({
+     actionId,
+     offerId:offer.offerId,
+     sellInstanceId:held.instanceId,
+     boughtCatalogId:offer.catalogId,
+     soldCatalogId:held.catalogId,
+     category:'illegal',
+     reason:'eternal_joker',
+    });
+    continue;
+   }
+   const heldEd=value(held.edition)??'base';
+   if(held.catalogId===offer.catalogId&&heldEd===ed){
+    out.push({
+     actionId,
+     offerId:offer.offerId,
+     sellInstanceId:held.instanceId,
+     boughtCatalogId:offer.catalogId,
+     soldCatalogId:held.catalogId,
+     category:'illegal',
+     reason:'duplicate_same_edition',
+    });
+    continue;
+   }
+   const remaining=owned.filter(j=>j.instanceId!==held.instanceId);
+   const slotsAfterSell=slots-(heldEd==='negative'?1:0);
+   const fitsAfterSell=ed==='negative'||remaining.length<slotsAfterSell;
+   if(!fitsAfterSell){
+    out.push({
+     actionId,
+     offerId:offer.offerId,
+     sellInstanceId:held.instanceId,
+     boughtCatalogId:offer.catalogId,
+     soldCatalogId:held.catalogId,
+     category:'illegal',
+     reason:'no_slots_after_sell',
+    });
+    continue;
+   }
+   const sellVal=value(held.sellValue)??0;
+   const moneyAfterBuy=money+sellVal-price;
+   const creditAfterSell=remainingCreditLimit(remaining);
+   if(moneyAfterBuy<-creditAfterSell){
+    const lostCreditCard=moneyAfterBuy>=-creditBefore&&creditAfterSell<creditBefore;
+    out.push({
+     actionId,
+     offerId:offer.offerId,
+     sellInstanceId:held.instanceId,
+     boughtCatalogId:offer.catalogId,
+     soldCatalogId:held.catalogId,
+     category:'illegal',
+     reason:lostCreditCard?'credit_card_loss_insufficient_money':'insufficient_money_after_sell',
+    });
+    continue;
+   }
+   if(ed==='negative'&&remaining.length>=slotsAfterSell){
+    // Legal in H2 (buying Negative after selling Negative), but blocked by BalatroBot v1.5.2 buy.lua:134.
+    out.push({
+     actionId,
+     offerId:offer.offerId,
+     sellInstanceId:held.instanceId,
+     boughtCatalogId:offer.catalogId,
+     soldCatalogId:held.catalogId,
+     category:'bridgeUnsupported',
+     reason:'executor_negative_full_slot',
+    });
+   }
+  }
+ }
+ return out;
+}
