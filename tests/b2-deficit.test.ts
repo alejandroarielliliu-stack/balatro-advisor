@@ -393,7 +393,13 @@ test('PR B2.3 ordenación 0/32 en assessShopShadow, planeta fuera de intención 
   const pCtrl = resolveShopPolicyProfile({ policy: 'utility-2.1-mc', consumer: 'sweep' });
   const pDevOff = resolveShopPolicyProfile({
     policy: 'utility-b2-dev',
-    b2Flags: { nextBlindScenario: false, continuousDeficit: false },
+    b2Flags: {
+      nextBlindScenario: false,
+      continuousDeficit: false,
+      swapOpportunityCost: false,
+      cashOnce: false,
+      revealContinuation: false,
+    },
     consumer: 'sweep',
   });
   const rCtrl = assessShopWithSelectiveSim(state, buildSelectiveSimOptionsForProfile(pCtrl));

@@ -100,6 +100,10 @@ export interface FeatureExtractionContext {
  continuousDeficit?:boolean|undefined;
  /** PR B2.4: continuous swap xMult ratio, pass-2 structural swap friction relief, and unmodeled econ column. */
  swapOpportunityCost?:boolean|undefined;
+ /** PR B2.5: replace the 8 cash features with one unified liquidity feature `liquidityDeltaNorm` and deduplicate modeled econ. */
+ cashOnce?:boolean|undefined;
+ /** PR B2.5: when reveal continuation table is active, drop `isHoldAction` class bias and heuristic reveal bonuses in `F₀`. */
+ revealZeroBase?:boolean|undefined;
  /** PR B2.2 ablation switch: discount boss proxy terms by `1/(1+d)` and zero `*Boss` at `d=0` (defaults to `nextBlindScenario`). */
  bossDistanceDiscount?:boolean|undefined;
  /** Optional precomputed boss distance info (1 pass per shop state). */
@@ -171,6 +175,91 @@ export function detectStrategicRegime(
 }
 
 const clip01=(x:number)=>Math.min(1,Math.max(0,x));
+const clipSigned=(v:number,k:number)=>Math.max(-k,Math.min(k,v));
+
+export interface CashOnceLiquidityOptions {
+ moneyBefore:number;
+ moneyAfter:number;
+ reserve:number;
+ hasManualReserve:boolean;
+ isFinalBoss:boolean;
+ ownsCashScaler:boolean;
+ holdSim?:SimulationSignal|undefined;
+ candSim?:SimulationSignal|undefined;
+ baseBreakdown:EconomicHorizonBreakdown|null;
+ afterBreakdown:EconomicHorizonBreakdown|null;
+}
+
+export interface CashOnceLiquidityResult {
+ liquidityDeltaNorm:number;
+ known:0|1;
+ bBefore:number;
+ bAfter:number;
+ deltaShortfall:number;
+}
+
+/** PR B2.5 (`cashOnce`): single unified liquidity feature `clipSigned((B(y) - B(h) - deltaShortfall) / 20, 2)`
+ * replacing the 8 redundant cash/interest/spend/horizon features without double counting.
+ * - Uses `p_y^t` discounting on per-round cash deltas `C_t - C_{t-1}` up to 3 cashable rounds before Ante 8 Boss.
+ * - Inherited MC uses `p_h`; absent MC or missing horizon flow compares principal only (`known = 0`).
+ * - At Ante 8 final boss without Bull/Bootstraps, eliminates post-round cash value while keeping manual reserve shortfall. */
+export function computeCashOnceLiquidity(options:CashOnceLiquidityOptions):CashOnceLiquidityResult {
+ const M=options.moneyBefore;
+ const MPrime=options.moneyAfter;
+ const R=options.reserve;
+ const deltaShortfall=Math.max(0,R-MPrime)-Math.max(0,R-M);
+
+ if(options.isFinalBoss&&!options.ownsCashScaler){
+  const effShortfall=options.hasManualReserve?deltaShortfall:0;
+  const val=clipSigned(-effShortfall/20,2);
+  return {
+   liquidityDeltaNorm:Object.is(val,-0)?0:val,
+   known:1,
+   bBefore:0,
+   bAfter:0,
+   deltaShortfall:effShortfall,
+  };
+ }
+
+ const holdSim=options.holdSim;
+ const hasHoldMc=Boolean(holdSim&&holdSim.provenance==='simulated'&&Number.isFinite(holdSim.candidateWinRate));
+ if(!hasHoldMc||!options.baseBreakdown||!options.afterBreakdown){
+  const diff=(MPrime-M)-deltaShortfall;
+  const val=clipSigned(diff/20,2);
+  return {
+   liquidityDeltaNorm:Object.is(val,-0)?0:val,
+   known:0,
+   bBefore:M,
+   bAfter:MPrime,
+   deltaShortfall,
+  };
+ }
+
+ const pH=clip01(holdSim!.candidateWinRate);
+ const candSim=options.candSim;
+ const pY=(candSim&&candSim.provenance==='simulated'&&Number.isFinite(candSim.candidateWinRate))
+  ?clip01(candSim.candidateWinRate)
+  :pH;
+ const rounds=Math.min(3,options.baseBreakdown.roundDeltas.length,options.afterBreakdown.roundDeltas.length);
+ let bBefore=M;
+ let bAfter=MPrime;
+ let pHPow=1;
+ let pYPow=1;
+ for(let i=0;i<rounds;i++){
+  pHPow*=pH;
+  pYPow*=pY;
+  bBefore+=pHPow*options.baseBreakdown.roundDeltas[i]!;
+  bAfter+=pYPow*options.afterBreakdown.roundDeltas[i]!;
+ }
+ const val=clipSigned((bAfter-bBefore-deltaShortfall)/20,2);
+ return {
+  liquidityDeltaNorm:Object.is(val,-0)?0:val,
+  known:1,
+  bBefore,
+  bAfter,
+  deltaShortfall,
+ };
+}
 
 export interface SurvivalMix {
  survival:number;
@@ -447,6 +536,9 @@ export function extractStrategicFeatures(
  const nextBlindScenario=context.nextBlindScenario===true;
  const continuousDeficit=context.continuousDeficit===true;
  const swapOpportunityCost=context.swapOpportunityCost===true;
+ const cashOnce=context.cashOnce===true;
+ const revealZeroBase=context.revealZeroBase===true;
+ const needHorizonBreakdown=swapOpportunityCost||cashOnce;
  const applyBossDistance=context.bossDistanceDiscount??nextBlindScenario;
  const bossDist=(nextBlindScenario||applyBossDistance)?(context.bossDistance??computeBossDistance(state)):undefined;
  const proxyOpts=(calibrated||strictObservedCounters||shopCal2B||shop2B||nextBlindScenario)
@@ -491,7 +583,7 @@ export function extractStrategicFeatures(
 
  let baseHorizonBreakdown:EconomicHorizonBreakdown|null|undefined=context.baseHorizonBreakdown;
  let baseHorizon:number|null;
- if(swapOpportunityCost){
+ if(needHorizonBreakdown){
   if(baseHorizonBreakdown===undefined){
    baseHorizonBreakdown=projectEconomicHorizonBreakdown(state,moneyBefore,3,false);
   }
@@ -508,10 +600,10 @@ export function extractStrategicFeatures(
   afterHorizonBreakdown=baseHorizonBreakdown??null;
  } else {
   const cachedH=context.horizonCashCache?.get(candidate.projectedState);
-  if(cachedH&&cachedH.money===moneyAfter&&(!swapOpportunityCost||cachedH.breakdown!==undefined)){
+  if(cachedH&&cachedH.money===moneyAfter&&(!needHorizonBreakdown||cachedH.breakdown!==undefined)){
    afterHorizon=cachedH.value;
    afterHorizonBreakdown=cachedH.breakdown??null;
-  } else if(swapOpportunityCost){
+  } else if(needHorizonBreakdown){
    afterHorizonBreakdown=projectEconomicHorizonBreakdown(candidate.projectedState,moneyAfter,3,false);
    afterHorizon=afterHorizonBreakdown?afterHorizonBreakdown.total:null;
    context.horizonCashCache?.set(candidate.projectedState,{money:moneyAfter,value:afterHorizon,breakdown:afterHorizonBreakdown});
@@ -846,7 +938,7 @@ export function extractStrategicFeatures(
   :0;
 
  let addsUnmodeledEconEngineVal:number|undefined;
- if(swapOpportunityCost){
+ if(needHorizonBreakdown){
   if(baseHorizonBreakdown&&afterHorizonBreakdown){
    const boughtNorm=boughtId?normalizeCanonicalJokerId(boughtId):'';
    const soldNorm=soldId?normalizeCanonicalJokerId(soldId):'';
@@ -859,6 +951,25 @@ export function extractStrategicFeatures(
    addsUnmodeledEconEngineVal=Number((boughtEconVal-soldEconVal).toFixed(3));
   }
  }
+
+ const cashOnceLiq=cashOnce
+  ?computeCashOnceLiquidity({
+    moneyBefore,
+    moneyAfter,
+    reserve,
+    hasManualReserve:context.manualReserve!==undefined,
+    isFinalBoss:isFinalBossShop(state),
+    ownsCashScaler,
+    holdSim,
+    candSim:sim,
+    baseBreakdown:baseHorizonBreakdown??null,
+    afterBreakdown:afterHorizonBreakdown,
+   })
+  :undefined;
+ const isRevealBaseAction=revealZeroBase&&(candidate.action.kind==='reroll'||candidate.action.kind==='open_pack');
+ const effectiveAddsEconEngine=cashOnce&&addsUnmodeledEconEngineVal!==undefined
+  ?addsUnmodeledEconEngineVal
+  :Number((boughtEconVal-soldEconVal).toFixed(3));
 
  const values:Record<string,number>={
   // 1. Exact MC survival (knownFlag=1 only when MC actually simulated this candidate).
@@ -886,7 +997,7 @@ export function extractStrategicFeatures(
   addsMissingChips:isBuyOrSwap&&needsChips&&deltaChips>=30?clamp(deltaChips/80,0.4,1.5):0,
   addsActiveXMult:addsActiveXMultVal,
   addsScalingPotential:Number((boughtScalingVal-soldScalingVal).toFixed(3)),
-  addsEconEngine:Number((boughtEconVal-soldEconVal).toFixed(3)),
+  addsEconEngine:effectiveAddsEconEngine,
   ...(addsUnmodeledEconEngineVal!==undefined?{addsUnmodeledEconEngine:addsUnmodeledEconEngineVal}:{}),
   isDormantXMultWhenStarving:isDormantXMultBought&&needsBaseMult?1:0,
   sellsUnknownCounterScaler,
@@ -901,36 +1012,37 @@ export function extractStrategicFeatures(
   sellsAstronomerWithFreeOffers:sellsAstronomerWithFree?1:0,
   sellsScalingOrEconWithOpenSlot:sellsScalingOrEconOpenSlot?1:0,
 
-  // 4. Economy & 3-round horizon.
-  moneyAfterNorm:clamp(moneyAfter/50,-0.5,2.5),
-  interestLostNorm:bossRescue?0:clamp(candidate.action.interestLost/5,0,2),
-  staysAboveInterestCap:staysAboveReserve,
-  exceedsInterestCapBefore:surplusBefore>=4?1:0,
-  holdExcessCashOverCap,
-  immediateNetCashGainNorm,
-  deltaHorizonCash3RNorm:deltaHorizon!==null?clamp(deltaHorizon/20,-2,2):0,
-  isFreeOffer:candidate.action.metadata.isFree?1:0,
-  spendRatio:moneyBefore>0?clamp(candidate.action.price/moneyBefore,0,1.5):0,
+  // 4. Economy & 3-round horizon (replaced by single `liquidityDeltaNorm` when `cashOnce` is active).
+  moneyAfterNorm:cashOnce?0:clamp(moneyAfter/50,-0.5,2.5),
+  interestLostNorm:cashOnce?0:(bossRescue?0:clamp(candidate.action.interestLost/5,0,2)),
+  staysAboveInterestCap:cashOnce?0:staysAboveReserve,
+  exceedsInterestCapBefore:cashOnce?0:(surplusBefore>=4?1:0),
+  holdExcessCashOverCap:cashOnce?0:holdExcessCashOverCap,
+  immediateNetCashGainNorm:cashOnce?0:immediateNetCashGainNorm,
+  deltaHorizonCash3RNorm:cashOnce?0:(deltaHorizon!==null?clamp(deltaHorizon/20,-2,2):0),
+  ...(cashOnceLiq!==undefined?{liquidityDeltaNorm:cashOnceLiq.liquidityDeltaNorm}:{}),
+  isFreeOffer:isRevealBaseAction?0:(candidate.action.metadata.isFree?1:0),
+  spendRatio:cashOnce?0:(moneyBefore>0?clamp(candidate.action.price/moneyBefore,0,1.5):0),
 
-  // 5. Catalog synergies, packs, vouchers & info.
-  scalesHologram,
-  scalesConstellation,
-  scalesRedCard,
-  triggersHallucination,
+  // 5. Catalog synergies, packs, vouchers & info (heuristic reveal bonuses zeroed in `F₀` when `revealZeroBase` is active).
+  scalesHologram:isRevealBaseAction?0:scalesHologram,
+  scalesConstellation:isRevealBaseAction?0:scalesConstellation,
+  scalesRedCard:isRevealBaseAction?0:scalesRedCard,
+  triggersHallucination:isRevealBaseAction?0:triggersHallucination,
   upgradesPrimaryHand,
   upgradesTiedTopHand,
   voucherPersistentValue,
   telescopeAligned,
-  packEvNetNorm,
-  packRecommendedSignal,
-  packBuffoonOpenSlotValue,
+  packEvNetNorm:isRevealBaseAction?0:packEvNetNorm,
+  packRecommendedSignal:isRevealBaseAction?0:packRecommendedSignal,
+  packBuffoonOpenSlotValue:isRevealBaseAction?0:packBuffoonOpenSlotValue,
   freeUtilityTarot,
-  revealsHiddenInfo:candidate.action.revealsHiddenInfo?1:0,
-  rerollOverCapValue,
-  rerollCostPenalty,
-  hasFlashCardReroll:candidate.action.kind==='reroll'&&ownsFlashCard?1:0,
-  isLateFullSlotSpectral,
-  isHoldAction:candidate.action.kind==='hold'?1:0,
+  revealsHiddenInfo:isRevealBaseAction?0:(candidate.action.revealsHiddenInfo?1:0),
+  rerollOverCapValue:isRevealBaseAction?0:rerollOverCapValue,
+  rerollCostPenalty:isRevealBaseAction?0:rerollCostPenalty,
+  hasFlashCardReroll:isRevealBaseAction?0:(candidate.action.kind==='reroll'&&ownsFlashCard?1:0),
+  isLateFullSlotSpectral:isRevealBaseAction?0:isLateFullSlotSpectral,
+  isHoldAction:revealZeroBase?0:(candidate.action.kind==='hold'?1:0),
   isSwapAction:isSwapActionVal,
   isStandaloneSell:isStandaloneSellVal,
   openSlotRatio:slots>0?openSlots/slots:0,
@@ -956,7 +1068,8 @@ export function extractStrategicFeatures(
   ...(swapOpportunityCost?{addsActiveXMult:swapXMultKnown}:{}),
   deltaValueSurvive3R:valueKnown,
   deltaValueExpectedAnte:valueKnown,
-  deltaHorizonCash3RNorm:deltaHorizon!==null?1:0,
+  deltaHorizonCash3RNorm:cashOnceLiq!==undefined?cashOnceLiq.known:(deltaHorizon!==null?1:0),
+  ...(cashOnceLiq!==undefined?{liquidityDeltaNorm:cashOnceLiq.known}:{}),
   packEvNetNorm:candidate.packEv?1:0,
   proxyLogScoreToNext:1,
   deltaProxyLogScore:1,

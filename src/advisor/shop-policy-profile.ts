@@ -125,13 +125,13 @@ export const ACTIVE_SHOP_POLICY_PROFILE:ShopPolicyProfile=Object.freeze({
  selectiveSimDefaults:FAST_MC_DEFAULTS,
 });
 
-/** Explicit opt-in Bloque 2 development profile (never auto-promoted; enables verified B2.1 + B2.2 + B2.3 + B2.4 flags). */
+/** Explicit opt-in Bloque 2 development profile (never auto-promoted; enables verified B2.1 + B2.2 + B2.3 + B2.4 + B2.5 flags). */
 export const B2_DEV_SHOP_POLICY_PROFILE:ShopPolicyProfile=Object.freeze({
  id:'utility-b2-dev',
  policyVersion:'utility-b2-dev',
  historical:false,
- extractorVersion:'features-b2-4',
- b2Flags:Object.freeze({...DEFAULT_B2_FEATURE_FLAGS,traceV2:true,nextBlindScenario:true,continuousDeficit:true,swapOpportunityCost:true}),
+ extractorVersion:'features-b2-5',
+ b2Flags:Object.freeze({...DEFAULT_B2_FEATURE_FLAGS,traceV2:true,nextBlindScenario:true,continuousDeficit:true,swapOpportunityCost:true,cashOnce:true,revealContinuation:false}),
  phaseA:resolvePhaseAConfig('A2-2b'),
  calibrated:true,
  mcRegime:true,
@@ -350,6 +350,8 @@ export function buildSelectiveSimOptionsForProfile(
   ...(profile.b2Flags.nextBlindScenario?{nextBlindScenario:true}:{}),
   ...(profile.b2Flags.continuousDeficit?{continuousDeficit:true}:{}),
   ...(profile.b2Flags.swapOpportunityCost?{swapOpportunityCost:true}:{}),
+  ...(profile.b2Flags.cashOnce?{cashOnce:true}:{}),
+  ...(profile.b2Flags.revealContinuation?{revealContinuation:true}:{}),
   ...(runtime.objective?{objective:runtime.objective}:{}),
   ...(runtime.computeContributions?{computeContributions:runtime.computeContributions}:{}),
   selectiveSim,

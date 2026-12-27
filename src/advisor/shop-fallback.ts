@@ -301,6 +301,8 @@ export interface EconomicHorizonBreakdown {
  readonly netJokerFlow:number;
  readonly total:number;
  readonly roundsProjected:number;
+ /** Per-round net balance increments `C_t - C_{t-1}` for t = 1..roundsProjected (before Ante 8 Boss win). */
+ readonly roundDeltas:readonly number[];
  readonly modeledEconJokerIds:readonly string[];
 }
 
@@ -348,12 +350,14 @@ export function projectEconomicHorizonBreakdown(
  let jokerIncomeTotal=0;
  let rentalCostTotal=0;
  let roundsProjected=0;
+ const roundDeltas:number[]=[];
  const modeledIds=new Set<string>();
  const cap=deck.income.interest?interestCap(vouchers):0;
  for(let step=0;step<steps&&cur;step++){
   if(cur.ante===8&&cur.kind==='boss')break;
   const req=blindRequirement(cur.ante,cur.kind,cur.kind==='boss'?'the_psychic':'none',deckId,stakeId);
   if(!req.ok)break;
+  const prevBalance=balance;
   const rentals=roster.filter(item=>item.rental).length*RENTAL_ROUND_COST;
   balance-=rentals;
   rentalCostTotal+=rentals;
@@ -376,6 +380,7 @@ export function projectEconomicHorizonBreakdown(
   blindRewards+=req.reward;
   for(const item of roster)if(Number.isFinite(item.perishLeft)&&item.perishLeft>0)item.perishLeft--;
   balance+=req.reward+interest+jokerIncome;
+  roundDeltas.push(balance-prevBalance);
   roundsProjected++;
   cur=nextBlindAfter(state,cur);
  }
@@ -388,6 +393,7 @@ export function projectEconomicHorizonBreakdown(
   netJokerFlow:jokerIncomeTotal-rentalCostTotal,
   total:balance,
   roundsProjected,
+  roundDeltas,
   modeledEconJokerIds:[...modeledIds],
  };
 }

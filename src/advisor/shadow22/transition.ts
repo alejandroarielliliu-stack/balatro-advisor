@@ -24,6 +24,7 @@ import { jokerResourceDelta } from '../../catalog/joker-resources.js';
 import { voucherResources } from '../../catalog/vouchers.js';
 import { validateCurrentState } from '../../state/validation.js';
 import type { Fact, GameStateV02, Issue, JokerInstance } from '../../state/model.js';
+import { classifyHandIntent } from '../hand-intent.js';
 import { revalidateSwapPostSell, validateSwapPreSell } from './actions.js';
 import { normalizeCanonicalJokerId } from './contract.js';
 import type { ExecutorCapabilities, StructuredShopStep, SwapValidationResult } from './contract.js';
@@ -1024,6 +1025,46 @@ const PACK_RANK_ORDER: Readonly<Record<string, number>> = Object.freeze({
 
 const CELESTIAL_TIE_FAVORED: ReadonlySet<HandId> = new Set(['two_pair', 'pair', 'flush', 'full_house']);
 
+const RED_CARD_TOP_BUFFOON_CANON: ReadonlySet<string> = new Set([
+  'blueprint', 'brainstorm', 'triboulet', 'yorick', 'caino', 'chicot', 'perkeo',
+  'cavendish', 'hologram', 'constellation', 'card_sharp', 'blackboard', 'baseball', 'ramen',
+  'stencil', 'drivers_license', 'steel_joker', 'lucky_cat', 'glass', 'acrobat',
+  'duo', 'trio', 'family', 'order', 'tribe', 'throwback', 'campfire',
+  'ancient', 'bloodstone', 'baron', 'photograph', 'hanging_chad', 'sock_and_buskin',
+]);
+
+const RED_CARD_SOLID_OPEN_SLOT_CANON: ReadonlySet<string> = new Set([
+  'supernova', 'fortune_teller', 'green_joker', 'ride_the_bus', 'red_card',
+  'trousers', 'flash', 'bootstraps', 'swashbuckler',
+  'castle', 'runner', 'wee', 'blue_joker', 'stuntman', 'bull',
+  'gros_michel', 'abstract_joker', 'mystic_summit', 'half_joker', 'misprint',
+  'fibonacci', 'onyx_agate', 'arrowhead',
+]);
+
+const RED_CARD_EARLY_ECON_CANON: ReadonlySet<string> = new Set([
+  'golden_joker', 'rocket', 'mail', 'cloud_9', 'to_the_moon', 'delayed_grat', 'trading',
+]);
+
+const RED_CARD_EARLY_SURVIVAL_CANON: ReadonlySet<string> = new Set([
+  'popcorn', 'jolly', 'mad', 'zany', 'droll', 'crazy',
+  'even_steven', 'smiley', 'scholar', 'riff_raff',
+]);
+
+function scoreStandardPackCardSpec(c: Pick<Card, 'seal' | 'enhancement' | 'edition'>): number {
+  let s = 0;
+  if (c.seal === 'blue') s += 100;
+  else if (c.seal === 'purple') s += 80;
+  else if (c.seal === 'red') s += 75;
+  else if (c.seal === 'gold') s += 55;
+  if (c.enhancement === 'steel') s += 50;
+  else if (c.enhancement === 'glass') s += 45;
+  else if (c.enhancement === 'lucky' || c.enhancement === 'mult') s += 20;
+  if (c.edition === 'polychrome') s += 60;
+  else if (c.edition === 'holographic') s += 35;
+  else if (c.edition === 'foil') s += 20;
+  return s;
+}
+
 export interface CanonicalPackPickDecision {
   readonly action: 'pick' | 'skip';
   readonly entryIndex?: number | undefined;
@@ -1043,38 +1084,68 @@ function isPlainPackHandCard(c: Card): boolean {
 }
 
 /** Pure canonical mirror of `sweep.mjs:pickDeterministicPack` for π₀ pack resolution.
- * Used identically by `resolveOpenPackMacroPi0` (Stage 2.2 d=1) and CRN teacher parity tests. */
+ * Aligned with B1 shared `classifyHandIntent` (anti-level-loop, backed level->uses order),
+ * Constellation, Hologram, and Red Card skip rules for Celestial/Buffoon/Standard/Arcana/Spectral. */
 export function choosePackPickPi0(input: CanonicalPackChoiceInput): CanonicalPackPickDecision {
   const { entries, state, handCards = [] } = input;
   if (!entries.length) return { action: 'skip', reason: 'Sobre vacío: omitir.' };
+
+  const ownedJokers = factVal(state.observed.jokers) ?? [];
+  const ownedCanon = new Set(ownedJokers.map(j => normalizeCanonicalJokerId(j.catalogId)));
+  const hasRedCard = ownedCanon.has('red_card');
+  const hasConstellation = ownedCanon.has('constellation');
+  const hasHologram = ownedCanon.has('hologram');
+  const ownsStencil = ownedCanon.has('stencil');
+  const ante = factVal(state.observed.nextBlind)?.ante ?? 1;
 
   const blackHoleIdx = entries.findIndex(e => normalizeCanonicalConsumableId(e.catalogId) === 'c_black_hole');
   if (blackHoleIdx >= 0) {
     return { action: 'pick', entryIndex: blackHoleIdx, reason: 'Agujero negro visible.' };
   }
 
-  // 1. Celestial Pack (all planets)
+  // 1. Celestial Pack (all planets) — B1 shared hand-intent classification + Red Card parity with `pickDeterministicPack`.
   if (entries.every(e => e.kind === 'planet')) {
-    const hb = factVal(state.observed.handBases);
-    const counts = factVal(state.observed.jokerContext)?.handCounts;
-    const rankedHands = HAND_ORDER
-      .map(h => ({
-        h,
-        level: hb && 'values' in hb ? (factVal(hb.values[h])?.level ?? 1) : 1,
-        played: counts ? (factVal(counts[h]) ?? 0) : 0,
-      }))
-      .sort((a, b) => (b.level - a.level) || (b.played - a.played));
+    const intent = classifyHandIntent(state);
+    const backedMap = new Map(intent.backed.map(stat => [stat.handId, stat]));
+    const rankedMap = new Map(intent.ranked.map(stat => [stat.handId, stat]));
+    const scorePlanet = (planetId: string): number => {
+      const hId = PLANET_HANDS[planetId];
+      if (!hId) return -1;
+      const backed = backedMap.get(hId);
+      if (backed) {
+        return 1_000_000 + backed.level * 10_000 + backed.uses * 100
+          + (CELESTIAL_TIE_FAVORED.has(hId) ? 4 : 0);
+      }
+      const stat = rankedMap.get(hId);
+      return (stat ? stat.level * 100 + stat.uses * 10 : 0)
+        + (CELESTIAL_TIE_FAVORED.has(hId) ? 4 : 0);
+    };
+
+    if (hasRedCard && !hasConstellation) {
+      const onBuildSet = new Set(intent.onBuild);
+      let bestIdx = -1;
+      let bestScore = -1;
+      for (let i = 0; i < entries.length; i++) {
+        const canon = normalizeCanonicalConsumableId(entries[i]!.catalogId);
+        const hId = PLANET_HANDS[canon];
+        if (!hId || !onBuildSet.has(hId)) continue;
+        const score = scorePlanet(canon);
+        if (score > bestScore) {
+          bestScore = score;
+          bestIdx = i;
+        }
+      }
+      if (bestIdx < 0) {
+        return { action: 'skip', reason: 'Celestial π₀ (Red Card): sin planeta del build, omitir (+3 Mult).' };
+      }
+      return { action: 'pick', entryIndex: bestIdx, reason: `Celestial π₀: ${entries[bestIdx]!.catalogId}.` };
+    }
 
     let bestIdx = 0;
     let bestScore = -1;
     for (let i = 0; i < entries.length; i++) {
       const canon = normalizeCanonicalConsumableId(entries[i]!.catalogId);
-      const hId = PLANET_HANDS[canon];
-      const rankPos = rankedHands.findIndex(x => x.h === hId);
-      const info = rankPos >= 0 ? rankedHands[rankPos]! : null;
-      const score = (info ? info.level * 10 + info.played * 3 : 0)
-        + (rankPos === 0 ? 50 : 0)
-        + (hId && CELESTIAL_TIE_FAVORED.has(hId) ? 4 : 0);
+      const score = scorePlanet(canon);
       if (score > bestScore) {
         bestScore = score;
         bestIdx = i;
@@ -1083,15 +1154,30 @@ export function choosePackPickPi0(input: CanonicalPackChoiceInput): CanonicalPac
     return { action: 'pick', entryIndex: bestIdx, reason: `Celestial π₀: ${entries[bestIdx]!.catalogId}.` };
   }
 
-  // 2. Buffoon Pack (all jokers)
+  // 2. Buffoon Pack (all jokers) — strict 5/5 skip + Red Card parity with `pickDeterministicPack`.
   if (entries.every(e => e.kind === 'joker')) {
-    const jokers = factVal(state.observed.jokers) ?? [];
     const limit = factVal(state.observed.resources.jokerSlots) ?? 5;
-    if (jokers.length >= limit) {
+    if (ownedJokers.length >= limit) {
       return { action: 'skip', reason: 'Buffoon π₀: ranuras de comodín llenas.' };
     }
-    const ranked = entries.map((e, idx) => {
-      const canon = normalizeCanonicalJokerId(e.catalogId);
+    let eligible = entries.map((e, idx) => ({ e, idx, canon: normalizeCanonicalJokerId(e.catalogId) }));
+    if (hasRedCard) {
+      eligible = eligible.filter(({ e, canon }) => {
+        const ed = String(e.edition ?? 'base').toLowerCase();
+        if (ed === 'polychrome' || ed === 'negative') return true;
+        if (RED_CARD_TOP_BUFFOON_CANON.has(canon)) return true;
+        if (ownsStencil) return false;
+        if (ed === 'holographic' || ed === 'holo') return true;
+        if (RED_CARD_SOLID_OPEN_SLOT_CANON.has(canon)) return true;
+        if (ante <= 5 && RED_CARD_EARLY_ECON_CANON.has(canon)) return true;
+        if (ante <= 2 && ownedJokers.length <= 2 && RED_CARD_EARLY_SURVIVAL_CANON.has(canon)) return true;
+        return false;
+      });
+      if (!eligible.length) {
+        return { action: 'skip', reason: 'Buffoon π₀ (Red Card): sin comodín que supere +3 Mult, omitir.' };
+      }
+    }
+    const ranked = eligible.map(({ e, idx, canon }) => {
       const pos = HIGH_PRIORITY_BUFFOON_JOKERS.indexOf(canon);
       const score = pos >= 0 ? 1000 - pos : (LOW_PRIORITY_BUFFOON_JOKERS.has(canon) ? -500 : 0);
       const q = quoteShopPrice(state, {
@@ -1108,45 +1194,60 @@ export function choosePackPickPi0(input: CanonicalPackChoiceInput): CanonicalPac
     return { action: 'pick', entryIndex: ranked[0]!.idx, reason: `Buffoon π₀: ${ranked[0]!.canon}.` };
   }
 
-  // 3. Standard Pack (all playing cards)
+  // 3. Standard Pack (all playing cards) — Red Card + Hologram threshold parity.
   if (entries.every(e => e.kind === 'playing_card' && e.card)) {
-    const scoreStd = (c: NonNullable<SampledPackEntry['card']>): number => {
-      let s = 0;
-      if (c.seal === 'blue') s += 100;
-      else if (c.seal === 'purple') s += 80;
-      else if (c.seal === 'red') s += 75;
-      else if (c.seal === 'gold') s += 55;
-      if (c.enhancement === 'steel') s += 50;
-      else if (c.enhancement === 'glass') s += 45;
-      else if (c.enhancement === 'lucky' || c.enhancement === 'mult') s += 20;
-      if (c.edition === 'polychrome') s += 60;
-      else if (c.edition === 'holographic') s += 35;
-      else if (c.edition === 'foil') s += 20;
-      return s;
-    };
-    const ranked = entries.map((e, idx) => ({ idx, s: scoreStd(e.card!) })).sort((a, b) => b.s - a.s);
-    if (ranked[0]!.s >= 35) {
+    const ranked = entries.map((e, idx) => ({ idx, s: scoreStandardPackCardSpec(e.card!) })).sort((a, b) => b.s - a.s);
+    const minScore = hasRedCard && !hasHologram ? 95 : 35;
+    if (ranked[0]!.s >= minScore) {
       return { action: 'pick', entryIndex: ranked[0]!.idx, reason: `Standard π₀: valor ${ranked[0]!.s}.` };
     }
     return { action: 'skip', reason: 'Standard π₀: sin sello ni mejora prioritaria.' };
   }
 
-  // 4. Arcana / Spectral Packs
+  // 4. Arcana / Spectral Packs — Red Card parity with `pickDeterministicPack`.
   const handRanked = handCards.map((c, idx) => ({
     idx,
     rank: PACK_RANK_ORDER[c.rank] ?? 0,
     plain: isPlainPackHandCard(c) ? 1 : 0,
+    modScore: scoreStandardPackCardSpec(c),
   }));
   const lowPlain = [...handRanked].sort((a, b) => (b.plain - a.plain) || (a.rank - b.rank));
   const highPlain = [...handRanked].sort((a, b) => (b.plain - a.plain) || (b.rank - a.rank));
-  const jokersCount = (factVal(state.observed.jokers) ?? []).length;
+  const jokersCount = ownedJokers.length;
   const jokerLimit = factVal(state.observed.resources.jokerSlots) ?? 5;
   const jctx = factVal(state.observed.jokerContext);
   const consFree = (factVal(jctx?.consumableSlots) ?? 2) - (factVal(jctx?.consumables) ?? []).filter(c => c.edition !== 'negative').length;
   const money = factVal(state.observed.money) ?? 0;
+  const sellSum = ownedJokers.reduce((s, j) => s + (factVal(j.sellValue) ?? 4), 0);
 
   const findKey = (key: string): number => entries.findIndex(e => normalizeCanonicalConsumableId(e.catalogId) === key);
   let idx: number;
+  if (hasRedCard) {
+    if ((idx = findKey('c_soul')) >= 0 && jokersCount < jokerLimit) return { action: 'pick', entryIndex: idx, reason: 'Spectral π₀: The Soul.' };
+    if ((idx = findKey('c_immolate')) >= 0) return { action: 'pick', entryIndex: idx, reason: 'Spectral π₀: Immolate.' };
+    if ((idx = findKey('c_hermit')) >= 0 && money >= 8) return { action: 'pick', entryIndex: idx, reason: 'Arcana π₀: The Hermit.' };
+    if ((idx = findKey('c_temperance')) >= 0 && jokersCount >= 2 && sellSum >= 8) return { action: 'pick', entryIndex: idx, reason: 'Arcana π₀: Temperance.' };
+    if ((idx = findKey('c_trance')) >= 0 && lowPlain.length >= 1) return { action: 'pick', entryIndex: idx, targetHandIndices: [lowPlain[0]!.idx], reason: 'Spectral π₀: Blue Seal.' };
+    if ((idx = findKey('c_deja_vu')) >= 0 && highPlain.length >= 1) return { action: 'pick', entryIndex: idx, targetHandIndices: [highPlain[0]!.idx], reason: 'Spectral π₀: Red Seal.' };
+    if ((idx = findKey('c_cryptid')) >= 0) {
+      const bestMod = [...handRanked].sort((a, b) => (b.modScore - a.modScore) || (b.rank - a.rank))[0];
+      if (bestMod && bestMod.modScore >= 45) return { action: 'pick', entryIndex: idx, targetHandIndices: [bestMod.idx], reason: 'Spectral π₀: Cryptid.' };
+    }
+    if ((idx = findKey('c_hanged_man')) >= 0 && lowPlain.length >= 2 && lowPlain[0]!.plain && lowPlain[1]!.plain) {
+      return { action: 'pick', entryIndex: idx, targetHandIndices: lowPlain.slice(0, 2).map(x => x.idx), reason: 'Arcana π₀: The Hanged Man.' };
+    }
+    if ((idx = findKey('c_chariot')) >= 0 && lowPlain.length >= 1 && (ownedCanon.has('steel_joker') || ownedCanon.has('mime') || ownedCanon.has('baron'))) {
+      return { action: 'pick', entryIndex: idx, targetHandIndices: [lowPlain[0]!.idx], reason: 'Arcana π₀: The Chariot (Steel).' };
+    }
+    if ((idx = findKey('c_justice')) >= 0 && highPlain.length >= 1 && ownedCanon.has('glass')) {
+      return { action: 'pick', entryIndex: idx, targetHandIndices: [highPlain[0]!.idx], reason: 'Arcana π₀: Justice (Glass).' };
+    }
+    if ((idx = findKey('c_judgement')) >= 0 && !ownsStencil && ante <= 2 && (jokerLimit - jokersCount) >= 2) {
+      return { action: 'pick', entryIndex: idx, reason: 'Arcana π₀: Judgement.' };
+    }
+    return { action: 'skip', reason: 'Arcana/Spectral π₀ (Red Card): omitir (+3 Mult).' };
+  }
+  if ((idx = findKey('c_soul')) >= 0 && jokersCount < jokerLimit) return { action: 'pick', entryIndex: idx, reason: 'Spectral π₀: The Soul.' };
   if ((idx = findKey('c_immolate')) >= 0) return { action: 'pick', entryIndex: idx, reason: 'Spectral π₀: Immolate.' };
   if ((idx = findKey('c_hermit')) >= 0 && money >= 8) return { action: 'pick', entryIndex: idx, reason: 'Arcana π₀: The Hermit.' };
   if ((idx = findKey('c_temperance')) >= 0 && jokersCount >= 2) return { action: 'pick', entryIndex: idx, reason: 'Arcana π₀: Temperance.' };

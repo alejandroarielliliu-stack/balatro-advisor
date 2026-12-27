@@ -13,6 +13,10 @@ import type {PartialScoreProxyEstimate} from './partial-score-proxy.js';
 import type {PackEvContext} from './pack-ev.js';
 import type {ShopPlan} from './shop-context.js';
 import type {ShopRecommendation,VisiblePurchaseKind} from './shop-fallback.js';
+import {SHOP_REVEAL_TABLE_B2} from './models/shop-reveal-b2.js';
+import type {ShopRevealTableArtifact} from './models/shop-reveal-b2.js';
+import {buildRevealBucketKeys,lookupRevealTableEntry,projectRevealBaseState,scoreRevealDelta} from './shop-continuation.js';
+import type {RevealFallbackReason,RevealTableLookupHit} from './shop-continuation.js';
 import {effectiveInterestReserve,projectEconomicHorizon,projectEconomicHorizonBreakdown} from './shop-fallback.js';
 import {inferPrimaryHand} from './skip-tag-strategy.js';
 import {computeSurvivalMix,computeTacticalCashReserve,extractStrategicFeatures} from './strategic-features.js';
@@ -45,6 +49,10 @@ export interface ShadowShopAssessment {
  regimeMix?:{survival:number;growth:number;endgame:number}|undefined;
  effectiveHoldThreshold?:number|undefined;
  hygieneVetoes?:readonly ShopHygieneVetoEntry[]|undefined;
+ /** PR B2.5: true when `revealContinuation` fell back to full B2.4 ranking (never mixes two scales in one shop). */
+ evFallback?:boolean|undefined;
+ evFallbackReason?:RevealFallbackReason|undefined;
+ revealContinuationActive?:boolean|undefined;
  baseProxy:PartialScoreProxyEstimate;
  shop:ShopRecommendation;
  selectedAction:CandidateAction;
@@ -70,6 +78,7 @@ const FEATURE_LABELS_ES:Readonly<Record<string,string>>={
  replacesWeakOrDecaying:'reemplaza una pieza débil o en desgaste',
  immediateNetCashGainNorm:'genera ganancia neta de efectivo inmediata',
  deltaHorizonCash3RNorm:'mejora el saldo proyectado a 3 rondas',
+ liquidityDeltaNorm:'mejora la liquidez proyectada neta',
  staysAboveInterestCap:'conserva el tramo de interés',
  isFreeOffer:'aprovecha una oferta gratuita ($0)',
  scalesHologram:'escala Hologram (+×0,25 Mult permanente)',
@@ -115,6 +124,9 @@ export function interpolateRegimeParams(
  if(weights.isOffBuildPlanet===undefined&&weights.isPureUtilityEarly!==undefined){
   weights.isOffBuildPlanet=weights.isPureUtilityEarly;
  }
+ if(weights.liquidityDeltaNorm===undefined&&weights.deltaHorizonCash3RNorm!==undefined){
+  weights.liquidityDeltaNorm=weights.deltaHorizonCash3RNorm;
+ }
  return {
   weights,
   bias:s*surv.bias+o*other.bias,
@@ -133,7 +145,12 @@ export function scoreFeatureVectorWithParams(
  for(const key in vals){
   const val=vals[key]!;
   if(val===0)continue;
-  const w=weights[key]??(key==='isOffBuildPlanet'?weights.isPureUtilityEarly:undefined);
+  const w=weights[key]
+   ??(key==='liquidityDeltaNorm'
+     ?weights.deltaHorizonCash3RNorm
+     :key==='isOffBuildPlanet'
+       ?weights.isPureUtilityEarly
+       :undefined);
   if(w!==undefined)total+=w*val;
  }
  return round?Number(total.toFixed(4)):total;
@@ -166,6 +183,13 @@ export function topPositiveContributionsWithWeights(
   if(Math.abs(deltaValue)>=1e-6){
    const w=weights.isPureUtilityEarly;
    items.push({feature:'isOffBuildPlanet',deltaValue:Number(deltaValue.toFixed(3)),weight:w,contribution:Number((w*deltaValue).toFixed(3))});
+  }
+ }
+ if(!seen.has('liquidityDeltaNorm')&&weights.deltaHorizonCash3RNorm!==undefined&&weights.deltaHorizonCash3RNorm!==0){
+  const deltaValue=(chosen.values.liquidityDeltaNorm??0)-(hold.values.liquidityDeltaNorm??0);
+  if(Math.abs(deltaValue)>=1e-6){
+   const w=weights.deltaHorizonCash3RNorm;
+   items.push({feature:'liquidityDeltaNorm',deltaValue:Number(deltaValue.toFixed(3)),weight:w,contribution:Number((w*deltaValue).toFixed(3))});
   }
  }
  return items.sort((a,b)=>b.contribution-a.contribution);
@@ -329,6 +353,14 @@ export interface ShadowShopOptions {
  continuousDeficit?:boolean|undefined;
  /** PR B2.4: continuous swap xMult ratio, pass-2 structural swap friction relief, and hygiene/unmodeled econ diagnostics. */
  swapOpportunityCost?:boolean|undefined;
+ /** PR B2.5: single unified liquidity feature `liquidityDeltaNorm` + deduplicated econ engine (zero cash double counting). */
+ cashOnce?:boolean|undefined;
+ /** PR B2.5: evaluate reveals (`reroll`, `open_pack`) via precompiled continuation table; falls back cleanly to B2.4 on whole shop if unsupported. */
+ revealContinuation?:boolean|undefined;
+ /** Optional explicit reveal continuation table (defaults to preloaded `SHOP_REVEAL_TABLE_B2`). */
+ revealTable?:ShopRevealTableArtifact|undefined;
+ /** Allow evaluating a shadow (non-promoted) reveal table in unit tests / offline ablations. */
+ allowShadowRevealTable?:boolean|undefined;
  /** PR B2.2 ablation switch: discount boss proxy terms by `1/(1+d)` and zero `*Boss` at `d=0` (defaults to `nextBlindScenario`). */
  bossDistanceDiscount?:boolean|undefined;
  /** Shared only between the two ranking passes of one shop assessment. */
@@ -373,6 +405,8 @@ export function assessShopShadow(
  const nextBlindScenario=options.nextBlindScenario===true;
  const continuousDeficit=options.continuousDeficit===true;
  const swapOpportunityCost=options.swapOpportunityCost===true;
+ const requestedCashOnce=options.cashOnce===true;
+ const requestedRevealContinuation=options.revealContinuation===true;
  const applyBossDistance=options.bossDistanceDiscount??nextBlindScenario;
  const bossDist=(nextBlindScenario||applyBossDistance)?computeBossDistance(state):undefined;
  const baseAlreadyCanSellLuchador=nextBlindScenario?canSellLuchador(state):false;
@@ -397,8 +431,9 @@ export function assessShopShadow(
  };
  const baseProxy=options.bossProxyCache?cachedProxy(state):estimatePartialRunScore(state,proxyOpts);
  const moneyNow=state.observed.money.status==='known'?state.observed.money.value:0;
- const baseHorizonBreakdown=swapOpportunityCost?projectEconomicHorizonBreakdown(state,moneyNow,3,false):undefined;
- const baseHorizonCash=swapOpportunityCost
+ const needHorizonBreakdown=swapOpportunityCost||requestedCashOnce||requestedRevealContinuation;
+ const baseHorizonBreakdown=needHorizonBreakdown?projectEconomicHorizonBreakdown(state,moneyNow,3,false):undefined;
+ const baseHorizonCash=needHorizonBreakdown
   ?(baseHorizonBreakdown?baseHorizonBreakdown.total:null)
   :projectEconomicHorizon(state,moneyNow,3,false);
  const baseValue=options.valueModel
@@ -455,9 +490,64 @@ export function assessShopShadow(
   }
   eligible=kept;
  }
+ // PR B2.5: decide whole-shop reveal continuation mode before scoring ANY candidate
+ // (never mix two utility scales inside one shop decision).
+ let evFallback:boolean|undefined;
+ let evFallbackReason:RevealFallbackReason|undefined;
+ let revealContinuationActive=false;
+ let revealLookupHits:Map<string,RevealTableLookupHit>|undefined;
+ if(requestedRevealContinuation){
+  const table=options.revealTable??SHOP_REVEAL_TABLE_B2;
+  if(state.observed.deck.status!=='known'){
+   evFallback=true;
+   evFallbackReason='unknown_deck';
+  } else if(!simHold||simHold.provenance!=='simulated'){
+   evFallback=true;
+   evFallbackReason='no_mc';
+  } else if(!table.promoted&&options.allowShadowRevealTable!==true){
+   evFallback=true;
+   evFallbackReason='table_shadow';
+  } else {
+   const hits=new Map<string,RevealTableLookupHit>();
+   let allSupported=true;
+   for(let i=0;i<eligible.length;i++){
+    const c=eligible[i]!;
+    if(c.action.kind!=='reroll'&&c.action.kind!=='open_pack')continue;
+    const keys=buildRevealBucketKeys(state,c,simHold.baseWinRate,{
+     unlockProfile:table.unlockProfile,
+     handIntent:sharedHandIntent,
+    });
+    const hit=lookupRevealTableEntry(table,keys);
+    if(!hit){
+     allSupported=false;
+     break;
+    }
+    hits.set(c.action.actionId,hit);
+   }
+   if(allSupported){
+    revealContinuationActive=true;
+    revealLookupHits=hits;
+    evFallback=false;
+   } else {
+    evFallback=true;
+    evFallbackReason='insufficient_support';
+   }
+  }
+ }
+ // When `revealContinuation` falls back, use full B2.4 ranking cleanly for the entire decision;
+ // when `cashOnce` is tested standalone (`revealContinuation=false`), keep `cashOnce` active.
+ const effectiveCashOnce=revealContinuationActive
+  ?true
+  :(requestedRevealContinuation&&evFallback?false:requestedCashOnce);
+ const effectiveRevealZeroBase=revealContinuationActive;
+
  const extracted=eligible.map(candidate=>{
+  const revealHit=revealContinuationActive?revealLookupHits?.get(candidate.action.actionId):undefined;
+  const evalCandidate=revealHit
+   ?{...candidate,projectedState:projectRevealBaseState(state,candidate)}
+   :candidate;
   let luchadorGain:number|undefined;
-  const afterProxy=options.bossProxyCache&&candidate.action.kind!=='hold'?cachedProxy(candidate.projectedState):undefined;
+  const afterProxy=options.bossProxyCache&&evalCandidate.action.kind!=='hold'?cachedProxy(evalCandidate.projectedState):undefined;
   const candSim=options.simByActionId?.get(candidate.action.actionId);
   const mcSimulatedLuchador=Boolean(
    nextBlindScenario
@@ -467,18 +557,18 @@ export function assessShopShadow(
   );
   const allowLuchadorProxy=shop2B
    &&!mcSimulatedLuchador
-   &&candidate.boughtJokerCatalogId==='luchador'
+   &&evalCandidate.boughtJokerCatalogId==='luchador'
    &&baseProxy.logScoreToBoss<0
    &&(!nextBlindScenario||(!baseAlreadyCanSellLuchador&&Boolean(bossDist?.hasSameAnteBoss)));
   if(allowLuchadorProxy){
-   const disabled=bossScenario(candidate.projectedState,true,nextBlindScenario);
+   const disabled=bossScenario(evalCandidate.projectedState,true,nextBlindScenario);
    if(disabled){
     const rescued=estimatePartialRunScore(disabled,proxyOpts);
     const confidence=(margin:number)=>1/(1+Math.exp(-6*margin));
     luchadorGain=Math.max(0,confidence(rescued.logScoreToNextBlind)-confidence((afterProxy??baseProxy).logScoreToBoss));
    }
   }
-  const features=extractStrategicFeatures(state,candidate,{
+  const features=extractStrategicFeatures(state,evalCandidate,{
    baseProxy,
    baseHorizonCash,
    ...(baseHorizonBreakdown!==undefined?{baseHorizonBreakdown}:{}),
@@ -495,14 +585,24 @@ export function assessShopShadow(
    ...(nextBlindScenario?{nextBlindScenario:true}:{}),
    ...(continuousDeficit?{continuousDeficit:true}:{}),
    ...(swapOpportunityCost?{swapOpportunityCost:true}:{}),
+   ...(effectiveCashOnce?{cashOnce:true}:{}),
+   ...(effectiveRevealZeroBase?{revealZeroBase:true}:{}),
    ...(options.bossDistanceDiscount!==undefined?{bossDistanceDiscount:options.bossDistanceDiscount}:{}),
    ...(bossDist?{bossDistance:bossDist}:{}),
    ...(manualReserve!==undefined?{manualReserve}:{}),
    ...(afterProxy?{afterProxy}:{}),
   });
-  const utility=interpolatedParams
-   ?scoreFeatureVectorWithParams(features,interpolatedParams,true)
-   :scoreFeatureVector(features,model);
+  const baseUtility=interpolatedParams
+   ?scoreFeatureVectorWithParams(features,interpolatedParams,false)
+   :scoreFeatureVectorWithParams(features,model.regimes[features.regime],false);
+  const revealDelta=revealHit
+   ?scoreRevealDelta(
+     interpolatedParams?interpolatedParams.weights:model.regimes[features.regime].weights,
+     revealHit.entry.meanDeltaF,
+     revealHit.entry.meanDeltaJ,
+    )
+   :0;
+  const utility=Number((baseUtility+revealDelta).toFixed(4));
   // PR B2.2 lock: omit analytical +5 * luchadorGain when d = 0 and MC already simulated legal Luchador sale;
   // when d > 0 (distant boss), weight analytical rescue once by b = 1 / (1 + d).
   const luchadorScale=applyBossDistance&&bossDist?bossDist.bossDiscount:1;
@@ -581,6 +681,9 @@ export function assessShopShadow(
   ...(survivalMix?{regimeMix:{survival:survivalMix.survival,growth:survivalMix.growth,endgame:survivalMix.endgame}}:{ }),
   ...(interpolatedParams?{effectiveHoldThreshold:holdThreshold}:{}),
   ...(hygieneVetoes?{hygieneVetoes}:{}),
+  ...(evFallback!==undefined?{evFallback}:{}),
+  ...(evFallbackReason!==undefined?{evFallbackReason}:{}),
+  ...(requestedRevealContinuation?{revealContinuationActive}:{}),
   baseProxy,
   shop,
   selectedAction:chosen.candidate.action,

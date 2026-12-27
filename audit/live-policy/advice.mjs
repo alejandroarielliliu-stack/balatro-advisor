@@ -551,6 +551,8 @@ async function workerLoop() {
                 nextBlindScenario: resolvedProfile.b2Flags.nextBlindScenario,
                 continuousDeficit: resolvedProfile.b2Flags.continuousDeficit,
                 swapOpportunityCost: resolvedProfile.b2Flags.swapOpportunityCost,
+                cashOnce: resolvedProfile.b2Flags.cashOnce,
+                revealContinuation: resolvedProfile.b2Flags.revealContinuation,
               })
             : null;
           const advice = {

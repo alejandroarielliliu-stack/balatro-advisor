@@ -517,7 +517,13 @@ test('PR B2.4 5/5 decisiones: +Mult indispensable vs ×1 dormido, ×Mult activo,
   const pControl = resolveShopPolicyProfile({ policy: 'utility-2.1-mc', consumer: 'sweep' });
   const pDevOff = resolveShopPolicyProfile({
     policy: 'utility-b2-dev',
-    b2Flags: { nextBlindScenario: false, continuousDeficit: false, swapOpportunityCost: false },
+    b2Flags: {
+      nextBlindScenario: false,
+      continuousDeficit: false,
+      swapOpportunityCost: false,
+      cashOnce: false,
+      revealContinuation: false,
+    },
     consumer: 'sweep',
   });
   assert.equal(ACTIVE_SHOP_POLICY_PROFILE.b2Flags.swapOpportunityCost, false);

@@ -4,7 +4,7 @@ import type {GameStateV02} from '../state/model.js';
  * advisor modules and offline decision-bank / training / competition tools. */
 export const DECISION_CONTRACT_VERSION = 'decision-contract-1' as const;
 export const FEATURE_SCHEMA_VERSION = 'features-1' as const;
-export type FeatureExtractorVersion = 'features-1' | 'features-b2-1' | 'features-b2-2' | 'features-b2-3' | 'features-b2-4';
+export type FeatureExtractorVersion = 'features-1' | 'features-b2-1' | 'features-b2-2' | 'features-b2-3' | 'features-b2-4' | 'features-b2-5';
 export type ShopManifestSchemaVersion = 'b1.1-manifest-v1' | 'b2.1-trace-v1';
 
 /** Independent opt-in switches for Bloque 2 (all default to false on utility-2.1-mc). */

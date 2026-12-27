@@ -17,6 +17,8 @@ import type {HorizonCashCacheEntry,LegalSimIntervention,SimulationProvenance,Sim
 import {assessShopShadow,buildSpanishReason,interpolateRegimeParams,toShopRecommendation,topPositiveContributions,topPositiveContributionsWithWeights} from './utility-policy.js';
 import type {FeatureContribution,ScoredShadowCandidate,ShadowShopAssessment,ShadowShopOptions} from './utility-policy.js';
 import {UTILITY_MODEL_V2_0_SEED} from './models/utility-v2.0-seed.js';
+import {SHOP_REVEAL_TABLE_B2} from './models/shop-reveal-b2.js';
+import type {RevealFallbackReason} from './shop-continuation.js';
 
 export const SELECTIVE_SIM_UNCERTAINTY_THRESHOLD=0.65;
 export const SELECTIVE_SIM_BUDGET_MS=250;
@@ -1025,6 +1027,11 @@ export interface DecisionAuditTrace {
  detailedCandidates:AuditTraceCandidateDetail[];
  otherCandidates:AuditTraceCompactCandidate[];
  swapDiagnostics?:AuditTraceSwapDiagnostics|undefined;
+ evFallback?:boolean|undefined;
+ evFallbackReason?:RevealFallbackReason|undefined;
+ revealContinuationActive?:boolean|undefined;
+ revealTableVersion?:string|undefined;
+ revealTableHash?:string|undefined;
 }
 
 /** On-demand detailed decision audit trace (kept strictly off the normal hot path unless requested). */
@@ -1039,6 +1046,8 @@ export function buildDecisionAuditTrace(
   nextBlindScenario?:boolean|undefined;
   continuousDeficit?:boolean|undefined;
   swapOpportunityCost?:boolean|undefined;
+  cashOnce?:boolean|undefined;
+  revealContinuation?:boolean|undefined;
  }={},
 ):DecisionAuditTrace {
  const model=options.model??UTILITY_MODEL_V2_0_SEED;
@@ -1177,5 +1186,12 @@ export function buildDecisionAuditTrace(
   detailedCandidates,
   otherCandidates,
   ...(swapDiagnostics?{swapDiagnostics}:{}),
+  ...(options.revealContinuation||assessment.evFallback!==undefined?{
+   evFallback:assessment.evFallback??false,
+   ...(assessment.evFallbackReason?{evFallbackReason:assessment.evFallbackReason}:{}),
+   revealContinuationActive:assessment.revealContinuationActive??false,
+   revealTableVersion:SHOP_REVEAL_TABLE_B2.tableVersion,
+   revealTableHash:SHOP_REVEAL_TABLE_B2.tableHash,
+  }:{}),
  };
 }

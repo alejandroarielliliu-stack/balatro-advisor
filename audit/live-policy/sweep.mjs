@@ -75,6 +75,8 @@ export const MANIFEST_DEPENDENCY_PATHS = Object.freeze([
   'dist/src/advisor/decision-contract.js',
   'dist/src/advisor/shop-policy-profile.js',
   'dist/src/advisor/shop-fallback.js',
+  'dist/src/advisor/shop-continuation.js',
+  'dist/src/advisor/models/shop-reveal-b2.js',
   'dist/src/advisor/pack-ev.js',
   'dist/src/advisor/partial-score-proxy.js',
   'dist/src/advisor/models/utility-v2.0-seed.js',
