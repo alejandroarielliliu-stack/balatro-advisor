@@ -73,9 +73,25 @@ function isCardDebuffed(card) {
   return /All abilities are disabled/i.test(String(card.value?.effect ?? ''));
 }
 
-function isCardForced(card) {
+function isCardForced(card, bossId = null) {
   if (!card) return false;
-  return Boolean(card.forced || card.state?.forced || (Array.isArray(card.state) && card.state.includes('FORCED')));
+  if (
+    card.forced
+    || card.forced_highlight
+    || card.state?.forced
+    || card.state?.forced_highlight
+    || (Array.isArray(card.state) && (card.state.includes('FORCED') || card.state.includes('FORCED_HIGHLIGHT')))
+  ) {
+    return true;
+  }
+  if (bossId === 'cerulean_bell') {
+    return Boolean(
+      card.highlight
+      || card.state?.highlight
+      || (Array.isArray(card.state) && card.state.includes('HIGHLIGHT')),
+    );
+  }
+  return false;
 }
 
 function normEnum(raw, map, fallback) {
@@ -370,7 +386,8 @@ function hasCompleteV1Hands(visible) {
 export function buildRoundInput(visible, adapted, previousMouthLock, drawBelief, jokerBelief = null) {
   assertVisibleH1Boundary(visible);
   const rawCards = visible.hand?.cards ?? [];
-  const active = Object.values(visible.blinds ?? {}).find(item => item?.status === 'CURRENT');
+  const activeEntry = Object.entries(visible.blinds ?? {}).find(([, item]) => item?.status === 'CURRENT');
+  const active = activeEntry?.[1];
   if (!Number.isFinite(active?.score) || !rawCards.length) {
     throw new Error('Falta una mano o una meta activa de ciega.');
   }
@@ -378,19 +395,24 @@ export function buildRoundInput(visible, adapted, previousMouthLock, drawBelief,
     throw new Error('Faltan estadísticas completas de manos para el contrato v1.');
   }
 
+  const blindType = String(active.type ?? '').toUpperCase();
+  const blindKind = (blindType === 'BOSS' || (!blindType && activeEntry?.[0] === 'boss'))
+    ? 'boss'
+    : (blindType === 'BIG' || (!blindType && activeEntry?.[0] === 'big'))
+      ? 'big'
+      : 'small';
+  const bossId = blindKind === 'boss' ? normalizeBossId(active.name) : null;
+
   const hand = [];
   const forcedIndices = [];
   for (let i = 0; i < rawCards.length; i++) {
     const c = rawCards[i];
-    if (isCardForced(c)) forcedIndices.push(i);
+    if (isCardForced(c, bossId)) forcedIndices.push(i);
     const translated = translateHandCard(c);
     if (!translated) throw new Error(`Carta de mano inválida en posición ${i}.`);
     hand.push(translated);
   }
 
-  const blindType = String(active.type ?? '').toUpperCase();
-  const blindKind = blindType === 'BOSS' ? 'boss' : blindType === 'BIG' ? 'big' : 'small';
-  const bossId = blindKind === 'boss' ? normalizeBossId(active.name) : null;
   const mouthLockName = observedMouthLock(visible, previousMouthLock);
   const mouthLock = mouthLockName ? (OBSERVED_HAND_TO_ID[mouthLockName] ?? null) : null;
 
@@ -505,7 +527,9 @@ function chooseHandPartialLegacy(visible, previousMouthLock) {
   const hand = [];
   const visibleIndices = [];
   const hiddenIndices = [];
+  const forcedIndices = [];
   for (let i = 0; i < rawCards.length; i++) {
+    if (isCardForced(rawCards[i], bossId)) forcedIndices.push(i);
     const tr = translateHandCard(rawCards[i]);
     if (!tr || tr.visibility === 'hidden') {
       hand.push({ visibility: 'hidden' });
@@ -542,7 +566,7 @@ function chooseHandPartialLegacy(visible, previousMouthLock) {
     stakeId: String(visible.stake ?? 'WHITE').toLowerCase(),
     ante: Number.isSafeInteger(visible.ante_num) && visible.ante_num >= 1 ? visible.ante_num : 1,
     money: Number.isSafeInteger(visible.money) ? visible.money : 0,
-    blind: { kind: isBoss ? 'boss' : 'small', bossId, target: Math.max(1, need), scored: 0, mouthLock, forcedIndices: [] },
+    blind: { kind: isBoss ? 'boss' : 'small', bossId, target: Math.max(1, need), scored: 0, mouthLock, forcedIndices },
     handsLeft,
     handsUsed: Number.isSafeInteger(round.hands_played) ? round.hands_played : 0,
     discardsLeft,
@@ -560,7 +584,7 @@ function chooseHandPartialLegacy(visible, previousMouthLock) {
   };
 
   if (visibleIndices.length === 0) {
-    const sel = hiddenIndices.slice(0, limit);
+    const sel = [...new Set([...forcedIndices, ...hiddenIndices])].slice(0, limit).sort((a, b) => a - b);
     const canDisc = discardsLeft > 0 && bossId !== 'the_water';
     return {
       method: canDisc ? 'discard' : 'play',
@@ -583,15 +607,19 @@ function chooseHandPartialLegacy(visible, previousMouthLock) {
 
   const scorer = createRoundScorer(pseudoInput, { allowEfhiii: false });
   const rows = [];
+  const forcedSet = new Set(forcedIndices);
+  const allForcedVisible = forcedIndices.every(idx => visibleIndices.includes(idx));
+  const freeVisible = visibleIndices.filter(idx => !forcedSet.has(idx));
   const walk = (from, acc) => {
-    if (acc.length > 0 && (bossId !== 'the_psychic' || acc.length === 5)) {
-      const row = scorer.evaluateSelection(acc, rows.length);
+    const merged = forcedIndices.length === 0 ? acc : [...forcedIndices, ...acc].sort((a, b) => a - b);
+    if (merged.length > 0 && merged.length <= limit && (bossId !== 'the_psychic' || merged.length === 5)) {
+      const row = scorer.evaluateSelection(merged, rows.length);
       if (row && observedSet.has(row.handId) && row.allowed) rows.push(row);
     }
-    if (acc.length === limit) return;
-    for (let i = from; i < visibleIndices.length; i++) walk(i + 1, [...acc, visibleIndices[i]]);
+    if (merged.length >= limit) return;
+    for (let i = from; i < freeVisible.length; i++) walk(i + 1, [...acc, freeVisible[i]]);
   };
-  walk(0, []);
+  if (allForcedVisible) walk(0, []);
 
   rows.sort((a, b) => (b.score - a.score) || (a.indices.length - b.indices.length));
   const bestRow = rows[0] ?? null;
@@ -615,7 +643,7 @@ function chooseHandPartialLegacy(visible, previousMouthLock) {
     if (discardsLeft > 0 && bossId !== 'the_water') {
       return {
         method: 'discard',
-        params: { cards: hiddenIndices.slice(0, limit) },
+        params: { cards: [...new Set([...forcedIndices, ...hiddenIndices])].slice(0, limit).sort((a, b) => a - b) },
         mode: 'hidden-hand',
         best,
         need,
@@ -631,7 +659,7 @@ function chooseHandPartialLegacy(visible, previousMouthLock) {
     }
     if (!best || (best.indices.length < limit && (handsLeft === 1 || best.hand === 'high_card'))) {
       const base = best ? best.indices : visibleIndices;
-      const sel = [...new Set([...base, ...hiddenIndices])].slice(0, limit).sort((a, b) => a - b);
+      const sel = [...new Set([...forcedIndices, ...base, ...hiddenIndices])].slice(0, limit).sort((a, b) => a - b);
       const needsReview = isBoss || handsLeft <= 2;
       return {
         method: 'play',
@@ -653,7 +681,7 @@ function chooseHandPartialLegacy(visible, previousMouthLock) {
 
   return {
     method: 'play',
-    params: { cards: best ? best.indices : visibleIndices.slice(0, limit) },
+    params: { cards: best ? best.indices : [...new Set([...forcedIndices, ...visibleIndices])].slice(0, limit).sort((a, b) => a - b) },
     mode,
     best,
     need,

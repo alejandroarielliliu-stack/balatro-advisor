@@ -9,6 +9,7 @@ import { planInRoundScoringConsumable } from './consumables.mjs';
 import { buildRoundInput } from './round-adapter.mjs';
 import { createRoundBeliefTracker } from './round-belief.mjs';
 import { recommendRoundAction, recommendRoundActionWithTelemetry } from './round-engine/recommend.ts';
+import { enumerateLegalVisibleSelections } from './round-engine/legal-actions.ts';
 import { validateRoundInput } from './round-engine/contract.ts';
 import { HAND_BASES } from '../../dist/src/catalog/initial.js';
 import { HAND_LEVEL_DELTAS } from '../../dist/src/rules/random-jokers.js';
@@ -1039,4 +1040,94 @@ test('Paso 2A.1: estimatedFinishes prioriza mayor puntuación en scoreKind estim
   const chStraightD0 = chooseHand({ ...mouthStraightVis, round: { ...mouthStraightVis.round, discards_left: 0, discards_used: 3 } }, null, 'Straight');
   assert.equal(chStraightD0.method, 'play');
   assert.deepEqual(chStraightD0.params.cards, [0, 5, 6, 7], 'Con mouthLock=Straight y D=0 debe conservar (9,8,7,6) al ciclar.');
+});
+
+test('Cerulean Bell forced_highlight (state.highlight / forced_highlight): nunca omite la carta forzada en Straight ni Blackboard', () => {
+  // 1) Reproducción determinista de 3T8LGY7S #254 (Straight K-Q-J-10-9 vs 5♣ forzado con state.highlight=true)
+  const bellStraightVis = mkVisState({
+    boss: 'Cerulean Bell',
+    ante: 8,
+    target: 100000,
+    chips: 65286,
+    handsLeft: 2,
+    handsPlayed: 2,
+    discardsLeft: 0,
+    discardsUsed: 3,
+    hands: makeAllHands({ straight: { level: 3, played: 12 }, pair: { level: 2, played: 6 } }),
+    jokers: [
+      { id: 1, key: 'j_blue_joker', state: [], modifier: {}, cost: { sell: 2 }, value: { effect: '+2 Chips for each remaining card in deck (Currently +36 Chips)' } },
+      { id: 2, key: 'j_erosion', state: [], modifier: {}, cost: { sell: 3 }, value: { effect: '+4 Mult for each card below 52 in your full deck (Currently +28 Mult)' } },
+      { id: 3, key: 'j_photograph', state: [], modifier: {}, cost: { sell: 2 }, value: { effect: 'First played face card gives X2 Mult when scored' } },
+      { id: 4, key: 'j_blackboard', state: [], modifier: {}, cost: { sell: 3 }, value: { effect: 'X3 Mult if all cards held in hand are Spades or Clubs' } },
+    ],
+    hand: [
+      mkVisCard('K', 'S', { id: 10, enh: 'GLASS' }),
+      mkVisCard('Q', 'C', { id: 11, enh: 'MULT' }),
+      mkVisCard('J', 'S', { id: 12 }),
+      mkVisCard('10', 'C', { id: 13 }),
+      mkVisCard('9', 'S', { id: 14 }),
+      mkVisCard('9', 'C', { id: 15 }),
+      mkVisCard('7', 'S', { id: 16 }),
+      { ...mkVisCard('5', 'C', { id: 17 }), state: { highlight: true } },
+    ],
+  });
+  const riStraight = buildRoundInput(bellStraightVis, null);
+  assert.deepEqual(riStraight.blind.forcedIndices, [7]);
+  const enumStraight = enumerateLegalVisibleSelections(riStraight);
+  assert.ok(enumStraight.selections.length > 0);
+  assert.ok(enumStraight.selections.every(sel => sel.includes(7)), 'Toda candidata en Cerulean Bell debe incluir índice 7.');
+  const chStraight = chooseHand(bellStraightVis, null);
+  assert.ok(chStraight.params.cards.includes(7), 'La selección final en Cerulean Bell nunca debe omitir el 5♣ forzado.');
+  assert.notEqual(chStraight.best?.hand, 'straight', 'No puede evaluar Escalera de 5 cartas omitiendo el 5♣ forzado.');
+
+  // 2) Reproducción determinista de EN57U7TM #280 (Blackboard con A♠ forzado vía state.highlight y vía state.forced_highlight)
+  const makeBlackboardBell = forcedState => mkVisState({
+    boss: 'Cerulean Bell',
+    ante: 8,
+    target: 100000,
+    chips: 44946,
+    handsLeft: 3,
+    handsPlayed: 1,
+    discardsLeft: 0,
+    discardsUsed: 3,
+    hands: makeAllHands({ pair: { level: 6, played: 18 } }),
+    jokers: [
+      { id: 1, key: 'j_runner', state: [], modifier: {}, cost: { sell: 2 }, value: { effect: 'Gains +15 Chips if played hand contains a Straight (Currently +30 Chips)' } },
+      { id: 2, key: 'j_baseball', state: [], modifier: {}, cost: { sell: 4 }, value: { effect: 'Uncommon Jokers each give X1.5 Mult' } },
+      { id: 3, key: 'j_abstract', state: [], modifier: {}, cost: { sell: 2 }, value: { effect: '+3 Mult for each Joker card (Currently +15 Mult)' } },
+      { id: 4, key: 'j_blackboard', state: [], modifier: {}, cost: { sell: 3 }, value: { effect: 'X3 Mult if all cards held in hand are Spades or Clubs' } },
+      { id: 5, key: 'j_ramen', state: [], modifier: {}, cost: { sell: 3 }, value: { effect: 'X1.96 Mult, loses X0.01 Mult per card discarded' } },
+    ],
+    hand: [
+      { ...mkVisCard('A', 'S', { id: 20 }), state: forcedState },
+      mkVisCard('Q', 'H', { id: 21 }),
+      mkVisCard('8', 'S', { id: 22 }),
+      mkVisCard('8', 'C', { id: 23 }),
+      mkVisCard('8', 'D', { id: 24 }),
+      mkVisCard('7', 'D', { id: 25 }),
+      mkVisCard('3', 'S', { id: 26 }),
+      mkVisCard('2', 'D', { id: 27 }),
+    ],
+  });
+  for (const forcedState of [{ highlight: true }, { forced_highlight: true }]) {
+    const vis = makeBlackboardBell(forcedState);
+    const ri = buildRoundInput(vis, null);
+    assert.deepEqual(ri.blind.forcedIndices, [0]);
+    const ch = chooseHand(vis, null);
+    assert.equal(ch.method, 'play');
+    assert.ok(ch.params.cards.includes(0), `Cerulean Bell (${JSON.stringify(forcedState)}) debe incluir A♠ [0].`);
+    assert.ok(ch.best.indices.includes(0));
+  }
+
+  // 3) Fuera de Cerulean Bell, state.highlight plano no fuerza la carta (solo forced/forced_highlight explícito)
+  const nonBellVis = mkVisState({
+    boss: null,
+    target: 500,
+    hand: [
+      { ...mkVisCard('2', 'C', { id: 30 }), state: { highlight: true } },
+      mkVisCard('A', 'S', { id: 31 }),
+      mkVisCard('A', 'H', { id: 32 }),
+    ],
+  });
+  assert.deepEqual(buildRoundInput(nonBellVis, null).blind.forcedIndices, []);
 });

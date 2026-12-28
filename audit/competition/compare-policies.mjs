@@ -109,7 +109,7 @@ export const XMULT_JOKERS = new Set([
 
 export const BOSS_WALL_OX_ACORN_NAMES = new Set(['The Wall', 'The Ox', 'Amber Acorn']);
 
-export const RANDOM_SCORING_JOKERS = new Set(['j_misprint', 'j_bloodstone']);
+export const RANDOM_SCORING_JOKERS = new Set(['j_misprint', 'j_bloodstone', 'j_space']);
 export const SCORE_MISMATCH_REL_THRESHOLD = 0.15;
 
 export const DEFEAT_AUTOPSY_TAGS = [
@@ -147,7 +147,7 @@ function activeBlindName(vis) {
   return cur?.name ?? null;
 }
 
-/** Detect deterministic score discrepancies >15% excluding pure RNG (Misprint, Bloodstone, Lucky) and hidden/Flint hands. */
+/** Detect deterministic score discrepancies >15% excluding pure RNG (Misprint, Bloodstone, Space Joker, Lucky) and hidden/Flint hands. */
 export function detectScoreMismatch(intentRow, appliedRow, seed = '?') {
   const decision = intentRow?.decision;
   const vis = intentRow?.visible;

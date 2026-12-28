@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { adaptLiveState, createLiveAdvisor } from './advice.mjs';
 import { selectSelectiveSimScenario } from '../../dist/src/advisor/selective-sim.js';
-import { inspectRunJournal, reconcileRunOutcome, classifyDefeat } from '../competition/compare-policies.mjs';
+import { inspectRunJournal, reconcileRunOutcome, classifyDefeat, detectScoreMismatch, RANDOM_SCORING_JOKERS } from '../competition/compare-policies.mjs';
 
 const BASE_HANDS = Object.fromEntries([
   'High Card', 'Pair', 'Two Pair', 'Three of a Kind', 'Straight', 'Flush',
@@ -209,4 +209,36 @@ test('PR B2.1 compare-policies: alineación de escenario (alignedDirect / aligne
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('Filtro j_space: RANDOM_SCORING_JOKERS ignora varianza floor de Space Joker activo (sin ocultar mismatch si está debuff)', () => {
+  assert.ok(RANDOM_SCORING_JOKERS.has('j_space'));
+  const baseIntent = {
+    id: 42,
+    decision: {
+      method: 'play',
+      mode: 'pilot-efhiii',
+      params: { cards: [0, 1] },
+      best: { hand: 'pair', score: 2000 },
+    },
+    visible: {
+      ante_num: 4,
+      round_num: 11,
+      blinds: { small: { status: 'CURRENT', name: 'Small Blind', score: 5000 } },
+      hand: { cards: [{ key: 'S_K', state: [], modifier: {} }, { key: 'H_K', state: [], modifier: {} }] },
+      jokers: { cards: [{ key: 'j_space', state: [] }] },
+    },
+  };
+  const applied = { id: 42, scoreDelta: 3400 };
+  assert.equal(detectScoreMismatch(baseIntent, applied, 'E6242SB2'), null);
+
+  const debuffedIntent = {
+    ...baseIntent,
+    visible: {
+      ...baseIntent.visible,
+      jokers: { cards: [{ key: 'j_space', state: { debuff: true } }] },
+    },
+  };
+  const mm = detectScoreMismatch(debuffedIntent, applied, 'E6242SB2');
+  assert.ok(mm && mm.predicted === 2000 && mm.actual === 3400);
 });
