@@ -523,6 +523,7 @@ test('PR B2.4 5/5 decisiones: +Mult indispensable vs ×1 dormido, ×Mult activo,
       swapOpportunityCost: false,
       cashOnce: false,
       revealContinuation: false,
+      btRecalibrated: false,
     },
     consumer: 'sweep',
   });

@@ -1,0 +1,494 @@
+{
+  "modelVersion": "utility-b2-bt",
+  "extractorVersion": "features-b2-5",
+  "foldScheme": "b2-fold-v1:5x4-nested-1se",
+  "trainingCorpusHash": "3839efec89936b27",
+  "weightsHash": "2e745aafd4f9c97a30f731fd9f7b80a373807cb8c2f2e23d886a2f33a78358f0",
+  "passedGate": true,
+  "selectedLambda": 1,
+  "outerChosenLambdas": [
+    1,
+    1,
+    1,
+    1,
+    1
+  ],
+  "crnTemperatureBeta": 0.05409,
+  "minSeedsToUnfreeze": 30,
+  "unfrozenWeights": 24,
+  "dataset": {
+    "trainSeeds": 110,
+    "dedupStats": {
+      "rawPrefixes": 695,
+      "uniqueVisits": 618,
+      "multiVisitDropped": 77,
+      "crossSeedExcluded": 0,
+      "extractedExamples": 618
+    },
+    "discordantPairs": 2338
+  },
+  "oofValidation": {
+    "priorLogLoss": 0.68943,
+    "trainedLogLoss": 0.68663,
+    "deltaLogLoss": -0.0028,
+    "deltaLogLossCi95": [
+      -0.004452,
+      -0.001148
+    ],
+    "priorPairwiseAcc": 0.541,
+    "trainedPairwiseAcc": 0.5663,
+    "priorRegret": 0.11528,
+    "trainedRegret": 0.10542,
+    "byRegime": {
+      "survival": {
+        "pairs": 718,
+        "priorLogLoss": 0.68709,
+        "trainedLogLoss": 0.68706,
+        "priorPairwiseAcc": 0.5757,
+        "trainedPairwiseAcc": 0.5553
+      },
+      "growth": {
+        "pairs": 1515,
+        "priorLogLoss": 0.6916,
+        "trainedLogLoss": 0.6875,
+        "priorPairwiseAcc": 0.5141,
+        "trainedPairwiseAcc": 0.5599
+      },
+      "endgame": {
+        "pairs": 105,
+        "priorLogLoss": 0.66612,
+        "trainedLogLoss": 0.66617,
+        "priorPairwiseAcc": 0.7757,
+        "trainedPairwiseAcc": 0.7731
+      }
+    }
+  },
+  "trainedAt": "2026-12-28T06:39:00.713Z",
+  "innerCvTable": [
+    {
+      "lam": 0.01,
+      "mean": 0.685956,
+      "se": 0.003068
+    },
+    {
+      "lam": 0.1,
+      "mean": 0.684888,
+      "se": 0.002629
+    },
+    {
+      "lam": 1,
+      "mean": 0.686634,
+      "se": 0.001958
+    },
+    {
+      "lam": 10,
+      "mean": 0.688984,
+      "se": 0.001952
+    }
+  ],
+  "weightShifts": {
+    "survival": [
+      {
+        "feature": "deltaProxyLogBoss",
+        "prior": 1.4215,
+        "learned": 0,
+        "delta": -1.4215,
+        "activeSeeds": 63,
+        "frozen": false
+      },
+      {
+        "feature": "simSpareHandRate",
+        "prior": 0.8,
+        "learned": 1.8028,
+        "delta": 1.0028,
+        "activeSeeds": 60,
+        "frozen": false
+      },
+      {
+        "feature": "isSwapAction",
+        "prior": -2.034,
+        "learned": -1.2076,
+        "delta": 0.8264,
+        "activeSeeds": 70,
+        "frozen": false
+      },
+      {
+        "feature": "deltaProxyLogScore",
+        "prior": 3.8215,
+        "learned": 4.4268,
+        "delta": 0.6053,
+        "activeSeeds": 78,
+        "frozen": false
+      },
+      {
+        "feature": "packEvNetNorm",
+        "prior": 0.8411,
+        "learned": 1.4284,
+        "delta": 0.5873,
+        "activeSeeds": 42,
+        "frozen": false
+      },
+      {
+        "feature": "addsScalingPotential",
+        "prior": 1.1636,
+        "learned": 1.6749,
+        "delta": 0.5113,
+        "activeSeeds": 64,
+        "frozen": false
+      },
+      {
+        "feature": "deltaSimWinRate",
+        "prior": 5.5,
+        "learned": 5.9749,
+        "delta": 0.4749,
+        "activeSeeds": 74,
+        "frozen": false
+      },
+      {
+        "feature": "liquidityDeltaNorm",
+        "prior": 0.4961,
+        "learned": 0.7832,
+        "delta": 0.2871,
+        "activeSeeds": 78,
+        "frozen": false
+      },
+      {
+        "feature": "revealsHiddenInfo",
+        "prior": 0.2854,
+        "learned": 0.1219,
+        "delta": -0.1635,
+        "activeSeeds": 66,
+        "frozen": false
+      },
+      {
+        "feature": "rerollOverCapValue",
+        "prior": 0.9993,
+        "learned": 1.083,
+        "delta": 0.0837,
+        "activeSeeds": 49,
+        "frozen": false
+      },
+      {
+        "feature": "rerollCostPenalty",
+        "prior": -0.1818,
+        "learned": -0.2601,
+        "delta": -0.0783,
+        "activeSeeds": 49,
+        "frozen": false
+      }
+    ],
+    "growth": [
+      {
+        "feature": "addsScalingPotential",
+        "prior": 1.8665,
+        "learned": 3.6,
+        "delta": 1.7335,
+        "activeSeeds": 81,
+        "frozen": false
+      },
+      {
+        "feature": "deltaProxyLogBoss",
+        "prior": 1.3878,
+        "learned": 2.9925,
+        "delta": 1.6047,
+        "activeSeeds": 69,
+        "frozen": false
+      },
+      {
+        "feature": "isSwapAction",
+        "prior": -2.0493,
+        "learned": -0.8727,
+        "delta": 1.1766,
+        "activeSeeds": 88,
+        "frozen": false
+      },
+      {
+        "feature": "deltaSimWinRate",
+        "prior": 3.2,
+        "learned": 4.0011,
+        "delta": 0.8011,
+        "activeSeeds": 80,
+        "frozen": false
+      },
+      {
+        "feature": "deltaProxyLogScore",
+        "prior": 1.9878,
+        "learned": 2.742,
+        "delta": 0.7542,
+        "activeSeeds": 97,
+        "frozen": false
+      },
+      {
+        "feature": "rerollCostPenalty",
+        "prior": -0.694,
+        "learned": -1.3184,
+        "delta": -0.6244,
+        "activeSeeds": 67,
+        "frozen": false
+      },
+      {
+        "feature": "addsEconEngine",
+        "prior": 1.4766,
+        "learned": 1.0077,
+        "delta": -0.4689,
+        "activeSeeds": 40,
+        "frozen": false
+      },
+      {
+        "feature": "simSpareHandRate",
+        "prior": 0.5,
+        "learned": 0.9297,
+        "delta": 0.4297,
+        "activeSeeds": 84,
+        "frozen": false
+      },
+      {
+        "feature": "packEvNetNorm",
+        "prior": 0.9188,
+        "learned": 0.5211,
+        "delta": -0.3977,
+        "activeSeeds": 79,
+        "frozen": false
+      },
+      {
+        "feature": "liquidityDeltaNorm",
+        "prior": 1.4943,
+        "learned": 1.1213,
+        "delta": -0.373,
+        "activeSeeds": 104,
+        "frozen": false
+      },
+      {
+        "feature": "rerollOverCapValue",
+        "prior": 1.3775,
+        "learned": 1.0683,
+        "delta": -0.3092,
+        "activeSeeds": 63,
+        "frozen": false
+      },
+      {
+        "feature": "revealsHiddenInfo",
+        "prior": 0.5016,
+        "learned": 0.4541,
+        "delta": -0.0475,
+        "activeSeeds": 96,
+        "frozen": false
+      },
+      {
+        "feature": "packRecommendedSignal",
+        "prior": 1.5489,
+        "learned": 1.5928,
+        "delta": 0.0439,
+        "activeSeeds": 31,
+        "frozen": false
+      }
+    ],
+    "endgame": []
+  },
+  "artifact": {
+    "modelVersion": "utility-b2-bt",
+    "featureSchema": "features-1",
+    "trainedAt": "2026-12-28T06:39:00.713Z",
+    "trainingCorpusHash": "3839efec89936b27",
+    "regimes": {
+      "survival": {
+        "weights": {
+          "simWinRate": 2,
+          "deltaSimWinRate": 5.9749,
+          "simSpareHandRate": 1.8028,
+          "proxyLogScoreToNext": 0.8215,
+          "deltaProxyLogScore": 4.4268,
+          "proxyLogScoreToBoss": 0.2215,
+          "deltaProxyLogBoss": 0,
+          "closesNextBlindGap": 1.9779,
+          "closesBossGap": 0.1164,
+          "bossCounterPenalty": -1.8,
+          "addsMissingBaseMult": 2.8,
+          "addsMissingChips": 1.6593,
+          "addsActiveXMult": 2.1656,
+          "addsScalingPotential": 1.6749,
+          "addsEconEngine": 0.8733,
+          "isDormantXMultWhenStarving": -2.2,
+          "sellsUnknownCounterScaler": -3.6784,
+          "replacesWeakOrDecaying": 0.9889,
+          "isDecayingLate": -1.3248,
+          "isPureUtilityEarly": -2.2009,
+          "boughtIsRental": -2,
+          "nerfsStencil": -3.2,
+          "sellsAstronomerWithFreeOffers": -8,
+          "sellsScalingOrEconWithOpenSlot": -4.5,
+          "moneyAfterNorm": 0.2824,
+          "interestLostNorm": -0.733,
+          "staysAboveInterestCap": 0.5676,
+          "exceedsInterestCapBefore": 0,
+          "holdExcessCashOverCap": -0.9417,
+          "immediateNetCashGainNorm": 2.8091,
+          "deltaHorizonCash3RNorm": 0.2762,
+          "isFreeOffer": 3.0559,
+          "spendRatio": -0.2415,
+          "scalesHologram": 1.6622,
+          "scalesConstellation": 1.8766,
+          "scalesRedCard": 1.2599,
+          "triggersHallucination": 0.8426,
+          "upgradesPrimaryHand": 1.0009,
+          "upgradesTiedTopHand": 0.7,
+          "voucherPersistentValue": 1.3739,
+          "telescopeAligned": 0.4263,
+          "packEvNetNorm": 1.4284,
+          "packRecommendedSignal": 1.2593,
+          "packBuffoonOpenSlotValue": 1.8,
+          "freeUtilityTarot": 1.4495,
+          "revealsHiddenInfo": 0.1219,
+          "rerollOverCapValue": 1.083,
+          "rerollCostPenalty": -0.2601,
+          "hasFlashCardReroll": 0.6436,
+          "isLateFullSlotSpectral": -3.3864,
+          "isHoldAction": 0.1884,
+          "isSwapAction": -1.2076,
+          "isStandaloneSell": -2.7934,
+          "openSlotRatio": 0,
+          "anteProgress": 0,
+          "liquidityDeltaNorm": 0.7832,
+          "isOffBuildPlanet": -2.2009
+        },
+        "bias": 0,
+        "holdThreshold": 0.15
+      },
+      "growth": {
+        "weights": {
+          "simWinRate": 1.2,
+          "deltaSimWinRate": 4.0011,
+          "simSpareHandRate": 0.9297,
+          "proxyLogScoreToNext": 0.3878,
+          "deltaProxyLogScore": 2.742,
+          "proxyLogScoreToBoss": 0.2878,
+          "deltaProxyLogBoss": 2.9925,
+          "closesNextBlindGap": 1.8,
+          "closesBossGap": 1.2335,
+          "bossCounterPenalty": -1.4,
+          "addsMissingBaseMult": 1.8625,
+          "addsMissingChips": 0.9318,
+          "addsActiveXMult": 2.011,
+          "addsScalingPotential": 3.6,
+          "addsEconEngine": 1.0077,
+          "isDormantXMultWhenStarving": -1.6,
+          "sellsUnknownCounterScaler": -3.9609,
+          "replacesWeakOrDecaying": 0.9668,
+          "isDecayingLate": -1.8003,
+          "isPureUtilityEarly": -1.6736,
+          "boughtIsRental": -2.2,
+          "nerfsStencil": -3.2361,
+          "sellsAstronomerWithFreeOffers": -8,
+          "sellsScalingOrEconWithOpenSlot": -4.7699,
+          "moneyAfterNorm": 0.5085,
+          "interestLostNorm": -1.6469,
+          "staysAboveInterestCap": 0.8833,
+          "exceedsInterestCapBefore": 0,
+          "holdExcessCashOverCap": -0.9375,
+          "immediateNetCashGainNorm": 3.3128,
+          "deltaHorizonCash3RNorm": 1.0002,
+          "isFreeOffer": 3.3852,
+          "spendRatio": -0.5097,
+          "scalesHologram": 2.6173,
+          "scalesConstellation": 2.281,
+          "scalesRedCard": 1.9188,
+          "triggersHallucination": 1.6032,
+          "upgradesPrimaryHand": 1.4896,
+          "upgradesTiedTopHand": 1.0649,
+          "voucherPersistentValue": 2.2803,
+          "telescopeAligned": 0.9038,
+          "packEvNetNorm": 0.5211,
+          "packRecommendedSignal": 1.5928,
+          "packBuffoonOpenSlotValue": 1.5497,
+          "freeUtilityTarot": 1.7,
+          "revealsHiddenInfo": 0.4541,
+          "rerollOverCapValue": 1.0683,
+          "rerollCostPenalty": -1.3184,
+          "hasFlashCardReroll": 1.0356,
+          "isLateFullSlotSpectral": -3.8,
+          "isHoldAction": -0.0413,
+          "isSwapAction": -0.8727,
+          "isStandaloneSell": -2.9062,
+          "openSlotRatio": 0,
+          "anteProgress": 0,
+          "liquidityDeltaNorm": 1.1213,
+          "isOffBuildPlanet": -1.6736
+        },
+        "bias": 0,
+        "holdThreshold": 0.25
+      },
+      "endgame": {
+        "weights": {
+          "simWinRate": 2,
+          "deltaSimWinRate": 5,
+          "simSpareHandRate": 0.7,
+          "proxyLogScoreToNext": 0.9744,
+          "deltaProxyLogScore": 3.9744,
+          "proxyLogScoreToBoss": 1.1744,
+          "deltaProxyLogBoss": 3.1744,
+          "closesNextBlindGap": 3,
+          "closesBossGap": 2.8,
+          "bossCounterPenalty": -2.2,
+          "addsMissingBaseMult": 2,
+          "addsMissingChips": 1.0643,
+          "addsActiveXMult": 3.1327,
+          "addsScalingPotential": 0.7464,
+          "addsEconEngine": -0.2772,
+          "isDormantXMultWhenStarving": -2.8,
+          "sellsUnknownCounterScaler": -4.2001,
+          "replacesWeakOrDecaying": 2.1504,
+          "isDecayingLate": -1.6,
+          "isPureUtilityEarly": -2.5,
+          "boughtIsRental": -1.4,
+          "nerfsStencil": -3.2,
+          "sellsAstronomerWithFreeOffers": -8,
+          "sellsScalingOrEconWithOpenSlot": -3.5,
+          "moneyAfterNorm": 0.102,
+          "interestLostNorm": -0.48,
+          "staysAboveInterestCap": 0.3491,
+          "exceedsInterestCapBefore": 0,
+          "holdExcessCashOverCap": -0.8516,
+          "immediateNetCashGainNorm": 2.7639,
+          "deltaHorizonCash3RNorm": 0.2521,
+          "isFreeOffer": 3.6,
+          "spendRatio": -0.1313,
+          "scalesHologram": 2.4,
+          "scalesConstellation": 2,
+          "scalesRedCard": 1.3,
+          "triggersHallucination": 0.9,
+          "upgradesPrimaryHand": 1.8,
+          "upgradesTiedTopHand": 1.1,
+          "voucherPersistentValue": 1.3215,
+          "telescopeAligned": 0.6,
+          "packEvNetNorm": 1.3234,
+          "packRecommendedSignal": 1.5483,
+          "packBuffoonOpenSlotValue": 0.9635,
+          "freeUtilityTarot": 1.5,
+          "revealsHiddenInfo": 0.616,
+          "rerollOverCapValue": 1.8123,
+          "rerollCostPenalty": -0.5548,
+          "hasFlashCardReroll": 1.2594,
+          "isLateFullSlotSpectral": -4.2002,
+          "isHoldAction": 0.4738,
+          "isSwapAction": -1.7084,
+          "isStandaloneSell": -2.8012,
+          "openSlotRatio": 0,
+          "anteProgress": 0,
+          "liquidityDeltaNorm": 0.3961,
+          "isOffBuildPlanet": -2.5
+        },
+        "bias": 0,
+        "holdThreshold": 0.35
+      }
+    },
+    "metrics": {
+      "valTeacherTop1": 0.5663,
+      "val50MeanAnteDelta": 0,
+      "val50AnteCi95": [
+        0,
+        0
+      ],
+      "val50WinRate": 0
+    }
+  }
+}

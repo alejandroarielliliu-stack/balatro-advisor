@@ -1,6 +1,9 @@
+import {UTILITY_MODEL_B2_BT} from './models/utility-b2-bt.js';
+import {UTILITY_MODEL_V2_0_SEED} from './models/utility-v2.0-seed.js';
 import {UTILITY_MODEL_V2_1_BT} from './models/utility-v2.1-bt.js';
 import {UTILITY_MODEL_V2_2} from './models/utility-v2.2.js';
 import {VALUE_MODEL_V2_2} from './models/value-v2.2.js';
+import type {UtilityModelArtifact} from './decision-contract.js';
 import {
  FAST_MC_SELECTIVE_BUDGET_MS,
  FAST_MC_SELECTIVE_MAX_CANDIDATES,
@@ -125,13 +128,13 @@ export const ACTIVE_SHOP_POLICY_PROFILE:ShopPolicyProfile=Object.freeze({
  selectiveSimDefaults:FAST_MC_DEFAULTS,
 });
 
-/** Explicit opt-in Bloque 2 development profile (never auto-promoted; enables verified B2.1 + B2.2 + B2.3 + B2.4 + B2.5 flags). */
+/** Explicit opt-in Bloque 2 development profile (never auto-promoted; enables verified B2.1 + B2.2 + B2.3 + B2.4 + B2.5 + B2.6 flags). */
 export const B2_DEV_SHOP_POLICY_PROFILE:ShopPolicyProfile=Object.freeze({
  id:'utility-b2-dev',
  policyVersion:'utility-b2-dev',
  historical:false,
  extractorVersion:'features-b2-5',
- b2Flags:Object.freeze({...DEFAULT_B2_FEATURE_FLAGS,traceV2:true,nextBlindScenario:true,continuousDeficit:true,swapOpportunityCost:true,cashOnce:true,revealContinuation:false}),
+ b2Flags:Object.freeze({...DEFAULT_B2_FEATURE_FLAGS,traceV2:true,nextBlindScenario:true,continuousDeficit:true,swapOpportunityCost:true,cashOnce:true,revealContinuation:false,btRecalibrated:true}),
  phaseA:resolvePhaseAConfig('A2-2b'),
  calibrated:true,
  mcRegime:true,
@@ -303,6 +306,16 @@ export interface ProfileRuntimeOptions {
  readonly computeContributions?:'all'|'chosen'|'none'|undefined;
 }
 
+/** Resolve the active utility model artifact for a shop policy profile.
+ * Keeps `utility-2.1-mc` and all historical profiles strictly on frozen `UTILITY_MODEL_V2_1_BT` (or their historical artifact),
+ * connecting `UTILITY_MODEL_B2_BT` exclusively to `utility-b2-dev` when `btRecalibrated` is enabled. */
+export function resolveModelForShopPolicyProfile(profile:ShopPolicyProfile):UtilityModelArtifact {
+ if(profile.id==='shadow-2.2')return UTILITY_MODEL_V2_2;
+ if(profile.id==='shadow-2.0')return UTILITY_MODEL_V2_0_SEED;
+ if(profile.id==='utility-b2-dev'&&profile.b2Flags.btRecalibrated)return UTILITY_MODEL_B2_BT;
+ return UTILITY_MODEL_V2_1_BT;
+}
+
 /** Build the exact `assessShopWithSelectiveSim` options from a resolved profile while honoring
  * intentional consumer bounds (browser time budget, candidate cap, manual objectives). */
 export function buildSelectiveSimOptionsForProfile(
@@ -310,7 +323,8 @@ export function buildSelectiveSimOptionsForProfile(
  runtime:ProfileRuntimeOptions={},
 ):NonNullable<Parameters<typeof assessShopWithSelectiveSim>[1]> {
  const is22=profile.id==='shadow-2.2';
- const is21=profile.id==='utility-2.1-mc'||profile.id==='utility-b2-dev'||profile.id==='utility-2.1-mc-a0'||profile.id==='utility-2.1-bt';
+ const isB2Recalibrated=profile.id==='utility-b2-dev'&&profile.b2Flags.btRecalibrated;
+ const is21=profile.id==='utility-2.1-mc'||(profile.id==='utility-b2-dev'&&!isB2Recalibrated)||profile.id==='utility-2.1-mc-a0'||profile.id==='utility-2.1-bt';
  const budgetMs=runtime.timeBudgetMs!==undefined&&Number.isFinite(runtime.timeBudgetMs)
   ?Math.min(profile.selectiveSimDefaults.budgetMs,Math.max(0,runtime.timeBudgetMs))
   :(profile.consumerDifferences?.budgetMs??profile.selectiveSimDefaults.budgetMs);
@@ -341,6 +355,7 @@ export function buildSelectiveSimOptionsForProfile(
 
  return {
   ...(is22?{model:UTILITY_MODEL_V2_2,valueModel:VALUE_MODEL_V2_2}:{}),
+  ...(isB2Recalibrated?{model:UTILITY_MODEL_B2_BT,pass1Model:UTILITY_MODEL_V2_1_BT}:{}),
   ...(is21?{model:UTILITY_MODEL_V2_1_BT}:{}),
   ...(profile.calibrated?{calibrated:true}:{}),
   ...(profile.mcRegime?{mcRegime:true}:{}),

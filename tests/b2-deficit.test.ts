@@ -399,6 +399,7 @@ test('PR B2.3 ordenación 0/32 en assessShopShadow, planeta fuera de intención 
       swapOpportunityCost: false,
       cashOnce: false,
       revealContinuation: false,
+      btRecalibrated: false,
     },
     consumer: 'sweep',
   });

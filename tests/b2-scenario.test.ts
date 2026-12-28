@@ -14,6 +14,7 @@ import {
   ACTIVE_SHOP_POLICY_PROFILE,
   B2_DEV_SHOP_POLICY_PROFILE,
   buildSelectiveSimOptionsForProfile,
+  resolveModelForShopPolicyProfile,
   resolveShopPolicyProfile,
 } from '../src/advisor/shop-policy-profile.js';
 import { computeTacticalCashReserve, isImmediateBossRescue } from '../src/advisor/strategic-features.js';
@@ -381,8 +382,8 @@ test('PR B2.2 Luchador: sin doble conteo del +5 en d=0 con MC, empate, Wall/Viol
   assert.equal(luchadorSim?.scenario?.targetChips, 22000, 'The Wall debe reducir meta a la mitad (22.000) SOLO tras venta de Luchador');
   assert.equal(luchadorSim?.scenario?.bossName, null);
 
-  // Candado #2: score of Luchador in Pass 2 MUST equal pure linear score (NO extra +5 * luchadorGain)!
-  const pureLinear = scoreFeatureVector(luchadorEntry.features, UTILITY_MODEL_V2_1_BT);
+  // Candado #2: score of Luchador in Pass 2 MUST equal pure linear score of the active model (NO extra +5 * luchadorGain)!
+  const pureLinear = scoreFeatureVector(luchadorEntry.features, resolveModelForShopPolicyProfile(pB2));
   assert.equal(luchadorEntry.score, pureLinear, 'Candado Luchador d=0: prohibido sumar +5*luchadorGain cuando el MC ya simuló la venta');
 
   // Violet Vessel (T=300,000 -> T=100,000 only after sellable Luchador!)
@@ -425,7 +426,7 @@ test('PR B2.2 Luchador: sin doble conteo del +5 en d=0 con MC, empate, Wall/Viol
   const eternalSim = eternalRes.selectiveSim.simByActionId?.get(eternalLuchador.candidate.action.actionId);
   assert.equal(eternalSim?.legalIntervention, undefined);
   assert.equal(eternalSim?.scenario?.targetChips, 44000, 'Luchador eterno no puede reducir meta de The Wall');
-  assert.equal(eternalLuchador.score, scoreFeatureVector(eternalLuchador.features, UTILITY_MODEL_V2_1_BT));
+  assert.equal(eternalLuchador.score, scoreFeatureVector(eternalLuchador.features, resolveModelForShopPolicyProfile(pB2)));
 
   // With Chicot already owned: Luchador does NOT get fake boss disable!
   const chicotWallState = makeWallState('boss', {}, [
@@ -458,7 +459,7 @@ test('PR B2.2 Luchador: sin doble conteo del +5 en d=0 con MC, empate, Wall/Viol
   });
   const bigLuchNoDisc = fullProxyShadow.ranked.find(r => r.candidate.boughtJokerCatalogId === 'luchador')!;
   const bonusFull = bigLuchNoDisc.score - scoreFeatureVector(bigLuchNoDisc.features, UTILITY_MODEL_V2_1_BT);
-  const bonusDisc = bigLuchador.score - scoreFeatureVector(bigLuchador.features, UTILITY_MODEL_V2_1_BT);
+  const bonusDisc = bigLuchador.score - scoreFeatureVector(bigLuchador.features, resolveModelForShopPolicyProfile(pB2));
   assert.ok(bonusFull > 0.5, 'en d=1 ante Wall deficitario, Luchador debe tener rescate proxy positivo');
   assert.ok(Math.abs(bonusDisc - bonusFull * 0.5) < 1e-3, `rescate proxy en d=1 debe escalarse por b=0.5 (full=${bonusFull}, disc=${bonusDisc})`);
 });

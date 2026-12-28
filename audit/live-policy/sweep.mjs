@@ -81,6 +81,7 @@ export const MANIFEST_DEPENDENCY_PATHS = Object.freeze([
   'dist/src/advisor/partial-score-proxy.js',
   'dist/src/advisor/models/utility-v2.0-seed.js',
   'dist/src/advisor/models/utility-v2.1-bt.js',
+  'dist/src/advisor/models/utility-b2-bt.js',
   'dist/src/advisor/models/utility-v2.2.js',
   'dist/src/advisor/models/value-v2.2.js',
   'dist/src/reference/efhiii-scoring.js',

@@ -9,6 +9,7 @@ import { resolvePhaseAConfig } from '../../dist/src/advisor/shadow22/contract.js
 import {
   buildSelectiveSimOptionsForProfile,
   compactSelectiveSimTelemetry,
+  resolveModelForShopPolicyProfile,
   resolveShopPolicyProfile,
 } from '../../dist/src/advisor/shop-policy-profile.js';
 import { reconcilePublicCounters } from '../../dist/src/advisor/shadow22/public-state.js';
@@ -544,7 +545,7 @@ async function workerLoop() {
               : baseTag;
           const auditTrace = detailedTelemetry
             ? buildDecisionAuditTrace(state, shadow, {
-                model: is22 ? UTILITY_MODEL_V2_2 : UTILITY_MODEL_V2_1_BT,
+                model: resolveModelForShopPolicyProfile(resolvedProfile),
                 calibrated: resolvedProfile.calibrated,
                 mcRegime: resolvedProfile.mcRegime,
                 shop2B: resolvedProfile.shop2B,

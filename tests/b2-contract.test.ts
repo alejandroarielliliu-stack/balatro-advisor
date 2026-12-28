@@ -109,6 +109,7 @@ test('PR B2.1 contrato: flags apagados preservan paridad exacta (utility-2.1-mc 
   assert.equal(ACTIVE_SHOP_POLICY_PROFILE.b2Flags.swapOpportunityCost, false);
   assert.equal(ACTIVE_SHOP_POLICY_PROFILE.b2Flags.cashOnce, false);
   assert.equal(ACTIVE_SHOP_POLICY_PROFILE.b2Flags.revealContinuation, false);
+  assert.equal(ACTIVE_SHOP_POLICY_PROFILE.b2Flags.btRecalibrated, false);
   assert.equal(B2_DEV_SHOP_POLICY_PROFILE.id, 'utility-b2-dev');
   assert.equal(B2_DEV_SHOP_POLICY_PROFILE.extractorVersion, 'features-b2-5');
   assert.equal(B2_DEV_SHOP_POLICY_PROFILE.b2Flags.traceV2, true);
@@ -117,6 +118,7 @@ test('PR B2.1 contrato: flags apagados preservan paridad exacta (utility-2.1-mc 
   assert.equal(B2_DEV_SHOP_POLICY_PROFILE.b2Flags.swapOpportunityCost, true);
   assert.equal(B2_DEV_SHOP_POLICY_PROFILE.b2Flags.cashOnce, true);
   assert.equal(B2_DEV_SHOP_POLICY_PROFILE.b2Flags.revealContinuation, false);
+  assert.equal(B2_DEV_SHOP_POLICY_PROFILE.b2Flags.btRecalibrated, true);
 
   const adviceMod = await loadAdviceMod();
   const state = adviceMod.adaptLiveState(makeVisibleShop(), makeTracker(4), { phaseA: 'A2-2b' }).state;
@@ -130,6 +132,7 @@ test('PR B2.1 contrato: flags apagados preservan paridad exacta (utility-2.1-mc 
       swapOpportunityCost: false,
       cashOnce: false,
       revealContinuation: false,
+      btRecalibrated: false,
     },
     consumer: 'sweep',
   });

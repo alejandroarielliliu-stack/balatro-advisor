@@ -586,7 +586,7 @@ test('PR B2.5 evFallback sin mezclar escalas, supervivencia s ∈ [0,1], trazabi
   const pCtrl = resolveShopPolicyProfile({ policy: 'utility-2.1-mc', consumer: 'sweep' });
   const pDevOff = resolveShopPolicyProfile({
     policy: 'utility-b2-dev',
-    b2Flags: { nextBlindScenario: false, continuousDeficit: false, swapOpportunityCost: false, cashOnce: false, revealContinuation: false },
+    b2Flags: { nextBlindScenario: false, continuousDeficit: false, swapOpportunityCost: false, cashOnce: false, revealContinuation: false, btRecalibrated: false },
     consumer: 'sweep',
   });
   const resCtrl = assessShopWithSelectiveSim(state, buildSelectiveSimOptionsForProfile(pCtrl, { now: () => 0 }));

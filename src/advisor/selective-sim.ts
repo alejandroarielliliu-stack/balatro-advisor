@@ -3,6 +3,7 @@ import type {GameStateV02} from '../state/model.js';
 import {diagnoseUnavailableJokerSwaps,generateShopCandidates,refreshPackCandidatesEv} from './candidate-generator.js';
 import type {SwapExclusionDiagnostic} from './candidate-generator.js';
 import type {ShopHygieneVetoEntry} from './deck-hygiene.js';
+import type {UtilityModelArtifact} from './decision-contract.js';
 import {estimateFastBlindMc,FAST_BLIND_MC_DEFAULT_SAMPLES} from './fast-blind-mc.js';
 import {classifyHandIntent} from './hand-intent.js';
 import {estimateBlindSurvival} from './next-blind-survival.js';
@@ -636,7 +637,11 @@ export function runSelectiveShopSimulation(
  * top close deterministic candidates with bounded paired simulation. */
 export function assessShopWithSelectiveSim(
  state:GameStateV02,
- options:ShadowShopOptions&{selectiveSim?:SelectiveSimOptions|false|undefined}={},
+ options:ShadowShopOptions&{
+  selectiveSim?:SelectiveSimOptions|false|undefined;
+  /** PR B2.6: optional frozen prior model used strictly on pass-1 to keep the top-K MC candidate set invariant. */
+  pass1Model?:UtilityModelArtifact|undefined;
+ }={},
 ):SelectiveShopAssessment {
  const now=options.selectiveSim&&typeof options.selectiveSim==='object'&&options.selectiveSim.now
   ?options.selectiveSim.now
@@ -692,6 +697,7 @@ export function assessShopWithSelectiveSim(
  const sharedCaches={bossProxyCache,horizonCashCache,handIntent:sharedHandIntent};
  const initial=assessShopShadow(state,{
   ...options,
+  ...(options.pass1Model?{model:options.pass1Model}:{}),
   ...sharedCaches,
   computeContributions:'none',
   pregeneratedCandidates:baseCandidates,
