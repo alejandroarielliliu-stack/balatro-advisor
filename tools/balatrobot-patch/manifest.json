@@ -1,0 +1,52 @@
+{
+  "schemaVersion": 1,
+  "patchVersion": "1.5.2-advisor.1",
+  "upstream": {
+    "repo": "coder/BalatroBot",
+    "tag": "v1.5.2"
+  },
+  "files": [
+    {
+      "path": "src/lua/endpoints/buy.lua",
+      "upstreamSha256": "892c962b42e6ed981f1e36e8179f23ce84c7384cf0ebadc5b431f63fe28c9038",
+      "patchedSha256": "32040ca732d68df6e1fe168ea976c67032da37b49144c14eaa567be44019b0a3",
+      "summary": "BUG-02: add buy({ card, use: true }) vanilla Buy & Use without requiring a free consumable slot; allow buying NEGATIVE jokers/consumables when slots are full."
+    },
+    {
+      "path": "src/lua/endpoints/sell.lua",
+      "upstreamSha256": "24a01086c2ce3d85c934c90e540012341e04975fb420016aa48b60fde084c319",
+      "patchedSha256": "9dd74b48d992a0c01b2a3fcbfb6b629f1a92387441099173768ffee582b514d2",
+      "summary": "BUG-04: allow sell during SMODS_BOOSTER_OPENED (vanilla Buffoon/Arcana/etc. pack sell), guard non-sellable/Eternal cards via can_sell_card(), and wait for selling_card lock release."
+    },
+    {
+      "path": "src/lua/endpoints/pack.lua",
+      "upstreamSha256": "262ae0ec84b596b7d662c90b818d683627d9dca1a20576bffdf00e0c9decb25b",
+      "patchedSha256": "286f453adc691b99a94b5e3a7e7f587880c7e4490faec0e593e396d9944bfe29",
+      "summary": "BUG-04: allow selecting NEGATIVE jokers from packs when joker slots are full; handle booster close returning to BLIND_SELECT (skip tags) or chaining into a second pack (Double Tag)."
+    },
+    {
+      "path": "src/lua/endpoints/skip.lua",
+      "upstreamSha256": "a21171c87bc8090c4ef7ed1364777906c6fc733c5ed256132f576291889e8e8d",
+      "patchedSha256": "f2653e97ad1676c0915c0f6c8f83d3b2e484be1be3b3a3e59ff7af7b199b412a",
+      "summary": "BUG-01 & BUG-04: wait for G.FUNCS.skip_blind tag dispatch and tag/boss-reroll locks before returning (fixes Buffoon/Charm/Meteor/Ethereal/Standard/Boss/Top-up/Economy Tag races)."
+    },
+    {
+      "path": "src/lua/endpoints/cash_out.lua",
+      "upstreamSha256": "63951e6ca25425ee3c88be254604e32a01831d14ff522dd6c4dcaeeeb02a0cae",
+      "patchedSha256": "0b6692d39abc645144efe0179aa259d74de5a7968483c92964717e12c033576d",
+      "summary": "Existing local fix preserved in git: wait for current G.round_eval cash_out_button before calling G.FUNCS.cash_out."
+    },
+    {
+      "path": "src/lua/endpoints/play.lua",
+      "upstreamSha256": "43c3a8d26ef80a3f2f25098b96c14df5bb31a15133f086579166ab42cfb49bac",
+      "patchedSha256": "d7a57019862b6b2a1362d5139e984f7631a19ea830f115c130c07df55d72d3d5",
+      "summary": "Existing local fix preserved in git: match cash_out_button belonging strictly to current G.round_eval."
+    },
+    {
+      "path": "src/lua/utils/gamestate.lua",
+      "upstreamSha256": "808bdb600f1e08b36e61b3728ae2071a4ac2a62e6b349d3bf5fd0788ba914389",
+      "patchedSha256": "a33bd96c8b3a248a54c1723e2481d4e2acc1986eff880b3b0b202562cd37ac50",
+      "summary": "BUG-08: interpolate #1# in The Ox (bl_ox) blind effect text using G.GAME.current_round.most_played_poker_hand, matching Balatro's Blind UI."
+    }
+  ]
+}
