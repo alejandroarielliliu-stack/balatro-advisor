@@ -375,8 +375,10 @@ function buildHandsTable(visible, boss) {
  * Compiles jokers and Blueprint/Brainstorm order ONCE; each `evaluate(selected, held)` only runs `compileCards` + `simulate`.
  * Returns `null` cleanly whenever a boss/joker/modifier falls outside verified EFHIII equivalence. */
 export function createPilotEfhiiiEvaluator(visible, { boss = '', mouthLock = null, hiddenInHand = false } = {}) {
+  const activeBlind = Object.values(visible?.blinds ?? {}).find(b => b?.status === 'CURRENT');
+  const resolvedBoss = boss || (String(activeBlind?.type ?? '').toUpperCase() === 'BOSS' ? String(activeBlind?.name ?? '') : '');
   // The Flint is excluded due to verified float /2 vs Balatro integer rounding discrepancy.
-  if (boss === 'The Flint') return null;
+  if (resolvedBoss === 'The Flint') return null;
 
   const rawJokers = visible?.jokers?.cards ?? [];
   if (rawJokers.some(isJokerHidden)) return null;
@@ -384,13 +386,43 @@ export function createPilotEfhiiiEvaluator(visible, { boss = '', mouthLock = nul
   const activeKeys = new Set(rawJokers.filter(j => !isJokerDebuffed(j)).map(j => j.key));
   if (hiddenInHand && [...HELD_SENSITIVE_KEYS].some(k => activeKeys.has(k))) return null;
 
-  // The Tooth deducts $1 per played card before scoring, and Gold Seal adds +$3 during card scoring
-  // (efhiii-sim.ts does not add Gold Seal to earnedMoney). Cache per effective money delta when Bull/Bootstraps active.
+  // The Tooth deducts $1 per played card before scoring, The Ox resets money to $0 before scoring on its target hand,
+  // and Gold Seal adds +$3 per trigger during card scoring (efhiii-sim.ts does not add Gold Seal to earnedMoney).
   const cashSensitive = activeKeys.has('j_bull') || activeKeys.has('j_bootstraps');
-  const toothActive = boss === 'The Tooth';
+  const toothActive = resolvedBoss === 'The Tooth';
+  const oxActive = resolvedBoss === 'The Ox';
+  const oxTargetHand = (() => {
+    if (!oxActive) return null;
+    const eff = String(activeBlind?.effect ?? '');
+    if (eff && !eff.includes('#1#')) {
+      const low = eff.toLowerCase();
+      const sorted = Object.entries(OBSERVED_HAND_NAMES).sort((a, b) => b[1].length - a[1].length);
+      for (const [id, name] of sorted) {
+        if (low.includes(name.toLowerCase())) return id;
+      }
+    }
+    const order = [
+      'flush_five', 'flush_house', 'five_kind', 'straight_flush', 'four_kind',
+      'full_house', 'flush', 'straight', 'three_kind', 'two_pair', 'pair', 'high_card',
+    ];
+    let best = 'high_card';
+    let maxP = -1;
+    for (const id of order) {
+      const p = Number(visible?.hands?.[OBSERVED_HAND_NAMES[id]]?.played ?? 0);
+      if (p > maxP) { maxP = p; best = id; }
+    }
+    return best;
+  })();
   const hasOops = activeKeys.has('j_oops');
+  const hasPareidolia = activeKeys.has('j_pareidolia');
+  const countActiveKey = (...keys) => rawJokers.filter(j => !isJokerDebuffed(j) && keys.includes(j.key)).length;
+  const chadCount = countActiveKey('j_hanging_chad');
+  const sockCount = countActiveKey('j_sock_and_buskin');
+  const hackCount = countActiveKey('j_hack');
+  const seltzerCount = countActiveKey('j_selzer', 'j_seltzer');
+  const duskCount = (visible?.round?.hands_left ?? 0) === 1 ? countActiveKey('j_dusk') : 0;
 
-  const handsPack = buildHandsTable(visible, boss);
+  const handsPack = buildHandsTable(visible, resolvedBoss);
   if (!handsPack) return null;
 
   const compiledJokers = [];
@@ -401,9 +433,9 @@ export function createPilotEfhiiiEvaluator(visible, { boss = '', mouthLock = nul
   }
 
   const plasmaDeck = String(visible.deck ?? '').toUpperCase() === 'PLASMA';
-  const theEye = boss === 'The Eye';
+  const theEye = resolvedBoss === 'The Eye';
 
-  const makeModel = jokersArr => {
+  const makeModel = (jokersArr, moneyOverride = visible.money ?? 0) => {
     const m = new Hand({
       cards: [],
       cardsInHand: [],
@@ -413,6 +445,7 @@ export function createPilotEfhiiiEvaluator(visible, { boss = '', mouthLock = nul
       TheEye: theEye,
       PlasmaDeck: plasmaDeck,
       Observatory: handsPack.hasObservatory,
+      money: moneyOverride,
     });
     m.randomMode = 1; // deterministic worst-case floor (never over-predicts Lucky/Misprint/Bloodstone)
     m.compileJokers();
@@ -420,17 +453,18 @@ export function createPilotEfhiiiEvaluator(visible, { boss = '', mouthLock = nul
     return m;
   };
 
-  // Pre-compile once for the fixed joker order (plus tiny delta-money cache only if Bull/Bootstraps + Tooth/Gold Seal).
-  const baseModel = makeModel(compiledJokers);
+  // Pre-compile once for the fixed joker order (plus tiny delta-money cache only if Bull/Bootstraps + Tooth/Ox/Gold Seal).
+  const baseModel = makeModel(compiledJokers, visible.money ?? 0);
   const deltaModels = new Map([[0, baseModel]]);
 
   const getModel = moneyDeltaBeforeJokers => {
     if (!cashSensitive || moneyDeltaBeforeJokers === 0) return baseModel;
     if (!deltaModels.has(moneyDeltaBeforeJokers)) {
-      const adjustedVis = { ...visible, money: (visible.money ?? 0) + moneyDeltaBeforeJokers };
+      const nextMoney = (visible.money ?? 0) + moneyDeltaBeforeJokers;
+      const adjustedVis = { ...visible, money: nextMoney };
       const adjJokers = rawJokers.map(j => encodeJokerTuple(j, adjustedVis, activeKeys, hasOops));
       if (adjJokers.some(j => !j)) return null;
-      deltaModels.set(moneyDeltaBeforeJokers, makeModel(adjJokers));
+      deltaModels.set(moneyDeltaBeforeJokers, makeModel(adjJokers, nextMoney));
     }
     return deltaModels.get(moneyDeltaBeforeJokers);
   };
@@ -469,17 +503,33 @@ export function createPilotEfhiiiEvaluator(visible, { boss = '', mouthLock = nul
 
       const scoring = [];
       let goldSealMoney = 0;
+      let scoringPos = 0;
       for (let i = 0; i < playedTuples.length; i++) {
         const tuple = playedTuples[i];
         if (tuple[3] === ENHANCEMENTS.stone || model.involvedCards.includes(tuple)) {
           scoring.push(selected[i].instanceId);
-          if (!selected[i].debuff && selected[i].seal === 'gold') goldSealMoney += 3;
+          const card = selected[i];
+          if (!card.debuff && card.seal === 'gold') {
+            const isFace = hasPareidolia || (card.enhancement !== 'stone' && (card.rank === 'J' || card.rank === 'Q' || card.rank === 'K'));
+            const isLow = card.enhancement !== 'stone' && (card.rank === '2' || card.rank === '3' || card.rank === '4' || card.rank === '5');
+            let triggers = 1;
+            if (scoringPos === 0 && chadCount > 0) triggers += 2 * chadCount;
+            if (isFace && sockCount > 0) triggers += sockCount;
+            if (isLow && hackCount > 0) triggers += hackCount;
+            if (seltzerCount > 0) triggers += seltzerCount;
+            if (duskCount > 0) triggers += duskCount;
+            goldSealMoney += 3 * triggers;
+          }
+          scoringPos++;
         }
       }
 
-      // If Bull/Bootstraps is active and a scoring Gold Seal added cash during card scoring, re-run on adjusted money model.
-      if (cashSensitive && goldSealMoney > 0) {
-        const adj = getModel(preDelta + goldSealMoney);
+      const oxTriggered = oxActive && oxTargetHand !== null && handId === oxTargetHand;
+      const effectivePreDelta = oxTriggered ? -(visible.money ?? 0) : preDelta;
+
+      // If Bull/Bootstraps is active and The Ox reset money or Gold Seal added cash during card scoring, re-run on adjusted money model.
+      if (cashSensitive && (effectivePreDelta !== preDelta || goldSealMoney > 0)) {
+        const adj = getModel(effectivePreDelta + goldSealMoney);
         if (adj) {
           model = adj;
           const freshPlayed = selected.map(encodeCardTuple);
@@ -491,7 +541,7 @@ export function createPilotEfhiiiEvaluator(visible, { boss = '', mouthLock = nul
         }
       }
 
-      if (boss === 'The Mouth' && mouthLock && OBSERVED_HAND_NAMES[handId] !== mouthLock) {
+      if (resolvedBoss === 'The Mouth' && mouthLock && OBSERVED_HAND_NAMES[handId] !== mouthLock) {
         return { score: 0, hand: handId, scoring, chips: 0, mult: 0, moneyDelta: 0, source: 'pilot-boss-disallowed' };
       }
 
@@ -511,7 +561,7 @@ export function createPilotEfhiiiEvaluator(visible, { boss = '', mouthLock = nul
         scoring,
         chips: Math.round(chipsRaw),
         mult: Math.round(multRaw * 100) / 100,
-        moneyDelta: (model.earnedMoney || 0) + goldSealMoney,
+        moneyDelta: (model.earnedMoney || 0) + goldSealMoney + effectivePreDelta,
         source: theEye && handsPack.hands[model.typeOfHand][3] > 0 ? 'pilot-boss-disallowed' : 'pilot-efhiii',
       };
     },

@@ -300,8 +300,10 @@ class Hand {
     TheFlint = false,
     TheEye = false,
     PlasmaDeck = false,
-    Observatory = false
-  }: {cards?:number[][];cardsInHand?:number[][];jokers?:number[][];hands?:number[][]|false;TheFlint?:boolean;TheEye?:boolean;PlasmaDeck?:boolean;Observatory?:boolean} = {}) {
+    Observatory = false,
+    money = undefined
+  }: {cards?:number[][];cardsInHand?:number[][];jokers?:number[][];hands?:number[][]|false;TheFlint?:boolean;TheEye?:boolean;PlasmaDeck?:boolean;Observatory?:boolean;money?:number} = {}) {
+    this.initialMoney = typeof money === 'number' && Number.isFinite(money) ? money : undefined;
     this.cards = cards;
     this.cardsInHand = cardsInHand;
     this.jokers = jokers;
@@ -519,8 +521,13 @@ class Hand {
         this.mult = bigTimes(joker[VALUE], this.mult);
         break;
       case 89:
-        // Bootstraps
-        this.mult = bigAdd((joker[VALUE] + Math.floor(this.earnedMoney / 5)) * 2, this.mult);
+        // Bootstraps: exact Balatro floor(max(0, totalMoney) / 5) * 2 (fixes negative debt & modulo-5 remainder bugs).
+        {
+          const totalMoney = this.initialMoney !== undefined
+            ? this.initialMoney + this.earnedMoney
+            : joker[VALUE] * 5 + this.earnedMoney;
+          this.mult = bigAdd(Math.floor(Math.max(0, totalMoney) / 5) * 2, this.mult);
+        }
         break;
       case 102:
         // Blackboard
@@ -575,8 +582,13 @@ class Hand {
         this.mult = bigTimes(1 + (joker[VALUE] + this.jokersExtraValue[j]) / 4, this.mult);
         break;
       case 147:
-        // Bull
-        this.chips += 2 * (joker[VALUE] + this.earnedMoney) + this.jokersExtraValue[j];
+        // Bull: exact Balatro 2 * max(0, totalMoney) (fixes negative debt + earnedMoney clamping).
+        {
+          const totalMoney = this.initialMoney !== undefined
+            ? this.initialMoney + this.earnedMoney
+            : joker[VALUE] + this.earnedMoney;
+          this.chips += 2 * Math.max(0, totalMoney) + this.jokersExtraValue[j];
+        }
         break;
       case 150:
         // Flash Card

@@ -35,7 +35,7 @@ import {
   maxSelectionSize,
   usesUnorderedJokerBelief,
 } from './legal-actions.ts';
-import { createRoundScorer, scoreMouthHighCardRepeatable } from './scorer.ts';
+import { createRoundScorer, estimateTargetHandScore, scoreMouthHighCardRepeatable } from './scorer.ts';
 import type { ScoredPlayRow } from './scorer.ts';
 
 interface PlayFillerStats {
@@ -881,9 +881,32 @@ export function recommendRoundActionWithTelemetry(input: RoundInput): {
   const bestCand = stageC.bestCandidate;
 
   const isLastHand = valid.handsLeft === 1;
+  // BUG-05: Never discard to destroy permanent scalers (Ramen, Green Joker, Blue Joker) when
+  // discarding drops preservedScore AND no reachable standard hand type can even beat `chosen.score`.
+  const reachableTargetHands: readonly HandId[] = (bestCand?.targetHand && bestCand.targetHand !== chosen.handId)
+    ? [bestCand.targetHand]
+    : ['pair', 'two_pair', 'three_kind', 'straight', 'flush', 'full_house', 'four_kind'];
+  const maxReachableTargetScore = bestCand
+    ? Math.max(...reachableTargetHands.map(h => estimateTargetHandScore(valid, h)))
+    : 0;
+  const destructiveDominatedDiscard = bestCand !== null
+    && bestCand.delta.permanentLossRank > 0
+    && bestCand.preservedScore < chosen.score
+    && maxReachableTargetScore <= chosen.score;
+  const lastHandDesperationAllowed = bestCand !== null
+    && isLastHand
+    && chosen.score < scoreRemaining
+    && !isFragileMouthHighCard
+    && !destructiveDominatedDiscard
+    && (
+      bestCand.delta.permanentLossRank === 0
+      || (bestCand.targetHand !== null
+          && (bestCand.targetEstimate ?? estimateTargetHandScore(valid, bestCand.targetHand)) >= scoreRemaining)
+    );
   const shouldDiscard = bestCand !== null
     && bestCand.drawnCount > 0
-    && (bestCand.priority > 1e-9 || (isLastHand && chosen.score < scoreRemaining && !isFragileMouthHighCard));
+    && !destructiveDominatedDiscard
+    && (bestCand.priority > 1e-9 || lastHandDesperationAllowed);
 
   if (shouldDiscard && bestCand) {
     const { primary, secondary } = buildDiscardReasons(valid, chosen, bestCand, stageB, pace, isLastHand);

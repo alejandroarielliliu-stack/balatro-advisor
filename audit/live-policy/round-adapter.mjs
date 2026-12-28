@@ -148,6 +148,38 @@ export function normalizeBossId(bossName) {
   return String(bossName).toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || null;
 }
 
+const OX_EFFECT_HAND_NAMES = Object.entries(OBSERVED_HAND_TO_ID)
+  .sort((a, b) => b[0].length - a[0].length);
+
+const OX_TIE_ORDER_HANDS = [
+  'Flush Five', 'Flush House', 'Five of a Kind', 'Straight Flush', 'Four of a Kind',
+  'Full House', 'Flush', 'Straight', 'Three of a Kind', 'Two Pair', 'Pair', 'High Card',
+];
+
+/** Resolve The Ox target hand strictly from public boss effect (interpolated by patched gamestate.lua)
+ * or Balatro tie-order max played hand fallback when uninterpolated. */
+export function parseOxTargetHand(visible, activeBlind = null) {
+  const active = activeBlind ?? Object.values(visible?.blinds ?? {}).find(blind => blind?.status === 'CURRENT');
+  if (!active || normalizeBossId(active.name) !== 'the_ox') return null;
+  const eff = String(active.effect ?? '');
+  if (eff && !eff.includes('#1#')) {
+    const low = eff.toLowerCase();
+    for (const [name, id] of OX_EFFECT_HAND_NAMES) {
+      if (low.includes(name.toLowerCase())) return id;
+    }
+  }
+  let bestId = 'high_card';
+  let maxPlayed = -1;
+  for (const name of OX_TIE_ORDER_HANDS) {
+    const played = Number(visible?.hands?.[name]?.played ?? 0);
+    if (played > maxPlayed) {
+      maxPlayed = played;
+      bestId = OBSERVED_HAND_TO_ID[name];
+    }
+  }
+  return bestId;
+}
+
 /** Preserve first observed locked hand on The Mouth across zero-scoring hands, never JSON key order. */
 export function observedMouthLock(visible, previous) {
   const active = Object.values(visible?.blinds ?? {}).find(blind => blind?.status === 'CURRENT');
@@ -415,6 +447,7 @@ export function buildRoundInput(visible, adapted, previousMouthLock, drawBelief,
 
   const mouthLockName = observedMouthLock(visible, previousMouthLock);
   const mouthLock = mouthLockName ? (OBSERVED_HAND_TO_ID[mouthLockName] ?? null) : null;
+  const oxTargetHand = bossId === 'the_ox' ? parseOxTargetHand(visible, active) : null;
 
   const hands = {};
   for (const id of ALL_HAND_IDS) {
@@ -467,7 +500,23 @@ export function buildRoundInput(visible, adapted, previousMouthLock, drawBelief,
   )
     ? {
         kind: 'unordered_multiset',
-        jokers: canonicalizeJokerMultiset(jokerBelief.jokers),
+        jokers: Array.isArray(jokerBelief.consistentPermutations) && jokerBelief.consistentPermutations.length > 0
+          ? jokerBelief.jokers.map(j => ({
+              catalogId: j.catalogId,
+              edition: j.edition ?? 'base',
+              debuffed: Boolean(j.debuffed),
+              sellValue: Number.isSafeInteger(j.sellValue) ? j.sellValue : null,
+              counters: Object.fromEntries(
+                Object.entries(j.counters ?? {}).sort(([a], [b]) => a.localeCompare(b)),
+              ),
+              targetSuit: j.targetSuit ?? null,
+              targetRank: j.targetRank ?? null,
+              targetHand: j.targetHand ?? null,
+            }))
+          : canonicalizeJokerMultiset(jokerBelief.jokers),
+        ...(Array.isArray(jokerBelief.consistentPermutations) && jokerBelief.consistentPermutations.length > 0
+          ? { consistentPermutations: jokerBelief.consistentPermutations.map(p => [...p]) }
+          : {}),
       }
     : undefined;
 
@@ -483,6 +532,7 @@ export function buildRoundInput(visible, adapted, previousMouthLock, drawBelief,
       target: Math.round(active.score),
       scored: Number.isSafeInteger(round.chips) && round.chips >= 0 ? round.chips : 0,
       mouthLock,
+      ...(oxTargetHand ? { oxTargetHand } : {}),
       forcedIndices,
     },
     handsLeft: Number.isSafeInteger(round.hands_left) && round.hands_left >= 1 ? round.hands_left : 1,
@@ -523,6 +573,7 @@ function chooseHandPartialLegacy(visible, previousMouthLock) {
   const bossId = isBoss ? normalizeBossId(active.name) : null;
   const mouthLockName = observedMouthLock(visible, previousMouthLock);
   const mouthLock = mouthLockName ? (OBSERVED_HAND_TO_ID[mouthLockName] ?? null) : null;
+  const oxTargetHand = bossId === 'the_ox' ? parseOxTargetHand(visible, active) : null;
 
   const hand = [];
   const visibleIndices = [];

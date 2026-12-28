@@ -197,6 +197,7 @@ interface RolloutRuntime {
  trousersDelta:number;
  runnerDelta:number;
  squareDelta:number;
+ vampireDelta:number;
  discardedCardsCount:number;
  ancientSuit:number;
 }
@@ -207,6 +208,7 @@ interface PlayEvaluation {
  scoringMask:number;
  scoredFace:boolean;
  moneyAfter:number;
+ vampireStripped:number;
 }
 
 interface BestPlayChoice extends PlayEvaluation {
@@ -622,6 +624,7 @@ function scorePlay(
  rng:()=>number,
  preview:boolean,
  hasHiddenHeld=false,
+ blindJokerOrder=false,
 ):PlayEvaluation {
  const {handIdx,scoringMask}=classifyPlay(play,cfg.hasFourFingers,cfg.hasShortcut,cfg.hasSmeared);
 
@@ -629,9 +632,9 @@ function scorePlay(
  if(cfg.boss==='the_tooth')effectiveMoney-=play.length;
  if(cfg.boss==='the_ox'&&handIdx===cfg.oxTargetHand)effectiveMoney=0;
 
- if(cfg.boss==='the_psychic'&&play.length<5)return {score:0,handIdx,scoringMask,scoredFace:false,moneyAfter:effectiveMoney};
- if(cfg.boss==='the_eye'&&(rt.playedHandsMask&(1<<handIdx)))return {score:0,handIdx,scoringMask,scoredFace:false,moneyAfter:effectiveMoney};
- if(cfg.boss==='the_mouth'&&rt.mouthHand>=0&&rt.mouthHand!==handIdx)return {score:0,handIdx,scoringMask,scoredFace:false,moneyAfter:effectiveMoney};
+ if(cfg.boss==='the_psychic'&&play.length<5)return {score:0,handIdx,scoringMask,scoredFace:false,moneyAfter:effectiveMoney,vampireStripped:0};
+ if(cfg.boss==='the_eye'&&(rt.playedHandsMask&(1<<handIdx)))return {score:0,handIdx,scoringMask,scoredFace:false,moneyAfter:effectiveMoney,vampireStripped:0};
+ if(cfg.boss==='the_mouth'&&rt.mouthHand>=0&&rt.mouthHand!==handIdx)return {score:0,handIdx,scoringMask,scoredFace:false,moneyAfter:effectiveMoney,vampireStripped:0};
 
  const lvl=rt.handLevels[handIdx]??1;
  let chips=rt.handChips[handIdx]??5;
@@ -646,10 +649,12 @@ function scorePlay(
   mult=Math.max(1,Math.floor(mult/2));
  }
 
- const jokers=rt.jokers;
+ // BUG-05: during Amber Acorn Hand-1 preview (`blindJokerOrder = true`), evaluate plays using
+ // public unshuffled `cfg.jokers` instead of peeking at the secret shuffled `rt.jokers` order.
+ const jokers=blindJokerOrder?cfg.jokers:rt.jokers;
  const nJokers=jokers.length;
 
- let chadCount=0,sockCount=0,hackCount=0,seltzerCount=0,duskCount=0,mimeCount=0;
+ let chadCount=0,sockCount=0,hackCount=0,seltzerCount=0,duskCount=0,mimeCount=0,hasVampire=false;
  const effIdx=rt.effIdx;
  for(let i=0;i<nJokers;i++){
   const ei=resolveCopyIndex(jokers,i);
@@ -670,6 +675,7 @@ function scorePlay(
   }
   else if(id==='dusk'&&rt.handsLeft===1)duskCount++;
   else if(id==='mime')mimeCount++;
+  else if(id==='vampire')hasVampire=true;
  }
 
  // Stage 1: Scoring cards + per-card joker triggers
@@ -679,6 +685,7 @@ function scorePlay(
  let scoredFace=false;
  let suitMaskScored=0;
  let wildScoredCount=0;
+ let vampireStripped=0;
 
  for(let i=0;i<play.length;i++){
   if(!(fullMask&(1<<i)))continue;
@@ -690,23 +697,29 @@ function scorePlay(
    scoredFace=true;
    if(firstFaceIdx<0)firstFaceIdx=i;
   }
-  if(c.enh===ENH_WILD)wildScoredCount++;
-  else if(c.enh!==ENH_STONE)suitMaskScored|=(1<<c.suit);
+  const strippedByVampire=hasVampire&&c.enh!==ENH_NONE;
+  if(strippedByVampire)vampireStripped++;
+  const effEnh=strippedByVampire?ENH_NONE:c.enh;
+  const effChips=strippedByVampire
+   ?(c.enh===ENH_BONUS?Math.max(0,c.chips-30):c.enh===ENH_STONE?Math.max(0,c.chips-50):c.chips)
+   :c.chips;
+  if(effEnh===ENH_WILD)wildScoredCount++;
+  else if(effEnh!==ENH_STONE)suitMaskScored|=(1<<c.suit);
 
   let triggers=1;
   if(c.seal===SEAL_RED)triggers++;
   if(isFirstScoring&&chadCount>0)triggers+=2*chadCount;
   if(c.isFace&&sockCount>0)triggers+=sockCount;
-  if(c.enh!==ENH_STONE&&c.rv>=2&&c.rv<=5&&hackCount>0)triggers+=hackCount;
+  if(effEnh!==ENH_STONE&&c.rv>=2&&c.rv<=5&&hackCount>0)triggers+=hackCount;
   if(seltzerCount>0)triggers+=seltzerCount;
   if(duskCount>0)triggers+=duskCount;
 
   for(let t=0;t<triggers;t++){
-   chips+=c.chips;
+   chips+=effChips;
    if(c.seal===SEAL_GOLD)effectiveMoney+=3;
-   if(c.enh===ENH_MULT)mult+=4;
-   else if(c.enh===ENH_GLASS)mult*=2;
-   else if(c.enh===ENH_LUCKY){
+   if(effEnh===ENH_MULT)mult+=4;
+   else if(effEnh===ENH_GLASS)mult*=2;
+   else if(effEnh===ENH_LUCKY){
     if(preview)mult+=4;
     else if(rng()<0.2)mult+=20;
    }
@@ -876,7 +889,10 @@ function scorePlay(
       if(nextHands>0&&nextHands%6===0)mult*=4;
      }
      break;
-    case 'constellation': case 'hologram': case 'vampire': case 'campfire': case 'obelisk':
+    case 'vampire':
+     mult*=Math.max(1,((j.cX100??100)+rt.vampireDelta+vampireStripped*10)/100);
+     break;
+    case 'constellation': case 'hologram': case 'campfire': case 'obelisk':
     case 'lucky_cat': case 'glass': case 'hit_the_road': case 'canio': case 'caino': case 'yorick':
      mult*=Math.max(1,(j.cX100??100)/100);
      break;
@@ -909,7 +925,7 @@ function scorePlay(
  } else {
   score=Math.floor(chips*mult);
  }
- return {score,handIdx,scoringMask,scoredFace,moneyAfter:effectiveMoney};
+ return {score,handIdx,scoringMask,scoredFace,moneyAfter:effectiveMoney,vampireStripped};
 }
 
 /** Generate high-value legal plays from visible hand cards (fast, structural). */
@@ -1180,6 +1196,7 @@ export function estimateFastBlindMc(
   trousersDelta:0,
   runnerDelta:0,
   squareDelta:0,
+  vampireDelta:0,
   discardedCardsCount:0,
   ancientSuit:0,
  };
@@ -1219,6 +1236,7 @@ export function estimateFastBlindMc(
   rt.trousersDelta=0;
   rt.runnerDelta=0;
   rt.squareDelta=0;
+  rt.vampireDelta=0;
   rt.discardedCardsCount=0;
   const knownAncientSuit=cfg.jokers.find(j=>j.id==='ancient'&&j.cSuit!==undefined)?.cSuit;
   rt.ancientSuit=knownAncientSuit!==undefined?knownAncientSuit:Math.floor(rng()*4);
@@ -1276,15 +1294,17 @@ export function estimateFastBlindMc(
    if(visibleHand.length>0){
     const cands=generateCandidatePlays(cfg,visibleHand,forcedCard);
     const hasHiddenHeld=faceDownSet.size>0;
+    const hideOrderInPreview=cfg.boss==='amber_acorn'&&rt.handsLeft===cfg.handsPerRound;
     for(let ci=0;ci<cands.length;ci++){
      const play=cands[ci]!;
-     // Strictly H1: ex-ante play comparison only inspects visible held cards, never face-down identities.
+     // Strictly H1: ex-ante play comparison only inspects visible held cards, never face-down identities,
+     // and on Amber Acorn Hand 1 never peeks at the secret shuffled joker order.
      heldScratch.length=0;
      for(let hi=0;hi<visibleHand.length;hi++){
       const hc=visibleHand[hi]!;
       if(!play.includes(hc))heldScratch.push(hc);
      }
-     const res=scorePlay(cfg,rt,play,heldScratch,rng,true,hasHiddenHeld);
+     const res=scorePlay(cfg,rt,play,heldScratch,rng,true,hasHiddenHeld,hideOrderInPreview);
      if(!bestPlay||res.score>bestPlay.score){
       bestPlay={...res,play};
      }
@@ -1392,6 +1412,7 @@ export function estimateFastBlindMc(
    if(CONTAINED_TWO_PAIR_MASK&(1<<hIdx))rt.trousersDelta+=2;
    if(CONTAINED_STRAIGHT_MASK&(1<<hIdx))rt.runnerDelta+=15;
    if(chosenPlay.length===4)rt.squareDelta+=4;
+   if(outcome.vampireStripped>0)rt.vampireDelta+=outcome.vampireStripped*10;
 
    if(score>=cfg.target||rt.handsLeft<=0)break;
 

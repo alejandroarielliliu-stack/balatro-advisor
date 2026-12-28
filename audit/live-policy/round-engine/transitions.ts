@@ -249,6 +249,9 @@ export function projectDiscardTransition(
       ? {
           kind: 'unordered_multiset',
           jokers: input.jokerBelief.jokers.map((joker, ji) => applyJokerDiscard(joker, ji) ?? joker),
+          ...(input.jokerBelief.consistentPermutations
+            ? { consistentPermutations: input.jokerBelief.consistentPermutations }
+            : {}),
         }
       : input.jokerBelief;
 

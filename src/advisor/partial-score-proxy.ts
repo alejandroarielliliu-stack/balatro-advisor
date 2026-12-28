@@ -324,8 +324,30 @@ function evaluateSingleJokerForHand(
    chips+=2*Math.max(10,deckCount-handSize);
    break;
   }
-  case 'bull': chips+=2*Math.max(0,money); break;
-  case 'bootstraps': mult+=2*Math.floor(Math.max(0,money)/5); break;
+  case 'bull':
+  case 'bootstraps': {
+   let effMoney=money;
+   if(calibrated&&!hasChicot){
+    if(bossId==='the_tooth'){
+     effMoney=money-cards;
+    } else if(bossId==='the_ox'){
+     let oxHand:HandId='high_card';
+     let maxPlayed=-1;
+     const oxOrder:readonly HandId[]=[
+      'flush_five','flush_house','five_kind','straight_flush','four_kind',
+      'full_house','flush','straight','three_kind','two_pair','pair','high_card',
+     ];
+     for(const h of oxOrder){
+      const p=value(ctx?.handCounts?.[h])??0;
+      if(p>maxPlayed){maxPlayed=p;oxHand=h;}
+     }
+     if(hand===oxHand)effMoney=0;
+    }
+   }
+   if(id==='bull')chips+=2*Math.max(0,effMoney);
+   else mult+=2*Math.floor(Math.max(0,effMoney)/5);
+   break;
+  }
   case 'swashbuckler': {
    let sellSum=0;
    for(const other of jokers){
@@ -868,6 +890,8 @@ export function estimatePartialRunScore(
   else if(SUIT_DEBUFF_BOSSES[bossId])bossRoundScore=Math.max(1,Math.floor(chosen.roundScore*0.82));
   else if(bossId==='the_house'||bossId==='the_hook'||bossId==='the_manacle'||bossId==='the_mouth'){
    bossRoundScore=Math.max(1,Math.floor(chosen.roundScore*0.85));
+  } else if(bossId==='amber_acorn'&&chosen.activeXMultCount>0&&chosen.activeFlatMult>0){
+   bossRoundScore=Math.max(1,Math.floor(chosen.roundScore*0.78));
   }
  }
 

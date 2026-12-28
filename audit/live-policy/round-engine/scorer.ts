@@ -519,22 +519,65 @@ function expectedPermutationMultFactor(otherXMults: readonly number[]): number {
   return sum / (p + 1);
 }
 
-function scoreWithVisibleFallback(
+const OX_TIE_ORDER: readonly HandId[] = [
+  'flush_five', 'flush_house', 'five_kind', 'straight_flush', 'four_kind',
+  'full_house', 'flush', 'straight', 'three_kind', 'two_pair', 'pair', 'high_card',
+];
+
+export function resolveOxTargetHand(input: RoundInput): HandId | null {
+  if (input.blind.bossId !== 'the_ox') return null;
+  if (input.blind.oxTargetHand) return input.blind.oxTargetHand;
+  let best: HandId = 'high_card';
+  let maxPlayed = -1;
+  for (const id of OX_TIE_ORDER) {
+    const p = input.hands[id]?.playedRun ?? 0;
+    if (p > maxPlayed) {
+      maxPlayed = p;
+      best = id;
+    }
+  }
+  return best;
+}
+
+function generateIndexPermutations(n: number): number[][] {
+  const result: number[][] = [];
+  const cur: number[] = [];
+  const used = new Array<boolean>(n).fill(false);
+  const dfs = () => {
+    if (cur.length === n) {
+      result.push(cur.slice());
+      return;
+    }
+    for (let i = 0; i < n; i++) {
+      if (used[i]) continue;
+      used[i] = true;
+      cur.push(i);
+      dfs();
+      cur.pop();
+      used[i] = false;
+    }
+  };
+  dfs();
+  return result;
+}
+
+interface VisibleFallbackStages {
+  readonly handId: HandId;
+  readonly scoringIndices: readonly number[];
+  readonly chipsAfterStage2: number;
+  readonly multAfterStage2: number;
+  readonly moneyDeltaAfterStage2: number;
+  readonly slotContribs: readonly { readonly addChips: number; readonly addMult: number; readonly xMult: number; readonly moneyGain: number }[];
+  readonly hasRandomScoring: boolean;
+}
+
+function computeVisibleFallbackStages(
   input: RoundInput,
   playedIndices: readonly number[],
   heldVisibleIndices: readonly number[],
   hasHiddenInHand: boolean,
   forceNoHeldBonus: boolean,
-): {
-  readonly handId: HandId;
-  readonly scoringIndices: readonly number[];
-  readonly chips: number;
-  readonly mult: number;
-  readonly score: number;
-  readonly moneyDelta: number;
-  readonly allowed: boolean;
-  readonly engine: ScoreEngineKind;
-} | null {
+): VisibleFallbackStages | { readonly disallowed: true; readonly handId: HandId; readonly scoringIndices: readonly number[] } | null {
   const unorderedBelief = usesUnorderedJokerBelief(input);
   const knownJokers = effectiveKnownJokers(input);
   const activeJokers = knownJokers.filter(j => !j.debuffed);
@@ -552,16 +595,7 @@ function scoreWithVisibleFallback(
   const allowed = isHandCategoryAllowed(input, handId)
     && !(input.blind.bossId === 'the_psychic' && playedIndices.length !== 5);
   if (!allowed) {
-    return {
-      handId,
-      scoringIndices,
-      chips: 0,
-      mult: 0,
-      score: 0,
-      moneyDelta: 0,
-      allowed: false,
-      engine: 'boss-disallowed',
-    };
+    return { disallowed: true, handId, scoringIndices };
   }
 
   const stat = input.hands[handId];
@@ -577,7 +611,11 @@ function scoreWithVisibleFallback(
     mult = Math.max(1, Math.round(mult / 2));
   }
 
-  let moneyDelta = input.blind.bossId === 'the_tooth' ? -playedIndices.length : 0;
+  const oxTarget = resolveOxTargetHand(input);
+  const oxTriggered = oxTarget !== null && handId === oxTarget;
+  let moneyDelta = oxTriggered
+    ? -input.money
+    : (input.blind.bossId === 'the_tooth' ? -playedIndices.length : 0);
   const hasPareidolia = activeIds.has('pareidolia');
   const hasSmeared = activeIds.has('smeared');
 
@@ -601,22 +639,29 @@ function scoreWithVisibleFallback(
   const duskCount = input.handsLeft === 1 ? countEffect('dusk') : 0;
   const mimeCount = countEffect('mime');
   const baseballCount = countEffect('baseball');
+  const hasVampire = countEffect('vampire') > 0;
 
-  // 1. Played scoring cards + per-card triggers.
+  // 1. Played scoring cards + per-card triggers (Vampire strips enhancements from non-debuffed scoring cards before scoring).
   let firstFaceIndex: number | null = null;
+  let vampireStrippedCount = 0;
+  let hasRandomScoring = [...activeIds].some(id => RANDOM_FLOOR_JOKER_IDS.has(id));
   for (let pos = 0; pos < scoringIndices.length; pos++) {
     const idx = scoringIndices[pos];
     if (idx === undefined) continue;
     const hc = input.hand[idx];
     if (!hc || hc.visibility !== 'visible' || hc.debuffed) continue;
-    const card = hc.card;
+    const rawCard = hc.card;
+    const strippedByVampire = hasVampire && rawCard.enhancement !== null && rawCard.enhancement !== 'none';
+    if (strippedByVampire) vampireStrippedCount++;
+    const card: CardSpec = strippedByVampire ? { ...rawCard, enhancement: 'none' } : rawCard;
+    if (card.enhancement === 'lucky') hasRandomScoring = true;
     const face = isFaceCard(card, hasPareidolia);
     if (face && firstFaceIndex === null) firstFaceIndex = idx;
     let triggers = 1;
     if (card.seal === 'red') triggers += 1;
     if (pos === 0 && chadCount > 0) triggers += 2 * chadCount;
     if (face && sockCount > 0) triggers += sockCount;
-    if ((card.rank === '2' || card.rank === '3' || card.rank === '4' || card.rank === '5') && hackCount > 0) {
+    if (card.enhancement !== 'stone' && (card.rank === '2' || card.rank === '3' || card.rank === '4' || card.rank === '5') && hackCount > 0) {
       triggers += hackCount;
     }
     if (seltzerCount > 0) triggers += seltzerCount;
@@ -697,18 +742,24 @@ function scoreWithVisibleFallback(
   for (const idx of scoringIndices) {
     const hc = input.hand[idx];
     if (!hc || hc.visibility !== 'visible' || hc.debuffed) continue;
-    if (isFaceCard(hc.card, hasPareidolia)) scoringFaces = true;
-    if (hc.card.enhancement === 'stone') continue;
-    if (hc.card.enhancement === 'wild') hasWildScoring = true;
-    else scoringSuits.add(hc.card.suit);
-    if (matchesSuit(hc.card, 'C', hasSmeared)) hasClubScoring = true;
-    if (hc.card.enhancement === 'wild' || !matchesSuit(hc.card, 'C', hasSmeared)) hasOtherThanClubScoring = true;
+    const rawCard = hc.card;
+    const strippedByVampire = hasVampire && rawCard.enhancement !== null && rawCard.enhancement !== 'none';
+    const card: CardSpec = strippedByVampire ? { ...rawCard, enhancement: 'none' } : rawCard;
+    if (isFaceCard(card, hasPareidolia)) scoringFaces = true;
+    if (card.enhancement === 'stone') continue;
+    if (card.enhancement === 'wild') hasWildScoring = true;
+    else scoringSuits.add(card.suit);
+    if (matchesSuit(card, 'C', hasSmeared)) hasClubScoring = true;
+    if (card.enhancement === 'wild' || !matchesSuit(card, 'C', hasSmeared)) hasOtherThanClubScoring = true;
   }
   const stencilCount = knownJokers.filter(j => j.catalogId === 'stencil').length;
   const emptyJokerSlots = Math.max(0, input.jokerSlots - input.jokers.length);
-  const effectiveMoney = input.money + moneyDelta;
+  let vampireApplied = false;
 
-  const computeSlotStage3 = (slot: { own: VisibleJoker | null; debuffed: boolean; effect: VisibleJoker | null }): {
+  const computeSlotStage3 = (
+    slot: { own: VisibleJoker | null; debuffed: boolean; effect: VisibleJoker | null },
+    currentMoney: number,
+  ): {
     addChips: number;
     addMult: number;
     xMult: number;
@@ -727,83 +778,91 @@ function scoreWithVisibleFallback(
 
       const eff = slot.effect;
       if (eff) {
-      const k = eff.catalogId;
-      const ht = HAND_TYPE_JOKERS[k];
-      if (ht) {
-        if (CONTAINED_HANDS[ht.need]?.has(handId)) {
-          if (ht.chips) addChips += ht.chips;
-          if (ht.mult) addMult += ht.mult;
-          if (ht.xmult) xMult *= ht.xmult;
-        }
-      } else if (k === 'joker') addMult += 4;
-      else if (k === 'gros_michel') addMult += 15;
-      else if (k === 'cavendish') xMult *= 3;
-      else if (k === 'stuntman') addChips += 250;
-      else if (k === 'half_joker') { if (playedIndices.length <= 3) addMult += 20; }
-      else if (k === 'supernova') addMult += stat.playedRun + 1;
-      else if (k === 'blackboard') {
-        if (!hasHiddenInHand && !forceNoHeldBonus) {
-          const allBlack = heldVisibleIndices.every(i => {
-            const hc = input.hand[i];
-            if (!hc || hc.visibility !== 'visible') return false;
-            return hc.card.enhancement === 'wild' || hc.card.suit === 'S' || hc.card.suit === 'C';
-          });
-          if (allBlack) xMult *= 3;
-        }
-      } else if (k === 'banner') addChips += 30 * input.discardsLeft;
-      else if (k === 'mystic_summit') { if (input.discardsLeft === 0) addMult += 15; }
-      else if (k === 'acrobat') { if (input.handsLeft === 1) xMult *= 3; }
-      else if (k === 'card_sharp') { if (stat.playedRound > 0) xMult *= 3; }
-      else if (k === 'abstract_joker') addMult += 3 * input.jokers.length;
-      else if (k === 'stencil') xMult *= Math.max(1, emptyJokerSlots + stencilCount);
-      else if (k === 'flower_pot') {
-        if (scoringSuits.size + (hasWildScoring ? 1 : 0) >= 4) xMult *= 3;
-      } else if (k === 'seeing_double') {
-        if (hasClubScoring && hasOtherThanClubScoring) xMult *= 2;
-      } else if (k === 'todo_list') {
-        if (eff.targetHand === handId) moneyGain += 4;
-      } else if (k === 'drivers_license') {
-        const enh = getCounter(eff, 'enhanced');
-        if (enh !== null && enh >= 16) xMult *= 3;
-      } else if (k === 'ride_the_bus') {
-        if (!scoringFaces) {
-          const m = getCounter(eff, 'mult');
+        const k = eff.catalogId;
+        const ht = HAND_TYPE_JOKERS[k];
+        if (ht) {
+          if (CONTAINED_HANDS[ht.need]?.has(handId)) {
+            if (ht.chips) addChips += ht.chips;
+            if (ht.mult) addMult += ht.mult;
+            if (ht.xmult) xMult *= ht.xmult;
+          }
+        } else if (k === 'joker') addMult += 4;
+        else if (k === 'gros_michel') addMult += 15;
+        else if (k === 'cavendish') xMult *= 3;
+        else if (k === 'stuntman') addChips += 250;
+        else if (k === 'half_joker') { if (playedIndices.length <= 3) addMult += 20; }
+        else if (k === 'supernova') addMult += stat.playedRun + 1;
+        else if (k === 'blackboard') {
+          if (!hasHiddenInHand && !forceNoHeldBonus) {
+            const allBlack = heldVisibleIndices.every(i => {
+              const hc = input.hand[i];
+              if (!hc || hc.visibility !== 'visible') return false;
+              return hc.card.enhancement === 'wild' || hc.card.suit === 'S' || hc.card.suit === 'C';
+            });
+            if (allBlack) xMult *= 3;
+          }
+        } else if (k === 'banner') addChips += 30 * input.discardsLeft;
+        else if (k === 'mystic_summit') { if (input.discardsLeft === 0) addMult += 15; }
+        else if (k === 'acrobat') { if (input.handsLeft === 1) xMult *= 3; }
+        else if (k === 'card_sharp') { if (stat.playedRound > 0) xMult *= 3; }
+        else if (k === 'abstract_joker') addMult += 3 * input.jokers.length;
+        else if (k === 'stencil') xMult *= Math.max(1, emptyJokerSlots + stencilCount);
+        else if (k === 'flower_pot') {
+          if (scoringSuits.size + (hasWildScoring ? 1 : 0) >= 4) xMult *= 3;
+        } else if (k === 'seeing_double') {
+          if (hasClubScoring && hasOtherThanClubScoring) xMult *= 2;
+        } else if (k === 'todo_list') {
+          if (eff.targetHand === handId) moneyGain += 4;
+        } else if (k === 'matador') {
+          if (input.blind.bossId === 'the_tooth' || oxTriggered) moneyGain += 8;
+        } else if (k === 'drivers_license') {
+          const enh = getCounter(eff, 'enhanced');
+          if (enh !== null && enh >= 16) xMult *= 3;
+        } else if (k === 'ride_the_bus') {
+          if (!scoringFaces) {
+            const m = getCounter(eff, 'mult');
+            if (m !== null) addMult += m + 1;
+          }
+        } else if (k === 'green_joker') {
+          const m = getCounter(eff, 'mult', 'greenMult');
           if (m !== null) addMult += m + 1;
+        } else if (k === 'bull') {
+          addChips += 2 * Math.max(0, currentMoney);
+        } else if (k === 'bootstraps') {
+          addMult += 2 * Math.floor(Math.max(0, currentMoney) / 5);
+        } else if (k === 'swashbuckler') {
+          let sumSell = 0;
+          for (const other of knownJokers) {
+            if (other && other !== slot.own && other.sellValue !== null) sumSell += other.sellValue;
+          }
+          addMult += sumSell;
+        } else if (k === 'square') {
+          const c = getCounter(eff, 'chips');
+          if (c !== null) addChips += c + (playedIndices.length === 4 ? 4 : 0);
+        } else if (k === 'runner') {
+          const c = getCounter(eff, 'chips');
+          if (c !== null) addChips += c + (CONTAINED_HANDS.straight?.has(handId) ? 15 : 0);
+        } else if (k === 'trousers') {
+          const m = getCounter(eff, 'mult');
+          if (m !== null) addMult += m + (CONTAINED_HANDS.two_pair?.has(handId) ? 2 : 0);
+        } else if (k === 'loyalty_card') {
+          const rem = getCounter(eff, 'remaining', 'hands');
+          if (rem === 0) xMult *= 4;
+        } else if (k === 'vampire') {
+          const baseX100 = getCounter(eff, 'x100');
+          const gain = !vampireApplied ? 10 * vampireStrippedCount : 0;
+          vampireApplied = true;
+          const totalX100 = (baseX100 ?? 100) + gain;
+          if (totalX100 > 100) xMult *= totalX100 / 100;
+        } else {
+          const c = getCounter(eff, 'chips');
+          const m = getCounter(eff, 'mult');
+          const x100 = getCounter(eff, 'x100');
+          if (c !== null) addChips += c;
+          if (m !== null) addMult += m;
+          if (x100 !== null && x100 > 100) xMult *= x100 / 100;
         }
-      } else if (k === 'green_joker') {
-        const m = getCounter(eff, 'mult', 'greenMult');
-        if (m !== null) addMult += m + 1;
-      } else if (k === 'bull') {
-        addChips += 2 * Math.max(0, effectiveMoney);
-      } else if (k === 'bootstraps') {
-        addMult += 2 * Math.floor(Math.max(0, effectiveMoney) / 5);
-      } else if (k === 'swashbuckler') {
-        let sumSell = 0;
-        for (const other of knownJokers) {
-          if (other && other !== slot.own && other.sellValue !== null) sumSell += other.sellValue;
-        }
-        addMult += sumSell;
-      } else if (k === 'square') {
-        const c = getCounter(eff, 'chips');
-        if (c !== null) addChips += c + (playedIndices.length === 4 ? 4 : 0);
-      } else if (k === 'runner') {
-        const c = getCounter(eff, 'chips');
-        if (c !== null) addChips += c + (CONTAINED_HANDS.straight?.has(handId) ? 15 : 0);
-      } else if (k === 'trousers') {
-        const m = getCounter(eff, 'mult');
-        if (m !== null) addMult += m + (CONTAINED_HANDS.two_pair?.has(handId) ? 2 : 0);
-      } else if (k === 'loyalty_card') {
-        const rem = getCounter(eff, 'remaining', 'hands');
-        if (rem === 0) xMult *= 4;
-      } else {
-        const c = getCounter(eff, 'chips');
-        const m = getCounter(eff, 'mult');
-        const x100 = getCounter(eff, 'x100');
-        if (c !== null) addChips += c;
-        if (m !== null) addMult += m;
-        if (x100 !== null && x100 > 100) xMult *= x100 / 100;
       }
-    }
 
       if (ed === 'polychrome') xMult *= 1.5;
     }
@@ -818,29 +877,168 @@ function scoreWithVisibleFallback(
     return { addChips, addMult, xMult, moneyGain };
   };
 
+  let runningMoney = input.money + moneyDelta;
+  const slotContribs = effectiveSlots.map(slot => {
+    const sc = computeSlotStage3(slot, runningMoney);
+    if (!unorderedBelief) runningMoney += sc.moneyGain;
+    return sc;
+  });
+
+  return {
+    handId,
+    scoringIndices,
+    chipsAfterStage2: chips,
+    multAfterStage2: mult,
+    moneyDeltaAfterStage2: moneyDelta,
+    slotContribs,
+    hasRandomScoring,
+  };
+}
+
+function finalizeFallbackScore(
+  input: RoundInput,
+  handId: HandId,
+  rawChips: number,
+  rawMult: number,
+): { chips: number; mult: number; score: number } {
+  let chips = rawChips;
+  let mult = rawMult;
+  if (input.vouchers.includes('v_observatory')) {
+    const pCount = input.heldPlanets[handId] ?? 0;
+    for (let i = 0; i < pCount; i++) mult *= 1.5;
+  }
+  if (input.deckId === 'plasma') {
+    chips = mult = Math.floor((chips + mult) / 2);
+  }
+  const rawScore = chips * mult;
+  const normalized = rawScore > 0 && rawScore < 1e15 ? Number(rawScore.toPrecision(12)) : rawScore;
+  const score = normalized < 1 ? 0 : Math.floor(normalized);
+  return { chips, mult, score };
+}
+
+/** H1-strict online Amber Acorn permutation posterior: filters canonical joker-index permutations
+ * consistent with a publicly observed `scoreDelta` after playing `playedIndices` (never reads hidden IDs). */
+export function filterConsistentAmberAcornPermutations(
+  beforeInput: RoundInput,
+  playedIndices: readonly number[],
+  observedScoreDelta: number,
+  priorPermutations: readonly (readonly number[])[] | null = null,
+): number[][] | null {
+  if (!usesUnorderedJokerBelief(beforeInput)) return null;
+  if (!Number.isFinite(observedScoreDelta) || observedScoreDelta <= 0) return null;
+  const knownJokers = effectiveKnownJokers(beforeInput);
+  const n = knownJokers.length;
+  if (n < 2 || n > 6) return null;
+  if (knownJokers.some(j => j.catalogId === 'blueprint' || j.catalogId === 'brainstorm')) return null;
+  const hasHiddenInHand = beforeInput.hand.some(c => c.visibility === 'hidden');
+  if (hasHiddenInHand) return null;
+
+  const playedSet = new Set<number>(playedIndices);
+  const heldVisibleIndices: number[] = [];
+  for (let i = 0; i < beforeInput.hand.length; i++) {
+    if (!playedSet.has(i) && beforeInput.hand[i]?.visibility === 'visible') heldVisibleIndices.push(i);
+  }
+  const stages = computeVisibleFallbackStages(beforeInput, playedIndices, heldVisibleIndices, false, false);
+  if (!stages || 'disallowed' in stages || stages.hasRandomScoring) return null;
+  if (stages.slotContribs.length !== n) return null;
+
+  let totalChips = stages.chipsAfterStage2;
+  for (const sc of stages.slotContribs) totalChips += sc.addChips;
+
+  const candidates = priorPermutations && priorPermutations.length > 0
+    ? priorPermutations
+    : generateIndexPermutations(n);
+  const matching: number[][] = [];
+  for (const perm of candidates) {
+    let pm = stages.multAfterStage2;
+    for (const idx of perm) {
+      const sc = stages.slotContribs[idx]!;
+      pm += sc.addMult;
+      pm *= sc.xMult;
+    }
+    const fin = finalizeFallbackScore(beforeInput, stages.handId, totalChips, pm);
+    if (Math.abs(fin.score - observedScoreDelta) <= 2) {
+      matching.push([...perm]);
+    }
+  }
+  return matching.length > 0 ? matching : null;
+}
+
+function scoreWithVisibleFallback(
+  input: RoundInput,
+  playedIndices: readonly number[],
+  heldVisibleIndices: readonly number[],
+  hasHiddenInHand: boolean,
+  forceNoHeldBonus: boolean,
+): {
+  readonly handId: HandId;
+  readonly scoringIndices: readonly number[];
+  readonly chips: number;
+  readonly mult: number;
+  readonly score: number;
+  readonly moneyDelta: number;
+  readonly allowed: boolean;
+  readonly engine: ScoreEngineKind;
+} | null {
+  const unorderedBelief = usesUnorderedJokerBelief(input);
+  const stages = computeVisibleFallbackStages(input, playedIndices, heldVisibleIndices, hasHiddenInHand, forceNoHeldBonus);
+  if (!stages) return null;
+  if ('disallowed' in stages) {
+    return {
+      handId: stages.handId,
+      scoringIndices: stages.scoringIndices,
+      chips: 0,
+      mult: 0,
+      score: 0,
+      moneyDelta: 0,
+      allowed: false,
+      engine: 'boss-disallowed',
+    };
+  }
+
+  let chips = stages.chipsAfterStage2;
+  let mult = stages.multAfterStage2;
+  let moneyDelta = stages.moneyDeltaAfterStage2;
+  const slotContribs = stages.slotContribs;
+
   if (unorderedBelief) {
-    // Strictly order-invariant expectation over uniform random joker permutations (Amber Acorn).
-    const slotContribs = effectiveSlots.map(computeSlotStage3);
     let allX = 1;
     for (const sc of slotContribs) {
       chips += sc.addChips;
       moneyDelta += sc.moneyGain;
       allX *= sc.xMult;
     }
-    let expectedMult = mult * allX;
-    for (let i = 0; i < slotContribs.length; i++) {
-      const sc = slotContribs[i]!;
-      if (sc.addMult <= 0) continue;
-      const otherXs: number[] = [];
-      for (let j = 0; j < slotContribs.length; j++) {
-        if (j !== i) otherXs.push(slotContribs[j]!.xMult);
+    const calibratedPerms = input.jokerBelief?.kind === 'unordered_multiset'
+      ? input.jokerBelief.consistentPermutations
+      : undefined;
+    if (calibratedPerms && calibratedPerms.length > 0) {
+      let multSum = 0;
+      for (const perm of calibratedPerms) {
+        let pm = mult;
+        for (const idx of perm) {
+          const sc = slotContribs[idx]!;
+          pm += sc.addMult;
+          pm *= sc.xMult;
+        }
+        multSum += pm;
       }
-      expectedMult += sc.addMult * sc.xMult * expectedPermutationMultFactor(otherXs);
+      mult = multSum / calibratedPerms.length;
+    } else {
+      // Strictly order-invariant expectation over uniform random joker permutations (Amber Acorn).
+      let expectedMult = mult * allX;
+      for (let i = 0; i < slotContribs.length; i++) {
+        const sc = slotContribs[i]!;
+        if (sc.addMult <= 0) continue;
+        const otherXs: number[] = [];
+        for (let j = 0; j < slotContribs.length; j++) {
+          if (j !== i) otherXs.push(slotContribs[j]!.xMult);
+        }
+        expectedMult += sc.addMult * sc.xMult * expectedPermutationMultFactor(otherXs);
+      }
+      mult = expectedMult;
     }
-    mult = expectedMult;
   } else {
-    for (const slot of effectiveSlots) {
-      const sc = computeSlotStage3(slot);
+    for (const sc of slotContribs) {
       chips += sc.addChips;
       mult += sc.addMult;
       mult *= sc.xMult;
@@ -848,25 +1046,14 @@ function scoreWithVisibleFallback(
     }
   }
 
-  // Observatory held planets (X1.5 each matching handId).
-  if (input.vouchers.includes('v_observatory')) {
-    const pCount = input.heldPlanets[handId] ?? 0;
-    for (let i = 0; i < pCount; i++) mult *= 1.5;
-  }
-
-  if (input.deckId === 'plasma') {
-    chips = mult = Math.floor((chips + mult) / 2);
-  }
-  const rawScore = chips * mult;
-  const normalized = rawScore > 0 && rawScore < 1e15 ? Number(rawScore.toPrecision(12)) : rawScore;
-  const score = normalized < 1 ? 0 : Math.floor(normalized);
+  const fin = finalizeFallbackScore(input, stages.handId, chips, mult);
 
   return {
-    handId,
-    scoringIndices,
-    chips: Math.round(chips),
-    mult: Math.round(mult * 100) / 100,
-    score,
+    handId: stages.handId,
+    scoringIndices: stages.scoringIndices,
+    chips: Math.round(fin.chips),
+    mult: Math.round(fin.mult * 100) / 100,
+    score: fin.score,
     moneyDelta,
     allowed: true,
     engine: 'visible-fallback',
@@ -898,7 +1085,18 @@ export function createRoundScorer(
   const isHookWithHeldSensitive = input.blind.bossId === 'the_hook' && hasHeldSensitive;
   const isFlint = input.blind.bossId === 'the_flint';
   const isTooth = input.blind.bossId === 'the_tooth';
+  const oxTarget = resolveOxTargetHand(input);
   const cashSensitive = activeIds.has('bull') || activeIds.has('bootstraps');
+  const effSlotsForRetrigger = input.jokers.map((joker, idx) => ({
+    debuffed: !joker || joker.debuffed,
+    effect: resolveCopiedJoker(input.jokers, idx),
+  }));
+  const countRetrig = (id: string) => effSlotsForRetrigger.filter(s => !s.debuffed && s.effect?.catalogId === id).length;
+  const chadCount = countRetrig('hanging_chad');
+  const sockCount = countRetrig('sock_and_buskin');
+  const hackCount = countRetrig('hack');
+  const seltzerCount = countRetrig('selzer');
+  const duskCount = input.handsLeft === 1 ? countRetrig('dusk') : 0;
 
   if (isFlint) {
     limitations.push('El Pedernal usa el evaluador visible por discrepancia conocida de redondeo en efhiii.');
@@ -938,7 +1136,7 @@ export function createRoundScorer(
         compiledJokers.push(tuple);
       }
       if (allEncoded) {
-        const makeModel = (jArr: number[][]): EfhiiiHandRuntime => {
+        const makeModel = (jArr: number[][], moneyOverride = input.money): EfhiiiHandRuntime => {
           const m = new Hand({
             cards: [],
             cardsInHand: [],
@@ -948,13 +1146,14 @@ export function createRoundScorer(
             TheEye: theEye,
             PlasmaDeck: plasmaDeck,
             Observatory: handsPack!.hasObservatory,
+            money: moneyOverride,
           }) as unknown as EfhiiiHandRuntime;
           m.randomMode = 1;
           m.compileJokers();
           m.compileJokerOrder();
           return m;
         };
-        baseModel = makeModel(compiledJokers);
+        baseModel = makeModel(compiledJokers, input.money);
         deltaModels.set(0, baseModel);
       }
     }
@@ -965,9 +1164,10 @@ export function createRoundScorer(
     if (!cashSensitive || moneyDeltaBeforeJokers === 0) return baseModel;
     const cached = deltaModels.get(moneyDeltaBeforeJokers);
     if (cached) return cached;
+    const nextMoney = input.money + moneyDeltaBeforeJokers;
     const adjJokers: number[][] = [];
     for (const j of visibleJokers) {
-      const tuple = encodeJokerTuple(j, input, input.money + moneyDeltaBeforeJokers, activeIds, hasOops);
+      const tuple = encodeJokerTuple(j, input, nextMoney, activeIds, hasOops);
       if (!tuple) return null;
       adjJokers.push(tuple);
     }
@@ -980,6 +1180,7 @@ export function createRoundScorer(
       TheEye: theEye,
       PlasmaDeck: plasmaDeck,
       Observatory: handsPack.hasObservatory,
+      money: nextMoney,
     }) as unknown as EfhiiiHandRuntime;
     m.randomMode = 1;
     m.compileJokers();
@@ -1055,6 +1256,7 @@ export function createRoundScorer(
           handId = cat;
           const sc: number[] = [];
           let goldSealMoney = 0;
+          let scoringPos = 0;
           for (let p = 0; p < playedTuples.length; p++) {
             const tup = playedTuples[p];
             const origIdx = indices[p];
@@ -1063,14 +1265,26 @@ export function createRoundScorer(
               sc.push(origIdx);
               const hc = input.hand[origIdx];
               if (hc?.visibility === 'visible' && !hc.debuffed && hc.card.seal === 'gold') {
-                goldSealMoney += 3;
+                const face = isFaceCard(hc.card, hasPareidolia);
+                const isLow = hc.card.enhancement !== 'stone' && (hc.card.rank === '2' || hc.card.rank === '3' || hc.card.rank === '4' || hc.card.rank === '5');
+                let triggers = 1;
+                if (scoringPos === 0 && chadCount > 0) triggers += 2 * chadCount;
+                if (face && sockCount > 0) triggers += sockCount;
+                if (isLow && hackCount > 0) triggers += hackCount;
+                if (seltzerCount > 0) triggers += seltzerCount;
+                if (duskCount > 0) triggers += duskCount;
+                goldSealMoney += 3 * triggers;
               }
+              scoringPos++;
             }
           }
           scoringIndices = sc;
 
-          if (cashSensitive && goldSealMoney > 0) {
-            const adj = getDeltaModel(preDelta + goldSealMoney);
+          const oxTriggered = oxTarget !== null && handId === oxTarget;
+          const effectivePreDelta = oxTriggered ? -input.money : preDelta;
+
+          if (cashSensitive && (effectivePreDelta !== preDelta || goldSealMoney > 0)) {
+            const adj = getDeltaModel(effectivePreDelta + goldSealMoney);
             if (adj) {
               model = adj;
               model.actualCardsInHand = [];
@@ -1103,7 +1317,7 @@ export function createRoundScorer(
               score = normalizedScore < 1 ? 0 : Math.floor(normalizedScore);
               chips = Math.round(chipsRaw);
               mult = Math.round(multRaw * 100) / 100;
-              moneyDelta = (model.earnedMoney || 0) + goldSealMoney + preDelta;
+              moneyDelta = (model.earnedMoney || 0) + goldSealMoney + effectivePreDelta;
               engine = 'efhiii';
               const hasLuckyScoring = scoringIndices.some(i => {
                 const hc = input.hand[i];
@@ -1206,34 +1420,98 @@ export function createRoundScorer(
 
 export function estimateTargetHandScore(input: RoundInput, handId: HandId): number {
   const stat = input.hands[handId];
-  let chips = stat.chips + 30;
-  let mult = stat.mult;
-  let xmult = 1;
-  for (const j of effectiveKnownJokers(input)) {
-    if (!j || j.debuffed) continue;
+  const expectedCardChips = handId === 'high_card' ? 11
+    : handId === 'pair' ? 18
+      : handId === 'three_kind' ? 24
+        : handId === 'two_pair' ? 30
+          : 35;
+  let chips = stat.chips + expectedCardChips;
+  let baseMult = stat.mult;
+  const oxTarget = resolveOxTargetHand(input);
+  const effectiveMoney = oxTarget !== null && handId === oxTarget ? 0 : input.money;
+  const knownJokers = effectiveKnownJokers(input);
+  const unorderedBelief = usesUnorderedJokerBelief(input);
+  const slotContribs = knownJokers.map(j => {
+    let addChips = 0;
+    let addMult = 0;
+    let xMult = 1;
+    if (!j || j.debuffed) return { addChips, addMult, xMult };
+    const ed = j.edition ?? 'base';
+    if (ed === 'foil') addChips += 50;
+    else if (ed === 'holographic') addMult += 10;
     const ht = HAND_TYPE_JOKERS[j.catalogId];
     if (ht && CONTAINED_HANDS[ht.need]?.has(handId)) {
-      if (ht.chips) chips += ht.chips;
-      if (ht.mult) mult += ht.mult;
-      if (ht.xmult) xmult *= ht.xmult;
+      if (ht.chips) addChips += ht.chips;
+      if (ht.mult) addMult += ht.mult;
+      if (ht.xmult) xMult *= ht.xmult;
     } else if (j.catalogId === 'supernova') {
-      mult += stat.playedRun + 1;
+      addMult += stat.playedRun + 1;
     } else if (j.catalogId === 'card_sharp' && stat.playedRound > 0) {
-      xmult *= 3;
+      xMult *= 3;
     } else if (j.catalogId === 'abstract_joker') {
-      mult += 3 * input.jokers.length;
+      addMult += 3 * input.jokers.length;
     } else if (j.catalogId === 'banner') {
-      chips += 30 * input.discardsLeft;
+      addChips += 30 * input.discardsLeft;
     } else if (j.catalogId === 'bull') {
-      chips += 2 * Math.max(0, input.money);
+      addChips += 2 * Math.max(0, effectiveMoney);
+    } else if (j.catalogId === 'bootstraps') {
+      addMult += 2 * Math.floor(Math.max(0, effectiveMoney) / 5);
     } else {
       const c = getCounter(j, 'chips');
       const m = getCounter(j, 'mult', 'greenMult');
       const x100 = getCounter(j, 'x100');
-      if (c !== null) chips += c;
-      if (m !== null) mult += m;
-      if (x100 !== null && x100 > 100) xmult *= x100 / 100;
+      if (c !== null) addChips += c;
+      if (m !== null) addMult += m;
+      if (x100 !== null && x100 > 100) xMult *= x100 / 100;
     }
+    if (ed === 'polychrome') xMult *= 1.5;
+    return { addChips, addMult, xMult };
+  });
+
+  if (unorderedBelief) {
+    let allX = 1;
+    for (const sc of slotContribs) {
+      chips += sc.addChips;
+      allX *= sc.xMult;
+    }
+    const calibratedPerms = input.jokerBelief?.kind === 'unordered_multiset'
+      ? input.jokerBelief.consistentPermutations
+      : undefined;
+    let mult: number;
+    if (calibratedPerms && calibratedPerms.length > 0) {
+      let multSum = 0;
+      for (const perm of calibratedPerms) {
+        let pm = baseMult;
+        for (const idx of perm) {
+          const sc = slotContribs[idx]!;
+          pm += sc.addMult;
+          pm *= sc.xMult;
+        }
+        multSum += pm;
+      }
+      mult = multSum / calibratedPerms.length;
+    } else {
+      let expectedMult = baseMult * allX;
+      for (let i = 0; i < slotContribs.length; i++) {
+        const sc = slotContribs[i]!;
+        if (sc.addMult <= 0) continue;
+        const otherXs: number[] = [];
+        for (let j = 0; j < slotContribs.length; j++) {
+          if (j !== i) otherXs.push(slotContribs[j]!.xMult);
+        }
+        expectedMult += sc.addMult * sc.xMult * expectedPermutationMultFactor(otherXs);
+      }
+      mult = expectedMult;
+    }
+    return Math.floor(chips * mult);
+  }
+
+  let mult = baseMult;
+  let xmult = 1;
+  for (const sc of slotContribs) {
+    chips += sc.addChips;
+    mult += sc.addMult;
+    xmult *= sc.xMult;
   }
   return Math.floor(chips * mult * xmult);
 }

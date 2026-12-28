@@ -77,6 +77,8 @@ export type JokerBelief =
   | {
       readonly kind: 'unordered_multiset';
       readonly jokers: readonly VisibleJoker[];
+      /** Optional H1-clean canonical index permutations consistent with observed public scoreDelta(s). */
+      readonly consistentPermutations?: readonly (readonly number[])[] | undefined;
     }
   | {
       readonly kind: 'unknown';
@@ -95,6 +97,7 @@ export interface RoundInput {
     readonly target: number;
     readonly scored: number;
     readonly mouthLock: HandId | null;
+    readonly oxTargetHand?: HandId | null | undefined;
     readonly forcedIndices: readonly number[];
   };
   readonly handsLeft: number;
@@ -333,6 +336,9 @@ export function validateRoundInput(input: unknown): RoundInput {
   if (blind.mouthLock !== null && !isHandId(blind.mouthLock)) {
     throw new Error('RoundInput inválido: blind.mouthLock inválido.');
   }
+  if (blind.oxTargetHand !== undefined && blind.oxTargetHand !== null && !isHandId(blind.oxTargetHand)) {
+    throw new Error('RoundInput inválido: blind.oxTargetHand inválido.');
+  }
   if (!Array.isArray(blind.forcedIndices)) {
     throw new Error('RoundInput inválido: blind.forcedIndices debe ser un array.');
   }
@@ -443,6 +449,25 @@ export function validateRoundInput(input: unknown): RoundInput {
       }
       for (let i = 0; i < jb.jokers.length; i++) {
         validateVisibleJoker(jb.jokers[i], `jokerBelief.jokers[${i}]`);
+      }
+      if (jb.consistentPermutations !== undefined) {
+        if (!Array.isArray(jb.consistentPermutations)) {
+          throw new Error('RoundInput inválido: jokerBelief.consistentPermutations debe ser un array.');
+        }
+        const n = jb.jokers.length;
+        for (let p = 0; p < jb.consistentPermutations.length; p++) {
+          const perm = jb.consistentPermutations[p];
+          if (!Array.isArray(perm) || perm.length !== n) {
+            throw new Error(`RoundInput inválido: consistentPermutations[${p}] longitud inválida.`);
+          }
+          const seen = new Set<number>();
+          for (const idx of perm) {
+            if (typeof idx !== 'number' || !Number.isSafeInteger(idx) || idx < 0 || idx >= n || seen.has(idx)) {
+              throw new Error(`RoundInput inválido: consistentPermutations[${p}] permutación inválida.`);
+            }
+            seen.add(idx);
+          }
+        }
       }
     } else if (jb.kind === 'unknown') {
       if (typeof jb.reason !== 'string' || !jb.reason.trim()) {

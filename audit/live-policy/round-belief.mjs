@@ -3,6 +3,7 @@
  * Output to the round engine is exclusively `DrawBelief` (`exact` | `exchangeable` | `unknown`).
  * Fails closed to `unknown` on any unreconcilable mutation, negative count, or divergence. */
 import { RANKS, standardDeck } from '../../dist/src/catalog/initial.js';
+import { classifyHand } from '../../dist/src/rules/scoring.js';
 import {
   canonicalDeckCardsFromMultiset,
   parseCardPermanentBonus,
@@ -14,10 +15,12 @@ import {
   NON_MODIFYING_TAROTS,
 } from './deck-tracker.mjs';
 import {
+  buildRoundInput,
   canonicalizeJokerMultiset,
   normalizeJokerCatalogId,
   translateVisibleJoker,
 } from './round-adapter.mjs';
+import { filterConsistentAmberAcornPermutations } from './round-engine/scorer.ts';
 
 const JOKER_ROSTER_MUTATING_CONSUMABLES = new Set([
   'c_judgement', 'c_wraith', 'c_soul', 'c_ankh', 'c_hex', 'c_ectoplasm', 'c_wheel_of_fortune',
@@ -244,6 +247,7 @@ export function createRoundBeliefTracker() {
   let inBlind = false;
   let blindKey = null; // `${ante}:${round}:${boss}`
   let activeJokerBelief = null; // canonical unordered VisibleJoker[] active ONLY when hidden jokers are present
+  let activeConsistentPerms = null; // H1-clean canonical index permutations consistent with observed public scoreDelta(s)
   let mode = 'unknown'; // 'exact' | 'exchangeable' | 'unknown'
   let unknownReason = 'Sin composición inicial de ciega confirmada.';
   let unknownDrawCount = null;
@@ -265,6 +269,7 @@ export function createRoundBeliefTracker() {
     inBlind = false;
     blindKey = null;
     activeJokerBelief = null;
+    activeConsistentPerms = null;
     mode = 'unknown';
     unknownReason = 'Fuera de ciega activa.';
     unknownDrawCount = null;
@@ -301,6 +306,7 @@ export function createRoundBeliefTracker() {
 
   function activateJokerBeliefFromSelect(beforeVisible, afterVisible, boss) {
     activeJokerBelief = null;
+    activeConsistentPerms = null;
     const afterJokers = afterVisible?.jokers?.cards;
     if (!Array.isArray(afterJokers) || !afterJokers.some(isHiddenCard)) return;
     if (!capturedJokers || afterJokers.length !== capturedJokers.length) return;
@@ -335,23 +341,33 @@ export function createRoundBeliefTracker() {
     const afterJokers = afterVisible?.jokers?.cards;
     if (!Array.isArray(afterJokers) || !afterJokers.some(isHiddenCard)) {
       activeJokerBelief = null;
+      activeConsistentPerms = null;
       return;
     }
     if (afterJokers.length !== activeJokerBelief.length) {
       // Fail closed on any joker count divergence.
       activeJokerBelief = null;
+      activeConsistentPerms = null;
       return;
     }
 
     const method = decision?.method;
     const params = decision?.params ?? {};
-    if (method === 'rearrange') return;
+    if (method === 'rearrange') {
+      activeConsistentPerms = null;
+      return;
+    }
     if (method === 'sell') {
       activeJokerBelief = null;
+      activeConsistentPerms = null;
       return;
     }
 
-    const next = canonicalizeJokerMultiset(activeJokerBelief);
+    // Preserve stable index ordering across the blind so `activeConsistentPerms` indices never drift.
+    const next = activeJokerBelief.map(j => ({
+      ...j,
+      counters: { ...j.counters },
+    }));
     const hasActiveId = id => next.some(j => !j.debuffed && j.catalogId === id);
 
     if (method === 'use') {
@@ -388,7 +404,7 @@ export function createRoundBeliefTracker() {
           }
         }
       }
-      activeJokerBelief = canonicalizeJokerMultiset(next);
+      activeJokerBelief = activeConsistentPerms ? next : canonicalizeJokerMultiset(next);
       return;
     }
 
@@ -466,11 +482,34 @@ export function createRoundBeliefTracker() {
           j.counters.mult = null;
         }
       }
-      activeJokerBelief = canonicalizeJokerMultiset(next);
+      activeJokerBelief = activeConsistentPerms ? next : canonicalizeJokerMultiset(next);
       return;
     }
 
     if (method === 'play') {
+      // Online H1-clean Amber Acorn permutation posterior: condition on public scoreDelta BEFORE advancing counters.
+      if (boss === 'Amber Acorn' && !anyHiddenActed && indices.length > 0) {
+        const beforeChips = Number(beforeVisible?.round?.chips ?? NaN);
+        const afterChips = Number(afterVisible?.round?.chips ?? NaN);
+        const observedDelta = afterChips - beforeChips;
+        if (Number.isFinite(observedDelta) && observedDelta > 0) {
+          try {
+            const beforeJb = {
+              kind: 'unordered_multiset',
+              jokers: activeJokerBelief,
+              ...(activeConsistentPerms ? { consistentPermutations: activeConsistentPerms } : {}),
+            };
+            const beforeInput = buildRoundInput(beforeVisible, null, undefined, null, beforeJb);
+            const filtered = filterConsistentAmberAcornPermutations(beforeInput, indices, observedDelta, activeConsistentPerms);
+            if (filtered && filtered.length > 0) {
+              activeConsistentPerms = filtered;
+            }
+          } catch {
+            // Partial fixtures without full v1 hands skip calibration cleanly without crashing.
+          }
+        }
+      }
+
       const playedHandId = inferPlayedHandIdFromPublicHands(beforeVisible, afterVisible);
       const anyEnhanced = actedCards.some(hasAnyEnhancementObj);
       const anyGlass = actedCards.some(c => isHiddenCard(c) || String(c?.modifier?.enhancement ?? '').toUpperCase() === 'GLASS');
@@ -479,6 +518,38 @@ export function createRoundBeliefTracker() {
       const allNonFaceVisible = !anyHiddenActed && !anyFace;
       const anyTwo = actedCards.some(c => isHiddenCard(c) || String(c?.value?.rank ?? '') === '2');
       const dnaFired = hasActiveId('dna') && indices.length === 1 && (beforeVisible?.round?.hands_played ?? 0) === 0;
+
+      // Classify exact scoring played cards when all played cards are visible (fixes Vampire/Ride the Bus/Wee counter wipes!).
+      let scoringActedCards = null;
+      if (!anyHiddenActed && actedCards.length > 0) {
+        const catCards = [];
+        let okCat = true;
+        for (let k = 0; k < actedCards.length; k++) {
+          const spec = parseVisibleHandCardSpec(actedCards[k]);
+          if (!spec) { okCat = false; break; }
+          catCards.push({
+            instanceId: String(k),
+            rank: spec.rank,
+            suit: spec.suit,
+            edition: spec.edition ?? 'base',
+            enhancement: spec.enhancement ?? 'none',
+            seal: spec.seal ?? 'none',
+            extraChips: spec.extraChips ?? 0,
+            debuff: spec.debuffed,
+          });
+        }
+        if (okCat && catCards.length > 0) {
+          const roster = next.filter(j => !j.debuffed).map(j => j.catalogId);
+          const classified = classifyHand(catCards, roster);
+          const scIdx = hasActiveId('splash')
+            ? actedCards.map((_, k) => k)
+            : classified.scoring.map(c => Number(c.instanceId));
+          scoringActedCards = scIdx.map(k => actedCards[k]).filter(c => c && !isDebuffedCard(c));
+        }
+      }
+      const hasMidasMask = hasActiveId('midas_mask');
+      const hasAnyRetrigger = hasActiveId('hanging_chad') || hasActiveId('sock_and_buskin')
+        || hasActiveId('hack') || hasActiveId('selzer') || hasActiveId('dusk');
 
       for (const j of next) {
         if (j.debuffed) continue;
@@ -494,6 +565,7 @@ export function createRoundBeliefTracker() {
             const nc = j.counters.chips - 5;
             if (nc <= 0) {
               activeJokerBelief = null;
+              activeConsistentPerms = null;
               return;
             }
             j.counters.chips = nc;
@@ -503,6 +575,7 @@ export function createRoundBeliefTracker() {
             const nh = j.counters.hands - 1;
             if (nh <= 0) {
               activeJokerBelief = null;
+              activeConsistentPerms = null;
               return;
             }
             j.counters.hands = nh;
@@ -531,17 +604,33 @@ export function createRoundBeliefTracker() {
             j.counters.chips += 15;
           }
         } else if (j.catalogId === 'ride_the_bus') {
-          if (allNonFaceVisible) {
+          if (scoringActedCards !== null) {
+            const scoringFace = scoringActedCards.some(c => isFaceCardObj(c, hasPareidolia));
+            if (scoringFace) j.counters.mult = 0;
+            else if (Number.isSafeInteger(j.counters.mult)) j.counters.mult += 1;
+          } else if (allNonFaceVisible) {
             if (Number.isSafeInteger(j.counters.mult)) j.counters.mult += 1;
           } else {
             j.counters.mult = null;
           }
         } else if (j.catalogId === 'wee') {
-          if (anyTwo) j.counters.chips = null;
+          if (anyTwo) {
+            if (scoringActedCards !== null && !hasAnyRetrigger && !scoringActedCards.some(c => String(c?.modifier?.seal ?? '').toUpperCase() === 'RED')) {
+              const twos = scoringActedCards.filter(c => String(c?.value?.rank ?? '') === '2' && String(c?.modifier?.enhancement ?? '').toUpperCase() !== 'STONE').length;
+              if (Number.isSafeInteger(j.counters.chips)) j.counters.chips += 8 * twos;
+            } else {
+              j.counters.chips = null;
+            }
+          }
         } else if (j.catalogId === 'obelisk') {
           j.counters.x100 = null;
         } else if (j.catalogId === 'vampire' && anyEnhanced) {
-          j.counters.x100 = null;
+          if (scoringActedCards !== null && !hasMidasMask) {
+            const stripped = scoringActedCards.filter(hasAnyEnhancementObj).length;
+            if (Number.isSafeInteger(j.counters.x100)) j.counters.x100 += 10 * stripped;
+          } else {
+            j.counters.x100 = null;
+          }
         } else if (j.catalogId === 'lucky_cat' && anyLucky) {
           j.counters.x100 = null;
         } else if ((j.catalogId === 'glass' || j.catalogId === 'caino') && anyGlass) {
@@ -550,12 +639,13 @@ export function createRoundBeliefTracker() {
           j.counters.x100 = null;
         }
       }
-      activeJokerBelief = canonicalizeJokerMultiset(next);
+      activeJokerBelief = activeConsistentPerms ? next : canonicalizeJokerMultiset(next);
       return;
     }
 
     // Any unexpected method inside a hidden-joker blind fails closed.
     activeJokerBelief = null;
+    activeConsistentPerms = null;
   }
 
   function captureBetweenRound(visible, tracker) {
@@ -1072,6 +1162,13 @@ export function createRoundBeliefTracker() {
     /** Pure H1 unordered joker multiset belief for hidden-joker blinds (e.g. Amber Acorn), or null. */
     getJokerBelief() {
       if (!activeJokerBelief) return null;
+      if (activeConsistentPerms && activeConsistentPerms.length > 0) {
+        return {
+          kind: 'unordered_multiset',
+          jokers: activeJokerBelief.map(j => ({ ...j, counters: { ...j.counters } })),
+          consistentPermutations: activeConsistentPerms.map(p => [...p]),
+        };
+      }
       return {
         kind: 'unordered_multiset',
         jokers: canonicalizeJokerMultiset(activeJokerBelief),
