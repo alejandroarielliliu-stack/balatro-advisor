@@ -716,7 +716,7 @@ function selectSafeFarmingDiscard(
   }
 
   // 4. Castle (+3 chips per matching suit discarded).
-  if (castleSuits.size > 0 && input.deck.remainingCount > 0) {
+  if (castleSuits.size > 0 && input.drawBelief.drawCount > 0) {
     const castleIdx: number[] = [];
     for (let i = 0; i < input.hand.length; i++) {
       if (!isExpendableForFarm(i, true)) continue;

@@ -82,7 +82,6 @@ function baseRoundInput(overrides = {}) {
     hands: baseHands(),
     jokers: [],
     hand: [],
-    deck: { remainingCount: 35, totalCount: 52, startingCount: 52, stoneCount: 0, steelCount: 0, enhancedCount: 0 },
     drawBelief: { kind: 'unknown', drawCount: 35, reason: 'test' },
     ...overrides,
   };
@@ -146,6 +145,23 @@ test('POL-01 (Trading Card + Mail-In Rebate): granjea descarte seguro con mano g
   const withGreen = { ...input, jokers: [mkJoker('trading'), mkJoker('green_joker', { mult: 10 })] };
   const decGreen = recommendRoundAction(withGreen);
   assert.equal(decGreen.action, 'play', 'Con Green Joker activo no debe hacer descarte de granjeo.');
+
+  // Castle without input.deck (matches real round-adapter.mjs RoundInput using drawBelief.drawCount)
+  const castleInput = baseRoundInput({
+    blind: { kind: 'small', target: 100, scored: 0, bossId: null, mouthLock: null, forcedIndices: [], oxTargetHand: null },
+    hands: baseHands({ pair: { level: 3, chips: 40, mult: 4, playedRun: 5, playedRound: 0 } }),
+    jokers: [mkJoker('castle', { chips: 6 }, { targetSuit: 'D' })],
+    hand: [
+      mkCard('A', 'S'),
+      mkCard('A', 'H'),
+      mkCard('2', 'D'),
+      mkCard('5', 'C'),
+      mkCard('8', 'S'),
+    ],
+  });
+  const decCastle = recommendRoundAction(castleInput);
+  assert.equal(decCastle.action, 'discard', 'Con Castle y cierre seguro debe descartar carta del palo objetivo sin crash.');
+  assert.deepEqual(decCastle.cardIndices, [2]);
 });
 
 test('POL-01 (Ride the Bus + Obelisk): nunca resetea en guaranteedFinish cuando existe cierre seguro alternativo', () => {

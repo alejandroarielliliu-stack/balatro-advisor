@@ -1020,7 +1020,8 @@ function scoreBuffoonSwapJoker(card, visible, { isOwned = false, ownedIdx = -1 }
   } else if (BUFFOON_SCALING_KEYS.has(key)) {
     score = ante >= 6 && !isOwned ? 460 : 620;
   } else if (BUFFOON_DECAYING_KEYS.has(key)) {
-    score = ante >= 5 ? 240 : 380;
+    const emptyBoardEarly = !isOwned && ante <= 2 && (visible.jokers?.cards?.length ?? 0) === 0;
+    score = ante >= 5 ? 240 : emptyBoardEarly ? 420 : 380;
   } else if (BUFFOON_STRONG_ECON_KEYS.has(key)) {
     score = ante >= 5 ? 190 : 380;
   } else if (BUFFOON_WEAK_UTILITY_KEYS.has(key)) {
