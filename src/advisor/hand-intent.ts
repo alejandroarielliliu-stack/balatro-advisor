@@ -115,8 +115,16 @@ export function classifyHandIntentFromStats(
  }
 
  const antiLevelLoopActive=maxUses>=ANTI_LEVEL_LOOP_MIN_USES;
+ const isBackedStat=(stat:ObservedHandStat):boolean=>{
+  if(!antiLevelLoopActive)return stat.uses>0||stat.level>=2;
+  if(stat.uses<=0)return false;
+  // POL-06: Prevent a fluke 1-use early planet (e.g. Straight L2/1) from hijacking primary over a workhorse hand (Pair L1/15).
+  if(stat.level>=2&&maxUses>=6&&stat.uses<=1)return false;
+  if(stat.level>=2&&maxUses>=10&&stat.uses<=2&&stat.uses*5<maxUses)return false;
+  return true;
+ };
  const backed=all
-  .filter(stat=>antiLevelLoopActive?stat.uses>0:(stat.uses>0||stat.level>=2))
+  .filter(isBackedStat)
   .sort(compareByLevelThenUses);
  const backedIds=new Set(backed.map(s=>s.handId));
  const unbacked=all

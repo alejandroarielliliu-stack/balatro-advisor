@@ -263,8 +263,10 @@ function evaluateLegalPackOfferEv(
   const consSlots = value(jc?.consumableSlots) ?? 2;
   const hallucinationBonus = (owned?.some(j => j.catalogId === 'hallucination') && knownCons !== undefined && knownCons.length < consSlots) ? 1.8 : 0;
   const hasRedCard = owned?.some(j => j.catalogId === 'red_card') ?? false;
-  const redCardSkipFloor = hasRedCard && !finalBossShop && price <= 4 ? 5.6 : 0;
-  const redCardBonus = hasRedCard && !finalBossShop && price <= 4 ? 1.5 : 0;
+  // POL-06: Avoid triple-counting Red Card across packEvNetNorm, packRecommendedSignal, and scalesRedCard.
+  // Keep a modest floor/bonus so cheap $4 packs remain positive without overwhelming better shop options.
+  const redCardSkipFloor = hasRedCard && !finalBossShop && price <= 4 ? 4.4 : 0;
+  const redCardBonus = hasRedCard && !finalBossShop && price <= 4 ? 0.5 : 0;
   const rerollCost = value(jc?.visibleRerollCost) ?? value(jc?.rerollCost) ?? 5;
 
   if (family === 'buffoon') {

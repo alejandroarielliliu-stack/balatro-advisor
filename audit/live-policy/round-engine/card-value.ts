@@ -97,8 +97,10 @@ function cardActiveHeldJokers(
   input: RoundInput,
   card: CardSpec,
   debuffed: boolean,
+  hasPareidolia: boolean,
 ): { readonly active: boolean; readonly indices: number[] } {
   if (debuffed) return { active: false, indices: [] };
+  const face = isFaceCard(card, hasPareidolia);
   const unordered = usesUnorderedJokerBelief(input);
   const source: readonly (import('./contract.ts').VisibleJoker | null)[] = unordered
     ? effectiveKnownJokers(input)
@@ -112,6 +114,7 @@ function cardActiveHeldJokers(
     if (
       (k === 'baron' && card.rank === 'K')
       || (k === 'shoot_the_moon' && card.rank === 'Q')
+      || (k === 'reserved_parking' && face)
       || (k === 'mime' && (card.enhancement === 'steel' || card.enhancement === 'gold' || card.seal === 'blue'))
     ) {
       active = true;
@@ -321,7 +324,7 @@ export function computeStageBCardValues(
     const pab = playAboveBaseline.get(i) ?? 0;
     const hm = holdMarginal.get(i) ?? 0;
     const scoringMatch = cardActiveScoringJokers(input, card, hc.debuffed, hasPareidolia, hasSmeared);
-    const heldMatch = cardActiveHeldJokers(input, card, hc.debuffed);
+    const heldMatch = cardActiveHeldJokers(input, card, hc.debuffed, hasPareidolia);
     const creditedScoringJokers = scoringMatch.indices;
     const creditedHeldJokers = heldMatch.indices;
 

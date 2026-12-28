@@ -882,7 +882,12 @@ export function evaluateDiscardCandidates(
     );
     const effectiveLoss = isMouthOpeningProject ? 0 : Math.max(0, S - preservedScore);
     const effectiveUnaccounted = isMouthOpeningProject ? 0 : unaccountedMaxV;
-    const priority = fragileRejected ? -1 : (G * k) / L - effectiveLoss - effectiveUnaccounted;
+    // POL-01: Modest bounded credit for real money gain on discard (Trading Card / Mail-In Rebate / Faceless)
+    // when discarding does not destroy a permanent scaler or lose core hand score.
+    const moneyBonus = (!fragileRejected && transition.delta.moneyGain > 0 && transition.delta.permanentLossRank === 0)
+      ? Math.min(pace * 0.12, transition.delta.moneyGain * Math.max(1, pace * 0.02))
+      : 0;
+    const priority = fragileRejected ? -1 : (G * k) / L + moneyBonus - effectiveLoss - effectiveUnaccounted;
 
     evaluated.push({
       indices: raw.indices,

@@ -166,6 +166,7 @@ interface CompiledBlindState {
  hasBaron:boolean;
  hasShootMoon:boolean;
  hasBlackboard:boolean;
+ wantsMysticBurn:boolean;
  baseLevels:Int16Array;
  baseChips:Float64Array;
  baseMult:Float64Array;
@@ -482,6 +483,8 @@ function precompileState(state:GameStateV02,strictObservedCounters=false,shop2B=
   hasBaron,
   hasShootMoon,
   hasBlackboard,
+  wantsMysticBurn:jokers.some(j=>j.id==='mystic_summit')
+   &&!jokers.some(j=>j.id==='banner'||j.id==='green_joker'||j.id==='ramen'||j.id==='delayed_grat'||j.id==='delayed_gratification'),
   baseLevels,
   baseChips,
   baseMult,
@@ -1312,14 +1315,26 @@ export function estimateFastBlindMc(
    }
 
    const pace=(cfg.target-score)/rt.handsLeft;
+   // POL-03: Model human Mystic Summit activation — when holding Mystic Summit without discard-hostile jokers,
+   // burn remaining discards before playing so +15 Mult applies on all hands (using 1-card discards if already on pace).
+   const mysticBurn=cfg.wantsMysticBurn
+    &&rt.discardsLeft>0
+    &&rt.remainingCount>0
+    &&cfg.boss!=='the_serpent'
+    &&bestPlay!==null
+    &&bestPlay.score<cfg.target-score;
    const shouldDiscard=rt.discardsLeft>0&&rt.remainingCount>0&&(
     visibleHand.length===0
     ||(bestPlay!==null&&bestPlay.score<pace&&(cfg.boss!=='the_serpent'||bestPlay.score<pace*0.6))
+    ||mysticBurn
     ||bestPlay===null
    );
 
    if(shouldDiscard){
-    const disc=chooseDiscard(cfg,rt,hand,faceDownSet,bestPlay,forcedCard);
+    const rawDisc=chooseDiscard(cfg,rt,hand,faceDownSet,bestPlay,forcedCard);
+    const disc=(mysticBurn&&bestPlay!==null&&bestPlay.score>=pace&&rawDisc.length>1)
+     ?rawDisc.slice(0,1)
+     :rawDisc;
     if(disc.length>0){
      if(onDecision){
       onDecision({

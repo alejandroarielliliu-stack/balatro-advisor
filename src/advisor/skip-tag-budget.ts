@@ -103,7 +103,15 @@ export function assessSkipBudget(state:GameStateV02,tagId:'tag_voucher'|'tag_d_s
  const money=state.observed.money.status==='known'?state.observed.money.value:null;
  const currentBlind=state.observed.nextBlind.status==='known'?state.observed.nextBlind.value:null;
  if(tagId==='tag_voucher'){
-  const target=requiredBudget??voucherBudget;
+  const baseTarget=requiredBudget??voucherBudget;
+  const jcFact=state.observed.jokerContext;
+  const tagsFact=jcFact?.status==='known'?jcFact.value.tags:undefined;
+  const pendingTags:readonly string[]=tagsFact?.status==='known'?tagsFact.value:[];
+  const existingVoucherTags=pendingTags.filter(t=>t==='tag_voucher').length;
+  // POL-05: Account for already-queued Voucher Tags (each adds another $10 voucher) and discourage
+  // double-skipping Small + Big Blind of the same Ante for vouchers without generous cash cushion.
+  const doubleSkipPenalty=existingVoucherTags>=1&&currentBlind?.kind==='big'?15:0;
+  const target=baseTarget+existingVoucherTags*voucherCost+doubleSkipPenalty;
   if(money===null)return {skip:false,reason:`Registra el saldo para comprobar si puedes pagar $${target-reserve} y guardar $${reserve}.`};
   if(currentBlind?.ante===8&&currentBlind.kind==='big'){
    return {skip:false,reason:'En la Ciega grande del ante 8 no hay otra tienda antes del jefe final para cobrar el vale.'};

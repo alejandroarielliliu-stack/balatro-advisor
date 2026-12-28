@@ -312,10 +312,54 @@ function resolvedCopyTargetKey(list, pos, depth = 0) {
   return item.joker.key;
 }
 
+const DAGGER_EXPENDABLE_UTILITY_KEYS = new Set([
+  'j_joker', 'j_splash', 'j_chaos', 'j_8_ball', 'j_seance', 'j_superposition',
+  'j_credit_card', 'j_diet_cola', 'j_riff_raff', 'j_ring_master', 'j_drunkard',
+  'j_juggler', 'j_troubadour', 'j_merry_andy', 'j_turtle_bean',
+]);
+const DAGGER_EXPENDABLE_DECAY_KEYS = new Set([
+  'j_popcorn', 'j_ice_cream', 'j_gros_michel', 'j_selzer', 'j_ramen',
+]);
+const DAGGER_EXPENDABLE_LATE_ECON_KEYS = new Set([
+  'j_golden', 'j_faceless', 'j_business', 'j_delayed_grat', 'j_egg',
+  'j_cloud_9', 'j_reserved_parking', 'j_todo_list', 'j_mail', 'j_gift',
+]);
+
+function pickDaggerFeedCandidate(others, ante) {
+  let best = null;
+  let bestScore = -1;
+  for (const item of others) {
+    const j = item.joker;
+    if (!j || isDebuffed(j)) continue;
+    if (j.state?.eternal || j.modifier?.eternal) continue;
+    const key = String(j.key ?? '');
+    if (key === 'j_blueprint' || key === 'j_brainstorm' || key === 'j_luchador' || key === 'j_chicot' || key === 'j_ceremonial') continue;
+    const ed = String(j.modifier?.edition ?? 'NONE').toUpperCase();
+    if (ed !== 'NONE' && ed !== 'BASE' && ed !== '') continue;
+    const sell = Number(j.cost?.sell ?? 0);
+    if (!Number.isFinite(sell) || sell < 2) continue;
+
+    let tier = 0;
+    if (DAGGER_EXPENDABLE_UTILITY_KEYS.has(key)) tier = 3;
+    else if (DAGGER_EXPENDABLE_DECAY_KEYS.has(key) && ante >= 4) tier = 2;
+    else if (DAGGER_EXPENDABLE_LATE_ECON_KEYS.has(key) && ante >= 5) tier = 2;
+    if (tier <= 0) continue;
+
+    // Higher sell value gives more permanent Mult (+2 * sell); prefer weaker tier & higher sell.
+    const candScore = tier * 100 + sell * 10;
+    if (candScore > bestScore) {
+      bestScore = candScore;
+      best = item;
+    }
+  }
+  return best;
+}
+
 /** Pre-blind Joker ordering executed right before leaving SHOP (`next_round`) -> BLIND_SELECT -> `select`.
  * Strictly H1-safe (abstains if any joker is hidden). Moves Ceremonial Dagger to the rightmost slot
+ * (or immediately left of an expendable fodder joker when `options.allowFeed === true` and `jokers.length >= 4`)
  * and guarantees neither Blueprint nor Brainstorm resolves to Ceremonial Dagger when a safe separator exists. */
-export function planPreBlindJokerOrder(visible) {
+export function planPreBlindJokerOrder(visible, options = {}) {
   const jokers = visible?.jokers?.cards;
   if (!Array.isArray(jokers) || jokers.length < 2) return null;
   if (jokers.some(isHidden)) return null;
@@ -335,14 +379,29 @@ export function planPreBlindJokerOrder(visible) {
     ? basePlan.params.jokers.map(i => indexed[i])
     : [...others, ...daggers];
 
-  // Guarantee all Ceremonial Daggers sit strictly rightmost.
-  ordered = [
-    ...ordered.filter(x => x.joker.key !== 'j_ceremonial'),
-    ...ordered.filter(x => x.joker.key === 'j_ceremonial'),
-  ];
+  const ante = Number(visible?.ante_num ?? 1);
+  const feedTarget = options?.allowFeed === true && jokers.length >= 4 && daggers.length === 1
+    ? pickDaggerFeedCandidate(others, ante)
+    : null;
+
+  if (feedTarget) {
+    // Place Dagger at len-2 and expendable fodder strictly rightmost (len-1) so Dagger consumes fodder (+2*sell Mult).
+    ordered = [
+      ...ordered.filter(x => x.joker.key !== 'j_ceremonial' && x.index !== feedTarget.index),
+      ...daggers,
+      feedTarget,
+    ];
+  } else {
+    // Guarantee all Ceremonial Daggers sit strictly rightmost.
+    ordered = [
+      ...ordered.filter(x => x.joker.key !== 'j_ceremonial'),
+      ...ordered.filter(x => x.joker.key === 'j_ceremonial'),
+    ];
+  }
 
   // Guarantee Blueprint is never immediately left of Ceremonial Dagger if a non-Blueprint separator exists.
-  const nonDaggerCount = ordered.length - daggers.length;
+  const firstDaggerPos = ordered.findIndex(x => x.joker.key === 'j_ceremonial');
+  const nonDaggerCount = firstDaggerPos >= 0 ? firstDaggerPos : ordered.length - daggers.length;
   if (nonDaggerCount >= 2) {
     const separatorIdx = ordered.slice(0, nonDaggerCount).findIndex(x => x.joker.key !== 'j_blueprint' && x.joker.key !== 'j_brainstorm');
     const anyNonBlueprintIdx = separatorIdx >= 0
@@ -370,7 +429,9 @@ export function planPreBlindJokerOrder(visible) {
   return {
     method: 'rearrange',
     params: { jokers: permutation },
-    reason: `Reorden pre-ciega (Ceremonial Dagger al extremo derecho, sin copia de Blueprint/Brainstorm): ${summary}.`,
+    reason: feedTarget
+      ? `Reorden pre-ciega (Ceremonial Dagger alimenta a ${feedTarget.joker.label || feedTarget.joker.key}): ${summary}.`
+      : `Reorden pre-ciega (Ceremonial Dagger al extremo derecho, sin copia de Blueprint/Brainstorm): ${summary}.`,
   };
 }
 

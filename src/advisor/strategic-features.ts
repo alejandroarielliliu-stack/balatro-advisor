@@ -804,8 +804,31 @@ export function extractStrategicFeatures(
   }
   return base;
  };
+ const RAMP_FROM_ZERO_SCALERS=new Set<string>([
+  'green_joker','ride_the_bus','square','runner','trousers','spare_trousers',
+  'flash','wee','castle','ceremonial','red_card','hologram','constellation',
+  'vampire','obelisk','lucky_cat','glass','caino','canio','yorick','madness','campfire',
+ ]);
+ const lateAnteRampDecay=(rawId:string):number=>{
+  if(!conditionalScalingCheck||ante<=4)return 1;
+  const norm=normalizeCanonicalJokerId(rawId);
+  let isRamp=RAMP_FROM_ZERO_SCALERS.has(norm);
+  if(!isRamp&&norm==='fortune_teller'){
+   const tarots=value(ctx?.tarotsUsed)??0;
+   if(tarots<=4)isRamp=true;
+  }
+  if(!isRamp&&norm==='supernova'){
+   const topUses=context.handIntent?.maxUses??0;
+   if(topUses<=4)isRamp=true;
+  }
+  if(!isRamp)return 1;
+  if(ante===5)return 0.65;
+  if(ante===6)return 0.35;
+  if(ante===7)return 0.15;
+  return 0;
+ };
  const boughtScalingVal=isBuyOrSwap&&!!boughtId&&!boughtIsRental
-  ?effectiveScalingCredit(boughtId,projectedOwned)
+  ?Number((effectiveScalingCredit(boughtId,projectedOwned)*lateAnteRampDecay(boughtId)).toFixed(3))
   :0;
  const soldScalingVal=isSellOrSwap&&!!soldId
   ?effectiveScalingCredit(soldId,owned)
@@ -911,17 +934,51 @@ export function extractStrategicFeatures(
  const triggersHallucination=(ownsHallucination&&candidate.action.kind==='open_pack')?1:0;
 
  // Voucher value (reusing exact catalog sets, plus Telescope alignment & Hieroglyph with >=5 hands).
+ // POL-05: Guard persistent resource vouchers against anti-synergies (Burglar/Green/Ramen/Delayed Grat),
+ // survival 0%->0% dead spend on Paint Brush, and late-Ante Telescope with <=2 shops left.
  let voucherPersistentValue=0;
  let telescopeAligned=0;
  if(candidate.action.kind==='buy_voucher'){
   const vid=candidate.action.metadata.catalogId??'';
+  const ownsBurglar=owned.some(j=>normalizeCanonicalJokerId(j.catalogId)==='burglar');
+  const ownsDiscardHostile=owned.some(j=>{
+   const nid=normalizeCanonicalJokerId(j.catalogId);
+   return nid==='green_joker'||nid==='ramen'||nid==='delayed_grat'||nid==='delayed_gratification';
+  });
   if(vid==='v_antimatter')voucherPersistentValue=1.4;
-  else if(PERSISTENT_RESOURCE_VOUCHERS.has(vid))voucherPersistentValue=1.0;
+  else if(vid==='v_wasteful'||vid==='v_recyclomancy'){
+   if(ownsBurglar){
+    voucherPersistentValue=0;
+   } else if(ownsDiscardHostile){
+    voucherPersistentValue=(regime==='survival'||ante>=5)?0.1:0.25;
+   } else if(isFinalBossShop(state)&&sim?.provenance==='simulated'&&sim.baseWinRate>=0.85){
+    voucherPersistentValue=0.2;
+   } else {
+    voucherPersistentValue=1.0;
+   }
+  } else if(vid==='v_paint_brush'||vid==='v_palette'){
+   const survivalZeroNoHelp=regime==='survival'
+    &&sim?.provenance==='simulated'
+    &&sim.baseWinRate<=0.15
+    &&sim.candidateWinRate<=sim.baseWinRate+0.03;
+   voucherPersistentValue=survivalZeroNoHelp?0.15:1.0;
+  } else if(PERSISTENT_RESOURCE_VOUCHERS.has(vid))voucherPersistentValue=1.0;
   else if(ECON_VOUCHERS.has(vid))voucherPersistentValue=isFinalBossShop(state)?0:0.95;
   else if(vid==='v_telescope'){
    const aligned=handsInfo.primary!==null&&handsInfo.mostPlayed!==null&&handsInfo.primary===handsInfo.mostPlayed;
-   telescopeAligned=aligned?1:0;
-   voucherPersistentValue=aligned?0.9:0.25;
+   if(isFinalBossShop(state)){
+    telescopeAligned=0;
+    voucherPersistentValue=0;
+   } else if(ante>=8){
+    telescopeAligned=0;
+    voucherPersistentValue=0.15;
+   } else if(ante===7&&value(state.observed.nextBlind)?.kind==='boss'){
+    telescopeAligned=aligned?1:0;
+    voucherPersistentValue=aligned?0.35:0.15;
+   } else {
+    telescopeAligned=aligned?1:0;
+    voucherPersistentValue=aligned?0.9:0.25;
+   }
   } else if(vid==='v_hieroglyph'){
    const handsPerRound=value(state.observed.resources.handsPerRound)??4;
    voucherPersistentValue=handsPerRound>=5&&ante<=6?0.95:0.15;
@@ -975,9 +1032,20 @@ export function extractStrategicFeatures(
 
  // Bloque 2B (opt-in): smooth rerollOverCapValue near the interest cap, allowing up to 1 interest tier ($5)
  // of tolerance in Ante >= 4 or when a decaying joker is near expiry (ice_cream <= 25, popcorn <= 8, ramen <= 1.25).
+ // POL-02: Never award over-cap reroll bonus when owning Bull/Bootstraps (`!ownsCashScaler`).
+ // POL-04: Attenuate rerollOverCapValue on high winrate (>=90% in endgame) and consecutive reroll streaks.
+ const ownedVouchers=value(state.observed.outOfScope)?.vouchers??[];
+ const baseRerollCost=Math.max(1,5-(ownedVouchers.includes('v_reroll_surplus')?2:0)-(ownedVouchers.includes('v_reroll_glut')?2:0));
+ const effectiveRerollPrice=candidate.action.kind==='reroll'?Math.max(candidate.action.price,rerollCost):rerollCost;
+ const rerollsTakenThisShop=effectiveRerollPrice>0?Math.max(0,effectiveRerollPrice-baseRerollCost):0;
+ const holdSimForReroll=context.simByActionId?.get('hold');
+ const holdWinRateForReroll=holdSimForReroll?.provenance==='simulated'
+  ?holdSimForReroll.candidateWinRate
+  :(sim?.provenance==='simulated'?sim.baseWinRate:undefined);
+
  let staysAboveReserve=moneyAfter>=reserve?1:0;
- let rerollOverCapValue=candidate.action.kind==='reroll'
-  ?(isFinalBossShop(state)&&!ownsCashScaler&&moneyAfter>=6?1.2
+ let rerollOverCapValue=candidate.action.kind==='reroll'&&!ownsCashScaler
+  ?(isFinalBossShop(state)&&moneyAfter>=6?1.2
     :surplusBefore>=rerollCost&&(moneyAfter>=reserve+(rerollCost>=6?5:0))?clamp((moneyAfter-reserve)/10,0.45,1.6)
     :0)
   :0;
@@ -1011,8 +1079,26 @@ export function extractStrategicFeatures(
    }
   }
  }
+ if(candidate.action.kind==='reroll'&&rerollOverCapValue>0){
+  if(isFinalBossShop(state)){
+   if(holdWinRateForReroll!==undefined&&holdWinRateForReroll>=0.90&&rerollsTakenThisShop>=2){
+    rerollOverCapValue*=0.2;
+   }
+  } else {
+   if(holdWinRateForReroll!==undefined&&holdWinRateForReroll>=0.90&&(ante>=7||regime==='endgame')){
+    rerollOverCapValue*=holdWinRateForReroll>=0.95?0.25:0.5;
+   }
+   const safeFromSurvival=holdWinRateForReroll!==undefined?holdWinRateForReroll>=0.75:regime!=='survival';
+   if(rerollsTakenThisShop>=2&&safeFromSurvival){
+    const streakScale=rerollsTakenThisShop>=4?0:(rerollsTakenThisShop===3?0.2:0.5);
+    rerollOverCapValue*=streakScale;
+   }
+  }
+  rerollOverCapValue=Number(rerollOverCapValue.toFixed(3));
+ }
+ const rerollPenaltyCap=rerollsTakenThisShop>=3&&regime!=='survival'?4.0:2.5;
  const rerollCostPenalty=candidate.action.kind==='reroll'
-  ?clamp(candidate.action.price/5,0,2.5)+(ownsChaos&&candidate.action.price>=6&&regime!=='survival'?0.6:0)
+  ?clamp(candidate.action.price/5,0,rerollPenaltyCap)+(ownsChaos&&candidate.action.price>=6&&regime!=='survival'?0.6:0)
   :0;
 
  const isNetPositiveCashTarot=cashOnce

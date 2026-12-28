@@ -109,7 +109,10 @@ export function ownsCashScalingJoker(state:GameStateV02):boolean {
 
 export function shopAnte(state:GameStateV02):number|null {
  const origin=state.phase==='shop'?value(state.phaseData.origin):undefined;
- return origin?.ante??value(state.observed.nextBlind)?.ante??value(state.observed.lastCleared)?.ante??null;
+ const next=value(state.observed.nextBlind);
+ // POL-04: After clearing a Boss Blind, the transition shop prepares for the next Ante (`nextBlind.ante`), not the cleared Ante.
+ if(origin?.kind==='boss'&&next?.ante!==undefined&&next.ante>origin.ante)return next.ante;
+ return origin?.ante??next?.ante??value(state.observed.lastCleared)?.ante??null;
 }
 
 export function hasMultOrXMultJoker(owned:readonly {catalogId:string}[]):boolean {

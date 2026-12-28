@@ -1196,10 +1196,40 @@ export function pickDeterministicPack(visible, options = {}) {
   if (firstSet === 'TAROT' || firstSet === 'SPECTRAL') {
     const findKey = key => packCards.findIndex(c => c.key === key && !c.state?.hidden);
     let idx;
+    // POL-06: Shared Death helper — Balatro converts LEFT selected card into RIGHT selected card (left.idx < right.idx).
+    // Hand is sorted descending by rank, so rank-only gain rarely fires; prioritize copying high-mod cards
+    // (Glass/Steel/Red or Blue Seal/Edition) sitting to the right of a plain card, as well as strict rank upgrades.
+    const pickBestDeathPair = () => {
+      if (handRanked.length < 2) return null;
+      let bestPair = null, bestGain = 5;
+      for (let i = 0; i < handRanked.length; i++) {
+        const left = handRanked[i];
+        if (!left.plain) continue;
+        const leftVal = left.rank + left.modScore;
+        for (let j = i + 1; j < handRanked.length; j++) {
+          const right = handRanked[j];
+          if (right.idx <= left.idx) continue;
+          const modGain = right.modScore - left.modScore;
+          const totalGain = (right.rank + right.modScore) - leftVal;
+          // If right card has a strong real modifier (Steel/Glass/Seal/Edition), cloning it onto a plain card
+          // is strongly positive even when right.rank < left.rank (Balatro's descending hand sort).
+          const effectiveGain = modGain >= 25 ? Math.max(totalGain, modGain - 10) : totalGain;
+          if (effectiveGain > bestGain) {
+            bestGain = effectiveGain;
+            bestPair = [left.idx, right.idx];
+          }
+        }
+      }
+      return bestPair;
+    };
+
     if (hasRedCard) {
       const moneyNow = visible.money ?? 10;
       const sellSum = (visible.jokers?.cards ?? []).reduce((s, j) => s + Number(j?.cost?.sell ?? 4), 0);
       const ownsStencil = hasActiveVisibleJoker(visible, 'j_stencil', 'stencil');
+      const anteNow = Number(visible.ante_num ?? 1);
+      const ownsCoreXMult = (visible.jokers?.cards ?? []).some(j =>
+        j && !j.state?.hidden && !j.state?.debuff && BUFFOON_TOP_XMULT_KEYS.has(String(j.key ?? '')));
       if ((idx = findKey('c_soul')) >= 0 && jokersCount < jokerLimit) {
         return { method: 'pack', params: { card: idx }, reason: 'Sweep Spectral: The Soul.' };
       }
@@ -1224,23 +1254,8 @@ export function pickDeterministicPack(visible, options = {}) {
           return { method: 'pack', params: { card: idx, targets: [bestMod.idx] }, reason: 'Sweep Spectral: Cryptid.' };
         }
       }
-      if ((idx = findKey('c_death')) >= 0 && handRanked.length >= 2) {
-        // In Balatro 1.0.1o, Death converts the LEFTmost selected hand card into the RIGHTmost selected hand card.
-        let bestPair = null, bestGain = 5;
-        for (let i = 0; i < handRanked.length; i++) {
-          const left = handRanked[i];
-          if (!left.plain) continue;
-          const leftVal = left.rank + left.modScore;
-          for (let j = i + 1; j < handRanked.length; j++) {
-            const right = handRanked[j];
-            if (right.idx <= left.idx) continue;
-            const gain = (right.rank + right.modScore) - leftVal;
-            if (gain > bestGain) {
-              bestGain = gain;
-              bestPair = [left.idx, right.idx];
-            }
-          }
-        }
+      if ((idx = findKey('c_death')) >= 0) {
+        const bestPair = pickBestDeathPair();
         if (bestPair) {
           return { method: 'pack', params: { card: idx, targets: bestPair }, reason: 'Sweep Arcana: Death.' };
         }
@@ -1249,14 +1264,15 @@ export function pickDeterministicPack(visible, options = {}) {
         return { method: 'pack', params: { card: idx, targets: lowPlain.slice(0, 2).map(x => x.idx) }, reason: 'Sweep Arcana: The Hanged Man.' };
       }
       if ((idx = findKey('c_chariot')) >= 0 && lowPlain.length >= 1
-        && hasActiveVisibleJoker(visible, 'j_steel_joker', 'steel_joker', 'j_mime', 'mime', 'j_baron', 'baron')) {
+        && (hasActiveVisibleJoker(visible, 'j_steel_joker', 'steel_joker', 'j_mime', 'mime', 'j_baron', 'baron')
+          || (anteNow >= 5 && !ownsCoreXMult))) {
         return { method: 'pack', params: { card: idx, targets: [lowPlain[0].idx] }, reason: 'Sweep Arcana: The Chariot (Steel).' };
       }
       if ((idx = findKey('c_justice')) >= 0 && highPlain.length >= 1
-        && hasActiveVisibleJoker(visible, 'j_glass', 'glass')) {
+        && (hasActiveVisibleJoker(visible, 'j_glass', 'glass') || (anteNow >= 5 && !ownsCoreXMult))) {
         return { method: 'pack', params: { card: idx, targets: [highPlain[0].idx] }, reason: 'Sweep Arcana: Justice (Glass).' };
       }
-      if ((idx = findKey('c_judgement')) >= 0 && !ownsStencil && Number(visible.ante_num ?? 1) <= 2 && (jokerLimit - jokersCount) >= 2) {
+      if ((idx = findKey('c_judgement')) >= 0 && !ownsStencil && anteNow <= 2 && (jokerLimit - jokersCount) >= 2) {
         return { method: 'pack', params: { card: idx }, reason: 'Sweep Arcana: Judgement.' };
       }
       return { method: 'pack', params: { skip: true }, reason: 'Sweep Arcana/Spectral (Red Card): sin Tarot/Espectral de alto impacto, omitir (+3 Mult).' };
@@ -1270,6 +1286,10 @@ export function pickDeterministicPack(visible, options = {}) {
     if ((idx = findKey('c_medium')) >= 0 && lowPlain.length >= 1) return { method: 'pack', params: { card: idx, targets: [lowPlain[0].idx] }, reason: 'Sweep Spectral: Purple Seal.' };
     if ((idx = findKey('c_talisman')) >= 0 && highPlain.length >= 1) return { method: 'pack', params: { card: idx, targets: [highPlain[0].idx] }, reason: 'Sweep Spectral: Gold Seal.' };
     if ((idx = findKey('c_aura')) >= 0 && highPlain.length >= 1) return { method: 'pack', params: { card: idx, targets: [highPlain[0].idx] }, reason: 'Sweep Spectral: Aura.' };
+    if ((idx = findKey('c_death')) >= 0) {
+      const bestPair = pickBestDeathPair();
+      if (bestPair) return { method: 'pack', params: { card: idx, targets: bestPair }, reason: 'Sweep Arcana: Death.' };
+    }
     if ((idx = findKey('c_chariot')) >= 0 && lowPlain.length >= 1) return { method: 'pack', params: { card: idx, targets: [lowPlain[0].idx] }, reason: 'Sweep Arcana: The Chariot (Steel).' };
     if ((idx = findKey('c_justice')) >= 0 && highPlain.length >= 1) return { method: 'pack', params: { card: idx, targets: [highPlain[0].idx] }, reason: 'Sweep Arcana: Justice (Glass).' };
     if ((idx = findKey('c_empress')) >= 0 && highPlain.length >= 1) return { method: 'pack', params: { card: idx, targets: highPlain.slice(0, 2).map(x => x.idx) }, reason: 'Sweep Arcana: The Empress.' };
@@ -1656,8 +1676,8 @@ async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stake, outD
 
       const exitShopToBlind = async reason => {
         // BalatroBot rearrange.lua accepts SHOP/SELECTING_HAND (not BLIND_SELECT),
-        // so move Ceremonial Dagger strictly rightmost and clear Blueprint/Brainstorm copies before next_round.
-        const preBlind = planPreBlindJokerOrder(vis);
+        // so order Ceremonial Dagger safely (feeding expendable fodder when >=4 jokers, otherwise rightmost).
+        const preBlind = planPreBlindJokerOrder(vis, { allowFeed: true });
         if (preBlind) {
           await execStep(preBlind, 'joker_order');
           hands.reorders++;

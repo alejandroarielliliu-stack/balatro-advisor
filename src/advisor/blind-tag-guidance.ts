@@ -195,7 +195,19 @@ export function decideConfiguredSkipTag(state:GameStateV02,blind:BlindInfo|null,
    }
    return {...play('Tu puntuación alcanza para el jefe. Juega para conservar el cobro y la tienda.'),...(boss.estimate?{bossEstimate:boss.estimate}:{})};
   }
-  case 'tag_voucher':
+  case 'tag_voucher': {
+   // POL-05: On Big Blind (last shop before Boss), never skip for a random Voucher if score is already known insufficient for the Boss.
+   if(blind?.kind==='big'){
+    const boss=assessBossScore(state,evaluate);
+    if(boss.status==='insufficient'){
+     return {
+      ...play('Te falta puntuación para el jefe; conserva esta tienda pre-jefe en lugar de saltar por un vale.'),
+      ...(boss.estimate?{bossEstimate:boss.estimate}:{})
+     };
+    }
+   }
+   return assessSkipBudget(state,tag.id);
+  }
   case 'tag_d_six':
    return assessSkipBudget(state,tag.id);
   case 'tag_orbital': {
@@ -207,6 +219,19 @@ export function decideConfiguredSkipTag(state:GameStateV02,blind:BlindInfo|null,
   }
   case 'tag_boss': {
    const matchup=assessBossMatchup(state,evaluate);
+   if(matchup.harmful===true&&blind?.kind==='big'&&blind.ante>=6){
+    const bossId=value(value(state.observed.visibleBoss)?.bossId);
+    const maneuverableBoss=bossId==='the_eye'||bossId==='the_hook'||bossId==='the_water'||bossId==='the_manacle';
+    if(maneuverableBoss){
+     const boss=assessBossScore(state,evaluate);
+     if(boss.status==='insufficient'&&boss.estimate?.status==='estimated'&&boss.estimate.estimatedPoints<boss.estimate.target*0.45){
+      return {
+       ...play('Aunque el jefe incomoda, te falta más de la mitad de la meta: conserva la tienda pre-jefe en lugar de gastar el salto en Boss Tag.'),
+       bossEstimate:boss.estimate,
+      };
+     }
+    }
+   }
    return {skip:matchup.harmful===true,reason:matchup.reason};
   }
   case 'tag_negative': {

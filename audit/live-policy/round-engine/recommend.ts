@@ -32,11 +32,13 @@ import {
   effectiveDrawCount,
   effectiveKnownJokers,
   enumerateLegalVisibleSelections,
+  matchesSuit,
   maxSelectionSize,
   usesUnorderedJokerBelief,
 } from './legal-actions.ts';
 import { createRoundScorer, estimateTargetHandScore, scoreMouthHighCardRepeatable } from './scorer.ts';
 import type { ScoredPlayRow } from './scorer.ts';
+import { projectDiscardTransition } from './transitions.ts';
 
 interface PlayFillerStats {
   readonly breaksHalf: number;
@@ -593,15 +595,198 @@ export function recommendRoundActionWithTelemetry(input: RoundInput): {
     };
   }
 
+function mostPlayedHandIds(input: RoundInput): ReadonlySet<HandId> {
+  let maxPlayed = 0;
+  for (const stat of Object.values(input.hands)) {
+    if (stat && stat.playedRun > maxPlayed) maxPlayed = stat.playedRun;
+  }
+  const set = new Set<HandId>();
+  if (maxPlayed <= 0) return set;
+  for (const [id, stat] of Object.entries(input.hands) as [HandId, { playedRun: number }][]) {
+    if (stat.playedRun === maxPlayed) set.add(id);
+  }
+  return set;
+}
+
+function hasActiveObelisk(input: RoundInput, active: ReadonlySet<string>): boolean {
+  if (!active.has('obelisk')) return false;
+  const known = effectiveKnownJokers(input);
+  for (const j of known) {
+    if (j.catalogId === 'obelisk' && !j.debuffed) {
+      const x100 = typeof j.counters.x100 === 'number' ? j.counters.x100 : 100;
+      if (x100 > 100) return true;
+    }
+  }
+  // Even at X1.0, once a primary hand has >= 2 plays, avoid resetting the Obelisk streak if a safe alternative exists.
+  return Object.values(input.hands).some(h => h && h.playedRun >= 2);
+}
+
+/** POL-01: Strictly safe, H1-clean farming discard when we already hold a guaranteed finish or on-pace play.
+ * Never discards any card used by `targetPlay`, never hurts Green Joker / Ramen / Delayed Gratification,
+ * and re-verifies with `createRoundScorer` that `targetPlay` still meets `minRequiredScore` after the discard. */
+function selectSafeFarmingDiscard(
+  input: RoundInput,
+  targetPlay: ScoredPlayRow,
+  stageB: StageBAnalysis,
+  active: ReadonlySet<string>,
+  minRequiredScore: number,
+  hiddenIndices: readonly number[],
+  limit: number,
+): { readonly indices: readonly number[]; readonly label: string } | null {
+  if (!canDiscard(input)) return null;
+  if (hiddenIndices.length > 0) return null;
+  if (input.blind.bossId === 'the_hook') return null;
+  if (active.has('green_joker') || active.has('ramen') || active.has('delayed_grat')) return null;
+
+  const known = effectiveKnownJokers(input);
+  const hasSmeared = active.has('smeared');
+  const tradingActive = active.has('trading') && input.discardsUsed === 0;
+  const mailRanks = new Set<string>();
+  const castleSuits = new Set<import('./contract.ts').Suit>();
+  for (const j of known) {
+    if (j.debuffed) continue;
+    if (j.catalogId === 'mail' && j.targetRank !== null) mailRanks.add(j.targetRank);
+    if (j.catalogId === 'castle' && j.targetSuit !== null) castleSuits.add(j.targetSuit);
+  }
+  const canFarmPurple = input.freeConsumableSlots > 0;
+  if (!tradingActive && mailRanks.size === 0 && castleSuits.size === 0 && !canFarmPurple) return null;
+
+  const targetSet = new Set<number>(targetPlay.indices);
+  const isExpendableForFarm = (idx: number, allowPurple = false): boolean => {
+    if (targetSet.has(idx)) return false;
+    const hc = input.hand[idx];
+    if (!hc || hc.visibility !== 'visible') return false;
+    if (allowPurple && !hc.debuffed && hc.card.seal === 'purple') return true;
+    const cv = stageB.byIndex.get(idx);
+    if (!cv) return false;
+    if (cv.protectFromPlainFiller || cv.endOfRoundResource || cv.heldTriggerActive) return false;
+    if (hc.card.seal !== 'none' || hc.card.edition !== 'base') return false;
+    if (hc.card.enhancement === 'steel' || hc.card.enhancement === 'gold' || hc.card.enhancement === 'glass') return false;
+    return true;
+  };
+
+  const candidates: { readonly indices: number[]; readonly label: string }[] = [];
+
+  // 1. Trading Card (first discard of round, exact 1 card -> +$3 + deck thinning).
+  if (tradingActive) {
+    const plainList: { idx: number; score: number }[] = [];
+    for (let i = 0; i < input.hand.length; i++) {
+      if (!isExpendableForFarm(i, false)) continue;
+      const hc = input.hand[i]!;
+      if (hc.visibility !== 'visible') continue;
+      if (hc.card.enhancement !== 'none') continue;
+      const cv = stageB.byIndex.get(i);
+      plainList.push({ idx: i, score: (cv?.modifierTier ?? 0) * 100 + (cv?.baseChips ?? 0) });
+    }
+    plainList.sort((a, b) => a.score - b.score || a.idx - b.idx);
+    if (plainList.length > 0) {
+      candidates.push({ indices: [plainList[0]!.idx], label: 'Trading Card (+$3 y adelgaza mazo)' });
+    }
+  }
+
+  // 2. Mail-In Rebate (+$5 per matching rank discarded).
+  if (mailRanks.size > 0) {
+    const mailIdx: number[] = [];
+    for (let i = 0; i < input.hand.length; i++) {
+      if (!isExpendableForFarm(i, true)) continue;
+      const hc = input.hand[i]!;
+      if (hc.visibility === 'visible' && !hc.debuffed && hc.card.enhancement !== 'stone' && mailRanks.has(hc.card.rank)) {
+        mailIdx.push(i);
+      }
+    }
+    if (mailIdx.length > 0) {
+      candidates.push({ indices: mailIdx.slice(0, limit), label: `Mail-In Rebate (+$${5 * Math.min(limit, mailIdx.length)})` });
+    }
+  }
+
+  // 3. Purple Seal (free Tarot with open consumable slot).
+  if (canFarmPurple) {
+    const purpleIdx: number[] = [];
+    for (let i = 0; i < input.hand.length; i++) {
+      if (targetSet.has(i)) continue;
+      const hc = input.hand[i];
+      if (hc?.visibility === 'visible' && !hc.debuffed && hc.card.seal === 'purple') {
+        purpleIdx.push(i);
+      }
+    }
+    if (purpleIdx.length > 0) {
+      const cap = Math.min(limit, Math.max(1, input.freeConsumableSlots));
+      candidates.push({ indices: purpleIdx.slice(0, cap), label: 'Sello Púrpura (Tarot gratis)' });
+    }
+  }
+
+  // 4. Castle (+3 chips per matching suit discarded).
+  if (castleSuits.size > 0 && input.deck.remainingCount > 0) {
+    const castleIdx: number[] = [];
+    for (let i = 0; i < input.hand.length; i++) {
+      if (!isExpendableForFarm(i, true)) continue;
+      const hc = input.hand[i]!;
+      if (hc.visibility === 'visible' && !hc.debuffed) {
+        for (const s of castleSuits) {
+          if (matchesSuit(hc.card, s, hasSmeared)) {
+            castleIdx.push(i);
+            break;
+          }
+        }
+      }
+    }
+    if (castleIdx.length > 0) {
+      candidates.push({ indices: castleIdx.slice(0, limit), label: `Castle (+${3 * Math.min(limit, castleIdx.length)} fichas)` });
+    }
+  }
+
+  for (const cand of candidates) {
+    const transition = projectDiscardTransition(input, cand.indices);
+    if (transition.delta.permanentLossRank > 0) continue;
+    const discardSet = new Set<number>(cand.indices);
+    const indexMap = new Map<number, number>();
+    let nextPos = 0;
+    for (let orig = 0; orig < input.hand.length; orig++) {
+      if (discardSet.has(orig)) continue;
+      indexMap.set(orig, nextPos++);
+    }
+    const mappedPlay = targetPlay.indices
+      .map(i => indexMap.get(i))
+      .filter((x): x is number => x !== undefined);
+    if (mappedPlay.length !== targetPlay.indices.length) continue;
+
+    const nextScorer = createRoundScorer(transition.nextInput);
+    const hiddenPad = transition.unknownWholeHandSensitive ? transition.delta.drawnCount : 0;
+    const reRow = nextScorer.evaluateSelection(mappedPlay, 0, { hiddenHeldPad: hiddenPad });
+    if (!reRow || !reRow.allowed) continue;
+    // Also reject if unknown whole-hand sensitivity (Blackboard / Raised Fist) could break the preserved finish.
+    if (transition.unknownWholeHandSensitive && reRow.score < minRequiredScore) continue;
+    if (reRow.score >= minRequiredScore) {
+      return cand;
+    }
+  }
+  return null;
+}
+
   // Stage C Step 1: Guaranteed finish (`exact` or `floor` covering `scoreRemaining`).
   const hasSpace = active.has('space');
+  const hasRideTheBus = active.has('ride_the_bus') && !active.has('pareidolia');
+  const obeliskGuard = hasActiveObelisk(valid, active);
+  const obeliskMostPlayed = obeliskGuard ? mostPlayedHandIds(valid) : new Set<HandId>();
+  const hasSquare = active.has('square') && boss !== 'the_tooth' && !active.has('half_joker');
+  const hasVampire = active.has('vampire');
+
   const guaranteedFinishes = allowedRows
     .filter(r => (r.scoreKind === 'exact' || r.scoreKind === 'floor') && r.score >= scoreRemaining)
     .sort((a, b) => {
+      // POL-01: Never reset Ride the Bus or Obelisk on a guaranteed finish when a safe finish exists.
+      if (hasRideTheBus && a.triggersFace !== b.triggersFace) return a.triggersFace ? 1 : -1;
+      if (obeliskGuard) {
+        const ra = obeliskMostPlayed.has(a.handId) ? 1 : 0;
+        const rb = obeliskMostPlayed.has(b.handId) ? 1 : 0;
+        if (ra !== rb) return ra - rb;
+      }
       if (b.heldBlueSeals !== a.heldBlueSeals) return b.heldBlueSeals - a.heldBlueSeals;
       if (b.heldGoldCards !== a.heldGoldCards) return b.heldGoldCards - a.heldGoldCards;
       if (a.playedGlass !== b.playedGlass) return a.playedGlass - b.playedGlass;
       if (b.moneyDelta !== a.moneyDelta) return b.moneyDelta - a.moneyDelta;
+      if (hasVampire && b.scoredEnhancedCount !== a.scoredEnhancedCount) return b.scoredEnhancedCount - a.scoredEnhancedCount;
+      if (hasSquare && a.triggersSquare !== b.triggersSquare) return a.triggersSquare ? -1 : 1;
       const spaceA = hasSpace ? valid.hands[a.handId].playedRun : 0;
       const spaceB = hasSpace ? valid.hands[b.handId].playedRun : 0;
       if (spaceB !== spaceA) return spaceB - spaceA;
@@ -612,6 +797,57 @@ export function recommendRoundActionWithTelemetry(input: RoundInput): {
 
   const guaranteed = guaranteedFinishes[0] ?? null;
   if (guaranteed) {
+    // POL-01: Take strictly safe, non-destructive farming discard (Trading Card / Mail / Purple Seal / Castle)
+    // before closing out the blind when our guaranteed finish remains 100% preserved.
+    const farmDiscard = selectSafeFarmingDiscard(valid, guaranteed, stageB, active, scoreRemaining, hiddenIndices, limit);
+    if (farmDiscard) {
+      const primary = explainDiscardResourceSaved(
+        `Granjeo seguro antes del cierre (${farmDiscard.label}): conserva mano ganadora garantizada (${formatPointsEs(guaranteed.score)} >= ${formatPointsEs(scoreRemaining)}).`,
+        farmDiscard.indices,
+        activeResourceJokerIndices(valid),
+      );
+      const decision: RoundDecision = {
+        schemaVersion: 1,
+        action: 'discard',
+        cardIndices: [...farmDiscard.indices],
+        bestVisiblePlay: toBestVisiblePlay(guaranteed),
+        projection: {
+          scoreRemaining,
+          pace,
+          immediateScore: null,
+          immediateMargin: null,
+          projectedRoundScore: null,
+          projectedRoundMargin: null,
+          survivalProbability: null,
+          samples: 0,
+        },
+        primaryReason: primary,
+        secondaryReasons: [],
+        evaluation: evaluationMode,
+        needsReview: false,
+        limitations,
+      };
+      return {
+        decision,
+        telemetry: {
+          rootEnumerated: rootEnum.selections.length,
+          rootRows: rows.length,
+          rootEfhiiiCount,
+          rootFallbackCount,
+          rootBossDisallowedCount,
+          stageBEvaluations: 0,
+          stageCReevaluations: 1,
+          discardCandidatesEvaluated: 1,
+          truncated: rootEnum.truncated,
+          scoreHandCalls: 0,
+          chosenChips: guaranteed.chips,
+          chosenMult: guaranteed.mult,
+          chosenMoneyDelta: guaranteed.moneyDelta,
+          chosenEngine: guaranteed.engine,
+          reviewReason: null,
+        },
+      };
+    }
     const jokerCredits = scoringCreditJokerIndices(guaranteed, stageB);
     const secondary: RoundReason[] = [];
     if (guaranteed.heldBlueSeals > 0 || guaranteed.heldGoldCards > 0) {
@@ -717,11 +953,19 @@ export function recommendRoundActionWithTelemetry(input: RoundInput): {
   const estimatedFinishes = rankedPlays
     .filter(r => r.score >= scoreRemaining)
     .sort((a, b) => {
+      if (hasRideTheBus && a.triggersFace !== b.triggersFace) return a.triggersFace ? 1 : -1;
+      if (obeliskGuard) {
+        const ra = obeliskMostPlayed.has(a.handId) ? 1 : 0;
+        const rb = obeliskMostPlayed.has(b.handId) ? 1 : 0;
+        if (ra !== rb) return ra - rb;
+      }
       if (b.score !== a.score) return b.score - a.score;
       if (b.heldBlueSeals !== a.heldBlueSeals) return b.heldBlueSeals - a.heldBlueSeals;
       if (b.heldGoldCards !== a.heldGoldCards) return b.heldGoldCards - a.heldGoldCards;
       if (a.playedGlass !== b.playedGlass) return a.playedGlass - b.playedGlass;
       if (b.moneyDelta !== a.moneyDelta) return b.moneyDelta - a.moneyDelta;
+      if (hasVampire && b.scoredEnhancedCount !== a.scoredEnhancedCount) return b.scoredEnhancedCount - a.scoredEnhancedCount;
+      if (hasSquare && a.triggersSquare !== b.triggersSquare) return a.triggersSquare ? -1 : 1;
       if (a.indices.length !== b.indices.length) return a.indices.length - b.indices.length;
       return compareIndexArrays(a.indices, b.indices);
     });
@@ -736,11 +980,43 @@ export function recommendRoundActionWithTelemetry(input: RoundInput): {
     ? mouthOpeningPool(rankedPlays, pace, isFragileMouthHighCardRow)
     : rankedPlays;
   const mouthBest = mouthPool[0] ?? rankedPlays[0]!;
-  const hasRideTheBus = active.has('ride_the_bus') && !active.has('pareidolia');
   const bestNonFace = (!estimatedFinish && hasRideTheBus)
     ? mouthPool.find(r => !r.triggersFace && r.score >= mouthBest.score * 0.65) ?? null
     : null;
-  const chosen = estimatedFinish ?? bestNonFace ?? mouthBest;
+  const baseChosen = estimatedFinish ?? bestNonFace ?? mouthBest;
+  // POL-01: Obelisk protection — avoid resetting Obelisk when a non-most-played hand stays on pace or >= 65% of baseChosen.
+  const bestNonObeliskReset = (!estimatedFinish && obeliskGuard && obeliskMostPlayed.has(baseChosen.handId))
+    ? mouthPool.find(r =>
+        !obeliskMostPlayed.has(r.handId)
+        && (!hasRideTheBus || !r.triggersFace)
+        && (r.score * valid.handsLeft >= scoreRemaining || r.score >= baseChosen.score * 0.65)) ?? null
+    : null;
+  let chosen = bestNonObeliskReset ?? baseChosen;
+
+  // POL-01: Safe farming upgrade while on pace (Square Joker 4-card play, Vampire enhanced scoring cards).
+  if (!estimatedFinish && chosen.score * valid.handsLeft >= scoreRemaining) {
+    const safeFarmPred = (r: ScoredPlayRow): boolean =>
+      r.score * valid.handsLeft >= scoreRemaining
+      && r.score >= chosen.score * 0.85
+      && (!hasRideTheBus || !r.triggersFace)
+      && (!obeliskGuard || !obeliskMostPlayed.has(r.handId))
+      && r.heldBlueSeals >= chosen.heldBlueSeals
+      && r.heldGoldCards >= chosen.heldGoldCards
+      && r.playedGlass <= chosen.playedGlass
+      && getFillerStats(r).wastedValuable <= getFillerStats(chosen).wastedValuable;
+    if (hasVampire) {
+      const bestVamp = mouthPool
+        .filter(r => r.scoredEnhancedCount > chosen.scoredEnhancedCount && safeFarmPred(r))
+        .sort((a, b) => (b.scoredEnhancedCount - a.scoredEnhancedCount) || (b.score - a.score))[0];
+      if (bestVamp) chosen = bestVamp;
+    }
+    if (hasSquare && !chosen.triggersSquare && valid.handsLeft >= 2) {
+      const bestSq = mouthPool
+        .filter(r => r.triggersSquare && safeFarmPred(r) && (!hasVampire || r.scoredEnhancedCount >= chosen.scoredEnhancedCount))
+        .sort((a, b) => b.score - a.score)[0];
+      if (bestSq) chosen = bestSq;
+    }
+  }
 
   // Stage C Step 3: Exact pace check (NO weak < need * 0.65 branch!).
   // On The Mouth opening (handsUsed === 0), prevent volatile-boosted High Card from short-circuiting onPace
@@ -828,6 +1104,57 @@ export function recommendRoundActionWithTelemetry(input: RoundInput): {
   };
 
   if (onPace) {
+    // POL-01: Safe farming discard (Trading Card / Mail-In Rebate / Purple Seal / Castle) when on pace
+    // and the preserved play remains cleanly on pace after discarding disjoint expendable cards.
+    const farmDiscard = selectSafeFarmingDiscard(valid, chosen, stageB, active, pace, hiddenIndices, limit);
+    if (farmDiscard) {
+      const primary = explainDiscardResourceSaved(
+        `Granjeo seguro en ritmo (${farmDiscard.label}): conserva jugada en cuota (${formatPointsEs(chosen.score)} >= ${formatPointsEs(pace)}).`,
+        farmDiscard.indices,
+        activeResourceJokerIndices(valid),
+      );
+      const decision: RoundDecision = {
+        schemaVersion: 1,
+        action: 'discard',
+        cardIndices: [...farmDiscard.indices],
+        bestVisiblePlay: toBestVisiblePlay(chosen),
+        projection: {
+          scoreRemaining,
+          pace,
+          immediateScore: null,
+          immediateMargin: null,
+          projectedRoundScore: null,
+          projectedRoundMargin: null,
+          survivalProbability: null,
+          samples: 0,
+        },
+        primaryReason: primary,
+        secondaryReasons: [],
+        evaluation: evaluationMode,
+        needsReview: false,
+        limitations,
+      };
+      return {
+        decision,
+        telemetry: {
+          rootEnumerated: rootEnum.selections.length,
+          rootRows: rows.length,
+          rootEfhiiiCount,
+          rootFallbackCount,
+          rootBossDisallowedCount,
+          stageBEvaluations: 0,
+          stageCReevaluations: 1,
+          discardCandidatesEvaluated: 1,
+          truncated: rootEnum.truncated,
+          scoreHandCalls: 0,
+          chosenChips: chosen.chips,
+          chosenMult: chosen.mult,
+          chosenMoneyDelta: chosen.moneyDelta,
+          chosenEngine: chosen.engine,
+          reviewReason: null,
+        },
+      };
+    }
     const jokerCredits = scoringCreditJokerIndices(chosen, stageB);
     const primary = explainOnPace(chosen.handId, chosen.score, pace, chosen.indices, jokerCredits);
     const secondary: RoundReason[] = [];

@@ -40,6 +40,7 @@ export interface ScoredPlayRow {
   readonly breaksHalf: boolean;
   readonly triggersSquare: boolean;
   readonly triggersFace: boolean;
+  readonly scoredEnhancedCount: number;
   readonly playedGlass: number;
   readonly heldBlueSeals: number;
   readonly heldGoldCards: number;
@@ -1362,11 +1363,15 @@ export function createRoundScorer(
     const fillerIndices = indices.filter(i => !scoringSet.has(i));
     let playedGlass = 0;
     let triggersFace = false;
+    let scoredEnhancedCount = 0;
     for (const i of indices) {
       const hc = input.hand[i];
       if (!hc || hc.visibility !== 'visible') continue;
       if (hc.card.enhancement === 'glass') playedGlass++;
-      if (scoringSet.has(i) && !hc.debuffed && isFaceCard(hc.card, hasPareidolia)) triggersFace = true;
+      if (scoringSet.has(i) && !hc.debuffed) {
+        if (isFaceCard(hc.card, hasPareidolia)) triggersFace = true;
+        if (hc.card.enhancement !== 'none') scoredEnhancedCount++;
+      }
     }
 
     let heldBlueSeals = 0;
@@ -1401,6 +1406,7 @@ export function createRoundScorer(
       breaksHalf: hasHalf && indices.length > 3,
       triggersSquare: hasSquare && indices.length === 4,
       triggersFace,
+      scoredEnhancedCount,
       playedGlass,
       heldBlueSeals,
       heldGoldCards,

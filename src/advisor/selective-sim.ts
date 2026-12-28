@@ -502,13 +502,18 @@ export function runSelectiveShopSimulation(
  const skippedCandidates:SkippedSimCandidate[]=[];
  let budgetExhausted=false;
 
+ const cashScalerOwned=ownsCashScalingJoker(state);
  const deterministicAll=[];
  for(const item of initial.ranked){
   const act=item.candidate.action;
   if(act.kind==='hold')continue;
   if(act.revealsHiddenInfo){
-   skippedCandidates.push({actionId:act.actionId,kind:act.kind,reason:'reveal'});
-   continue;
+   // POL-02: When owning Bull/Bootstraps, spending money on reroll/open_pack directly reduces
+   // deterministic scoring (chips/mult) on the upcoming blind — simulate its projected cash drop instead of inheriting hold.
+   if(!(cashScalerOwned&&act.price>0&&(act.kind==='reroll'||act.kind==='open_pack'))){
+    skippedCandidates.push({actionId:act.actionId,kind:act.kind,reason:'reveal'});
+    continue;
+   }
   }
   if(nextBlindScenario&&isAnteChangingVoucherAction(act)){
    skippedCandidates.push({actionId:act.actionId,kind:act.kind,reason:'scenario_change'});

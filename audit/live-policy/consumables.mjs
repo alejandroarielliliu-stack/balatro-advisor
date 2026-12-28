@@ -25,6 +25,7 @@ const SCORING_PLAYED_TAROTS = [
   { key: 'c_heirophant', targetEnh: 'BONUS', strength: PLAYED_ENH_STRENGTH.BONUS, maxCards: 2, label: 'The Hierophant (+30 Chips)' },
   { key: 'c_hierophant', targetEnh: 'BONUS', strength: PLAYED_ENH_STRENGTH.BONUS, maxCards: 2, label: 'The Hierophant (+30 Chips)' },
   { key: 'c_magician', targetEnh: 'LUCKY', strength: PLAYED_ENH_STRENGTH.LUCKY, maxCards: 2, label: 'The Magician (Lucky)' },
+  { key: 'c_lovers', targetEnh: 'WILD', strength: PLAYED_ENH_STRENGTH.WILD, maxCards: 1, label: 'The Lovers (Wild)' },
 ];
 
 const NEVER_OVERWRITE_PLAYED = new Set(['GLASS', 'STEEL', 'STONE', 'GOLD']);
@@ -188,19 +189,19 @@ export function planInRoundScoringConsumable(visible, handDecision) {
     ? handDecision.need
     : Math.max(0, (activeBlind?.score ?? 0) - (visible.round?.chips ?? 0));
   const bestScore = handDecision.best.score ?? 0;
-  if (need <= 0 || bestScore >= need) return null;
 
   const handsLeft = Math.max(1, visible.round?.hands_left ?? 1);
-  const pace = need / handsLeft;
+  const pace = need > 0 ? need / handsLeft : 0;
   const boss = activeBossName(visible);
-  const pressured = bestScore < pace || boss === 'The Needle' || handsLeft <= 2;
-  if (!pressured) return null;
-
-  const playedIndices = Array.isArray(handDecision.params?.cards) ? handDecision.params.cards : [];
-  const playedSet = new Set(playedIndices);
   const activeJokerKeys = new Set((visible.jokers?.cards ?? [])
     .filter(j => !isHidden(j) && !isDebuffed(j))
     .map(j => j.key));
+  const ownsVampire = activeJokerKeys.has('j_vampire');
+  const pressured = need > 0 && bestScore < need && (bestScore < pace || boss === 'The Needle' || handsLeft <= 2);
+  if (!pressured && !ownsVampire) return null;
+
+  const playedIndices = Array.isArray(handDecision.params?.cards) ? handDecision.params.cards : [];
+  const playedSet = new Set(playedIndices);
 
   // Resolve 0-based indices of visible, non-debuffed scoring cards in the chosen play.
   const scoringIndices = [...new Set(
@@ -274,7 +275,29 @@ export function planInRoundScoringConsumable(visible, handDecision) {
     };
   };
 
-  // Priority: multiplicative first (Justice x2, Chariot x1.5), then flat scoring (Empress, Hierophant, Magician).
+  // Priority: when pressured, multiplicative first (Justice x2, Chariot x1.5), then flat scoring;
+  // when not pressured (Vampire feeding only), spend flat enhancement tarots on plain scoring cards so Vampire drains them.
+  if (!pressured && ownsVampire) {
+    for (const spec of SCORING_PLAYED_TAROTS.slice(1)) {
+      const consIdx = findConsIndex(spec.key);
+      if (consIdx < 0 || !scoringIndices.length) continue;
+      const eligible = scoringIndices
+        .map(i => ({ i, card: handCards[i], enh: normModifier(handCards[i].modifier?.enhancement) }))
+        .filter(({ enh }) => enh === 'NONE' || enh === 'BASE')
+        .slice(0, spec.maxCards)
+        .map(x => x.i)
+        .sort((a, b) => a - b);
+      if (eligible.length) {
+        return {
+          method: 'use',
+          params: { consumable: consIdx, cards: eligible },
+          reason: `Uso en ciega de ${spec.label} para alimentar a Vampire sobre cartas puntuables [${eligible.join(',')}].`,
+        };
+      }
+    }
+    return null;
+  }
+
   return pickPlayedTarot(SCORING_PLAYED_TAROTS[0])
     ?? pickChariot()
     ?? pickPlayedTarot(SCORING_PLAYED_TAROTS[1])

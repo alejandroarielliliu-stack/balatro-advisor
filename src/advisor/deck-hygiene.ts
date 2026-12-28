@@ -11,6 +11,7 @@ const conflicts=[["ride_the_bus","photograph"],["mystic_summit","ramen"]] as con
 export type ShopHygieneVetoReason=
  |"sell_stencil"
  |"late_seed_money"
+ |"late_money_tree"
  |"swap_scoring_for_inactive_stencil";
 
 export type ShopHygieneCostReason=
@@ -52,6 +53,7 @@ export function shopDeckHygiene(state:GameStateV02){
   const sold=canonical(c.soldJokerCatalogId??"");
   if(sold==="stencil")return "sell_stencil";
   if(ante>=6&&c.action.kind==="buy_voucher"&&c.action.metadata.catalogId==="v_seed_money")return "late_seed_money";
+  if(ante>=6&&c.action.kind==="buy_voucher"&&c.action.metadata.catalogId==="v_money_tree")return "late_money_tree";
   const bought=canonical(c.boughtJokerCatalogId??"");
   if(c.action.kind!=="swap_joker"||!scoringIds.has(c.action.sellInstanceId??""))return null;
   const roster=value(c.projectedState.observed.jokers)??[];
