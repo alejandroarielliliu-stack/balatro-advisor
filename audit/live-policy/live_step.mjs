@@ -305,15 +305,17 @@ async function applyOne(rpc, log, tracker, visible, decision, origin, roundBelie
     raw = await rpc(decision.method, decision.params ?? {}, rpcOpts);
   } catch (error) {
     if (decision.method === 'pack' && error?.name === 'TimeoutError') {
+      const beforePackSig = (visible.pack?.cards ?? []).map(c => c.id ?? c.key).join(',');
       await sleep(300);
       raw = await rpc('gamestate');
-      if (raw?.state === 'SMODS_BOOSTER_OPENED') throw error;
+      const afterPackSig = (raw?.pack?.cards ?? []).map(c => c.id ?? c.key).join(',');
+      if (raw?.state === 'SMODS_BOOSTER_OPENED' && afterPackSig === beforePackSig) throw error;
     } else {
       if (/^Error: \w+: .* \(-\d+\)$/.test(String(error))) log.write({ type: 'rejected', id, error: String(error) });
       throw error;
     }
   }
-  const needsSettle = ['buy', 'pack', 'select', 'play', 'discard', 'use', 'cash_out', 'skip'].includes(decision.method);
+  const needsSettle = ['buy', 'sell', 'pack', 'select', 'play', 'discard', 'use', 'cash_out', 'skip'].includes(decision.method);
   const settled = needsSettle
     ? await settleVisibleWithMeta(rpc, raw, { expectBossChangeFrom: bossTagFrom })
     : { visible: visibleState(raw), bossRerollTimedOut: false };
@@ -355,6 +357,17 @@ async function applyDecisionOrMacro(rpc, log, tracker, visible, decision, origin
   }
   assert.equal(visible.state, 'SHOP', 'buy_and_use solo es válido en SHOP.');
   assert.ok(Number.isSafeInteger(decision.params?.card), 'buy_and_use requiere params.card.');
+  const targetCard = visible.shop?.cards?.[decision.params.card];
+  // Patched BalatroBot v1.5.2-advisor.1 supports native buy({ card, use: true }) without needing a free consumable slot.
+  if (isImmediatelyUsableInShop(targetCard)) {
+    const directBuyUse = {
+      method: 'buy',
+      params: { card: decision.params.card, use: true },
+      reason: decision.reason,
+      ...(decision.alternatives ? { alternatives: decision.alternatives } : {}),
+    };
+    return applyOne(rpc, log, tracker, visible, directBuyUse, origin, roundBelief);
+  }
   const beforeIds = new Set((visible.consumables?.cards ?? []).map(c => c.id));
   const buyDecision = {
     method: 'buy',

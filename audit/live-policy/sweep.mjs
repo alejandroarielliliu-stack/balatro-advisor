@@ -17,8 +17,15 @@ import { validateSwapPreSell, revalidateSwapPostSell, confirmSwapPostBuy } from 
 import { classifyVisibleHandIntent, HAND_ID_TO_BALATRO_NAME, PLANET_CATALOG_TO_HAND_ID } from '../../dist/src/advisor/hand-intent.js';
 import { resolveShopPolicyProfile } from '../../dist/src/advisor/shop-policy-profile.js';
 import { interestCap } from '../../dist/src/catalog/economy-vouchers.js';
+import { ALL_JOKER_FACTS } from '../../dist/src/catalog/all-joker-facts.js';
 import { chooseHand, observedMouthLock } from './choose_hand.mjs';
-import { planInRoundScoringConsumable, planSafeConsumableUse, planTrayRelease } from './consumables.mjs';
+import {
+  planInRoundDeckTarotUse,
+  planInRoundScoringConsumable,
+  planSafeConsumableUse,
+  planShopConsumableCleanup,
+  planTrayRelease,
+} from './consumables.mjs';
 import { planJokerOrder, planPreBlindJokerOrder } from './joker_order.mjs';
 import { openPrivateGame, parsePort, resetToMenu } from './private_game.mjs';
 import { syncDeckFromBetweenRoundMultiset } from './deck-tracker.mjs';
@@ -162,6 +169,27 @@ const jokersFull = ({ jokers }) =>
   Math.max(jokers?.count ?? 0, jokers?.cards?.length ?? 0) >= (jokers?.limit ?? 5);
 const isNegativeJoker = card =>
   card?.set === 'JOKER' && String(card?.modifier?.edition ?? '').toUpperCase() === 'NEGATIVE';
+const isNegativeConsumable = card =>
+  isConsumable(card) && String(card?.modifier?.edition ?? '').toUpperCase() === 'NEGATIVE';
+
+/** Check whether a shop consumable can be legally executed via Balatro's native Buy & Use
+ * (`buy({ card, use: true })`) without needing a free consumable slot. */
+export function isDirectlyUsableShopConsumable(card, visible) {
+  if (!card || card.state?.hidden) return false;
+  if (card.set === 'PLANET') return true;
+  if (card.set !== 'TAROT') return false;
+  if (card.key === 'c_hermit' || card.key === 'c_temperance') return true;
+  if (card.key === 'c_wheel_of_fortune') {
+    return (visible?.jokers?.cards ?? []).some(j => {
+      if (!j || j.state?.hidden) return false;
+      const ed = String(j.modifier?.edition ?? 'NONE').toUpperCase();
+      return ed === 'NONE' || ed === 'BASE' || !ed;
+    });
+  }
+  if (card.key === 'c_judgement') return !jokersFull(visible ?? {});
+  if (card.key === 'c_emperor' || card.key === 'c_high_priestess') return !trayFull(visible ?? {});
+  return false;
+}
 const isEternalCard = card => Boolean(
   card?.modifier?.eternal
   || card?.state?.eternal
@@ -541,8 +569,12 @@ export async function consultSweepShop(
     ...(dpVisitHistory ? { dpVisitHistory } : {}),
     selectiveSimBudgetMs: retryBudgetMs,
   };
+  const bridgeSupportsDirectBuyUse = releaseOptions?.bridgeSupportsDirectBuyUse === true;
+  const bridgeSupportsNegativeFullSlot = releaseOptions?.bridgeSupportsNegativeFullSlot === true;
   if (action?.method === 'swap' && action.sell && action.buy) {
-    const pre = validateVisibleSwapPreSell(visible, action.sell.id, action.buy.id);
+    const pre = validateVisibleSwapPreSell(visible, action.sell.id, action.buy.id, {
+      rejectNegativeBuyWhenFull: !bridgeSupportsNegativeFullSlot,
+    });
     if (!pre.ok && pre.code === 'executor_negative_full_slot') {
       const cards = (visible.shop?.cards ?? []).filter(c => !isNegativeJoker(c));
       const filtered = { ...visible, shop: { ...visible.shop, cards, count: cards.length } };
@@ -555,7 +587,14 @@ export async function consultSweepShop(
     return { advice, blocked: null, blockedBy: null, releaseReason: null, trayRelease: null };
   }
   const target = visible.shop?.cards?.find(c => c.id === action.id);
+  const wantsDirectUse = action.method === 'buy_and_use' || action.kind === 'buy_use';
   if (target && isConsumable(target) && trayFull(visible)) {
+    if (
+      (bridgeSupportsDirectBuyUse && wantsDirectUse && isDirectlyUsableShopConsumable(target, visible))
+      || (bridgeSupportsNegativeFullSlot && isNegativeConsumable(target))
+    ) {
+      return { advice, blocked: null, blockedBy: null, releaseReason: null, trayRelease: null };
+    }
     const releasedOfferIds = releaseOptions?.releasedOfferIds;
     const alreadyReleased = Boolean(releasedOfferIds?.has(target.id));
     const releasePlan = alreadyReleased
@@ -685,7 +724,7 @@ export async function consultSweepShop(
       },
     };
   }
-  if (target && isNegativeJoker(target) && jokersFull(visible)) {
+  if (target && isNegativeJoker(target) && jokersFull(visible) && !bridgeSupportsNegativeFullSlot) {
     const cards = visible.shop.cards.filter(c => !isNegativeJoker(c));
     const filtered = { ...visible, shop: { ...visible.shop, cards, count: cards.length } };
     return { advice: await advisor.consult(filtered, tracker, retryOpts), blocked: advice, blockedBy: 'api_negative_full_slot', releaseReason: null, trayRelease: null };
@@ -712,7 +751,8 @@ export function mapAdvisorShopAction(advice, visible, options = {}) {
       remainingShopSteps: options.remainingShopSteps,
       adaptedState: options.adaptedState,
       sellOfferId: sellRef.offerId,
-      buyOfferId: buyRef.offerId,
+      buyOfferId: buyRef.buyOfferId ?? buyRef.offerId,
+      rejectNegativeBuyWhenFull: options.bridgeSupportsNegativeFullSlot !== true,
     });
     if (!validation.ok) return null;
     return {
@@ -733,17 +773,23 @@ export function mapAdvisorShopAction(advice, visible, options = {}) {
     const price = cards[idx]?.cost?.buy ?? 0;
     const credit = visibleCreditLimit(visible.jokers?.cards);
     if ((visible.money ?? 0) - price < -credit) return null;
-    if (area === 'card' && isConsumable(cards[idx]) && trayFull(visible)) {
-      if (typeof options.onBlocked === 'function') {
-        options.onBlocked({
-          blockedBy: 'consumables_full',
-          trayRelease: planTrayRelease(visible, cards[idx], options),
-        });
+    const wantsDirectUse = method === 'buy_and_use' || kind === 'buy_use';
+    if (area === 'card' && isConsumable(cards[idx])) {
+      if (options.bridgeSupportsDirectBuyUse === true && wantsDirectUse && isDirectlyUsableShopConsumable(cards[idx], visible)) {
+        return { method: 'buy', params: { card: idx, use: true }, followUpUse: false };
       }
-      return null;
+      if (trayFull(visible) && !(options.bridgeSupportsNegativeFullSlot === true && isNegativeConsumable(cards[idx]))) {
+        if (typeof options.onBlocked === 'function') {
+          options.onBlocked({
+            blockedBy: 'consumables_full',
+            trayRelease: planTrayRelease(visible, cards[idx], options),
+          });
+        }
+        return null;
+      }
     }
-    if (area === 'card' && isNegativeJoker(cards[idx]) && jokersFull(visible)) return null;
-    return { method: 'buy', params: { [area]: idx }, followUpUse: method === 'buy_and_use' || kind === 'buy_use' };
+    if (area === 'card' && isNegativeJoker(cards[idx]) && jokersFull(visible) && options.bridgeSupportsNegativeFullSlot !== true) return null;
+    return { method: 'buy', params: { [area]: idx }, followUpUse: wantsDirectUse };
   }
   if (method === 'sell') {
     const map = { joker: 'jokers', consumable: 'consumables' };
@@ -881,13 +927,114 @@ function scoreStandardPackCard(c) {
   return s;
 }
 
+const BUFFOON_TOP_XMULT_KEYS = new Set([
+  'j_blueprint', 'j_brainstorm', 'j_triboulet', 'j_yorick', 'j_canio', 'j_caino',
+  'j_cavendish', 'j_hologram', 'j_constellation', 'j_card_sharp', 'j_blackboard',
+  'j_ramen', 'j_photograph', 'j_hanging_chad', 'j_drivers_license', 'j_steel_joker',
+  'j_glass', 'j_lucky_cat', 'j_campfire', 'j_duo', 'j_trio', 'j_family', 'j_order', 'j_tribe',
+]);
+const BUFFOON_SCALING_KEYS = new Set([
+  'j_supernova', 'j_fortune_teller', 'j_green_joker', 'j_ride_the_bus', 'j_red_card',
+  'j_spare_trousers', 'j_trousers', 'j_runner', 'j_wee', 'j_square', 'j_bull',
+  'j_bootstraps', 'j_blue_joker', 'j_vampire', 'j_castle', 'j_flash', 'j_throwback', 'j_acrobat',
+]);
+const BUFFOON_STRONG_ECON_KEYS = new Set([
+  'j_golden', 'j_rocket', 'j_mail', 'j_cloud_9', 'j_to_the_moon', 'j_delayed_grat', 'j_trading', 'j_riff_raff',
+]);
+const BUFFOON_WEAK_UTILITY_KEYS = new Set([
+  'j_business', 'j_egg', 'j_faceless', 'j_hallucination', 'j_cartomancer',
+  'j_reserved_parking', 'j_credit_card', 'j_juggler', 'j_drunkard',
+  'j_chaos', 'j_splash', 'j_diet_cola', 'j_vagabond', 'j_seance', 'j_sixth_sense',
+  'j_pareidolia', 'j_four_fingers', 'j_shortcut', 'j_mr_bones', 'j_matador',
+]);
+const BUFFOON_DECAYING_KEYS = new Set(['j_ice_cream', 'j_popcorn', 'j_gros_michel', 'j_seltzer', 'j_turtle_bean']);
+
+function parseVisibleCounterBonus(card) {
+  const eff = String(card?.value?.effect ?? '');
+  if (!eff) return 0;
+  let bonus = 0;
+  const xMatch = /Currently\s+X(\d+(?:\.\d+)?)\s+Mult/i.exec(eff) ?? /^X(\d+(?:\.\d+)?)\s+Mult/i.exec(eff);
+  if (xMatch) {
+    const x = Number(xMatch[1]);
+    if (Number.isFinite(x) && x > 1.05) bonus += Math.min(450, Math.round((x - 1) * 180));
+  }
+  const mMatch = /Currently\s+\+(\d+)\s+Mult/i.exec(eff);
+  if (mMatch) {
+    const m = Number(mMatch[1]);
+    if (Number.isFinite(m) && m > 0) bonus += Math.min(260, m * 5);
+  }
+  const cMatch = /Currently\s+\+(\d+)\s+Chips/i.exec(eff);
+  if (cMatch) {
+    const c = Number(cMatch[1]);
+    if (Number.isFinite(c) && c > 0) bonus += Math.min(180, Math.round(c * 0.9));
+  }
+  return bonus;
+}
+
+function countOwnedUncommons(visible, excludeIdx = -1) {
+  const jokers = visible.jokers?.cards ?? [];
+  let count = 0;
+  for (let i = 0; i < jokers.length; i++) {
+    if (i === excludeIdx) continue;
+    const j = jokers[i];
+    if (!j || j.state?.hidden) continue;
+    const canon = normalizeCanonicalJokerId(j.key ?? '');
+    if (ALL_JOKER_FACTS[canon]?.rarity === 2) count++;
+  }
+  return count;
+}
+
+function scoreBuffoonSwapJoker(card, visible, { isOwned = false, ownedIdx = -1 } = {}) {
+  if (!card || card.state?.hidden) return 0;
+  const key = String(card.key ?? '');
+  const ante = Number(visible.ante_num ?? 1);
+  const ed = String(card.modifier?.edition ?? 'NONE').toUpperCase();
+  let score = 320;
+
+  if (key === 'j_baseball') {
+    const unc = countOwnedUncommons(visible, isOwned ? ownedIdx : -1);
+    score = unc >= 2 ? 930 : unc === 1 ? 660 : 120;
+  } else if (key === 'j_luchador') {
+    // Protect owned Luchador from accidental Buffoon auto-sell before an upcoming boss.
+    score = isOwned ? 700 : 200;
+  } else if (key === 'j_erosion') {
+    const deckSize = (visible.cards?.count ?? visible.cards?.cards?.length ?? 52) + (visible.hand?.cards?.length ?? 0);
+    score = deckSize < 48 ? 620 : 140;
+  } else if (key === 'j_baron') {
+    score = 210;
+  } else if (BUFFOON_TOP_XMULT_KEYS.has(key)) {
+    const hiIdx = HIGH_PRIORITY_JOKERS.indexOf(key);
+    score = hiIdx >= 0 ? 960 - Math.min(120, hiIdx * 5) : 840;
+  } else if (BUFFOON_SCALING_KEYS.has(key)) {
+    score = ante >= 6 && !isOwned ? 460 : 620;
+  } else if (BUFFOON_DECAYING_KEYS.has(key)) {
+    score = ante >= 5 ? 240 : 380;
+  } else if (BUFFOON_STRONG_ECON_KEYS.has(key)) {
+    score = ante >= 5 ? 190 : 380;
+  } else if (BUFFOON_WEAK_UTILITY_KEYS.has(key)) {
+    score = ante >= 4 ? 170 : 280;
+  } else if (LOW_PRIORITY_BUFFOON_JOKERS.has(key)) {
+    score = 130;
+  } else {
+    const hiIdx = HIGH_PRIORITY_JOKERS.indexOf(key);
+    if (hiIdx >= 0) score = 460 - Math.min(120, hiIdx * 2);
+  }
+
+  if (ed === 'POLYCHROME') score += 240;
+  else if (ed === 'HOLO' || ed === 'HOLOGRAPHIC') score += 100;
+  else if (ed === 'FOIL') score += 50;
+  if (isOwned) score += parseVisibleCounterBonus(card);
+  return score;
+}
+
 /** Deterministic zero-token booster pack chooser for Tier-0 White Stake sweeps. */
-export function pickDeterministicPack(visible) {
+export function pickDeterministicPack(visible, options = {}) {
   const packCards = visible.pack?.cards ?? [];
   const hand = visible.hand?.cards ?? [];
   if (!packCards.length) return { method: 'pack', params: { skip: true }, reason: 'Sweep: sobre vacío, omitir.' };
 
   const hasRedCard = hasActiveVisibleJoker(visible, 'j_red_card', 'red_card');
+  const bridgeSupportsBoosterSell = options.bridgeSupportsBoosterSell !== false;
 
   const blackHole = packCards.findIndex(c => c.key === 'c_black_hole' && !c.state?.hidden);
   if (blackHole >= 0) return { method: 'pack', params: { card: blackHole }, reason: 'Agujero negro visible. Sube un nivel a todas las manos.' };
@@ -920,41 +1067,73 @@ export function pickDeterministicPack(visible) {
     return { method: 'pack', params: { card: bestIdx }, reason: `Sweep Celestial: ${packCards[bestIdx].label || packCards[bestIdx].key}.` };
   }
 
-  // 2. Buffoon Pack: pick best scoring/econ joker if a slot is free.
-  // Note: BalatroBot v1.5.2 pack.lua rejects even NEGATIVE jokers when joker slots are full (-32003).
+  // 2. Buffoon Pack: pick best scoring/econ joker (supports NEGATIVE and sell+pick upgrades at 5/5 with patched BalatroBot).
   if (packCards.every(c => c.set === 'JOKER')) {
-    const curJokers = visible.jokers?.cards?.length ?? 0;
+    const ownedJokers = visible.jokers?.cards ?? [];
+    const curJokers = ownedJokers.length;
     const limit = visible.jokers?.limit ?? 5;
-    let eligible = packCards.map((c, idx) => ({ c, idx }))
-      .filter(() => curJokers < limit);
-    if (!eligible.length) return { method: 'pack', params: { skip: true }, reason: 'Sweep Buffoon: ranuras de comodín llenas.' };
-    if (hasRedCard) {
+    const hasFreeSlot = curJokers < limit;
+    const filterRedCardBuffoon = list => {
+      if (!hasRedCard) return list;
       const ownsStencil = hasActiveVisibleJoker(visible, 'j_stencil', 'stencil');
       const ante = Number(visible.ante_num ?? 1);
-      eligible = eligible.filter(({ c }) => {
+      return list.filter(({ c }) => {
         const ed = String(c.modifier?.edition ?? 'NONE').toUpperCase();
         if (ed === 'POLYCHROME' || ed === 'NEGATIVE') return true;
-        if (RED_CARD_TOP_BUFFOON_JOKERS.has(c.key)) return true;
+        if (RED_CARD_TOP_BUFFOON_JOKERS.has(c.key)) {
+          if (c.key === 'j_baseball' && countOwnedUncommons(visible) === 0) return false;
+          return true;
+        }
         if (ownsStencil) return false;
         if (ed === 'HOLO' || ed === 'HOLOGRAPHIC') return true;
-        if (RED_CARD_SOLID_OPEN_SLOT_JOKERS.has(c.key)) return true;
-        if (ante <= 5 && RED_CARD_EARLY_ECON_JOKERS.has(c.key)) return true;
-        if (ante <= 2 && curJokers <= 2 && RED_CARD_EARLY_SURVIVAL_JOKERS.has(c.key)) return true;
+        if (hasFreeSlot && RED_CARD_SOLID_OPEN_SLOT_JOKERS.has(c.key)) return true;
+        if (hasFreeSlot && ante <= 5 && RED_CARD_EARLY_ECON_JOKERS.has(c.key)) return true;
+        if (hasFreeSlot && ante <= 2 && curJokers <= 2 && RED_CARD_EARLY_SURVIVAL_JOKERS.has(c.key)) return true;
         return false;
       });
+    };
+
+    // 2a. Directly pickable jokers (any card when slot is free, or NEGATIVE joker at full slots).
+    let eligible = packCards.map((c, idx) => ({ c, idx }))
+      .filter(({ c }) => hasFreeSlot || (bridgeSupportsBoosterSell && isNegativeJoker(c)));
+    if (eligible.length) {
+      eligible = filterRedCardBuffoon(eligible);
       if (!eligible.length) {
         return { method: 'pack', params: { skip: true }, reason: 'Sweep Buffoon (Red Card): sin comodín que supere +3 Mult permanente, omitir.' };
       }
+      eligible.sort((a, b) => {
+        const sa = scoreBuffoonSwapJoker(a.c, visible);
+        const sb = scoreBuffoonSwapJoker(b.c, visible);
+        return sb - sa || (b.c.cost?.sell ?? 0) - (a.c.cost?.sell ?? 0);
+      });
+      const pick = eligible[0];
+      return { method: 'pack', params: { card: pick.idx }, reason: `Sweep Buffoon: ${pick.c.label || pick.c.key}.` };
     }
-    eligible.sort((a, b) => {
-      const pa = HIGH_PRIORITY_JOKERS.indexOf(a.c.key);
-      const pb = HIGH_PRIORITY_JOKERS.indexOf(b.c.key);
-      const sa = pa >= 0 ? 1000 - pa : (LOW_PRIORITY_BUFFOON_JOKERS.has(a.c.key) ? -500 : 0);
-      const sb = pb >= 0 ? 1000 - pb : (LOW_PRIORITY_BUFFOON_JOKERS.has(b.c.key) ? -500 : 0);
-      return sb - sa || (b.c.cost?.sell ?? 0) - (a.c.cost?.sell ?? 0);
-    });
-    const pick = eligible[0];
-    return { method: 'pack', params: { card: pick.idx }, reason: `Sweep Buffoon: ${pick.c.label || pick.c.key}.` };
+
+    // 2b. Full slots (e.g. 5/5): sell weakest non-eternal owned joker inside SMODS_BOOSTER_OPENED if an offered joker is a clear upgrade.
+    if (bridgeSupportsBoosterSell) {
+      const candidates = filterRedCardBuffoon(packCards.map((c, idx) => ({ c, idx })).filter(({ c }) => !c.state?.hidden))
+        .map(item => ({ ...item, score: scoreBuffoonSwapJoker(item.c, visible) }))
+        .sort((a, b) => b.score - a.score);
+      const sellableOwned = ownedJokers
+        .map((j, idx) => ({ j, idx }))
+        .filter(({ j }) => j && !j.state?.hidden && !isEternalCard(j) && !isNegativeJoker(j))
+        .map(item => ({ ...item, score: scoreBuffoonSwapJoker(item.j, visible, { isOwned: true, ownedIdx: item.idx }) }))
+        .sort((a, b) => a.score - b.score);
+      if (candidates.length && sellableOwned.length) {
+        const bestOffer = candidates[0];
+        const weakestOwned = sellableOwned[0];
+        const requiredMargin = hasRedCard ? 260 : 200;
+        if (bestOffer.score >= weakestOwned.score + requiredMargin) {
+          return {
+            method: 'sell',
+            params: { joker: weakestOwned.idx },
+            reason: `Sweep Buffoon (5/5 swap): vende ${weakestOwned.j.label || weakestOwned.j.key} para coger ${bestOffer.c.label || bestOffer.c.key}.`,
+          };
+        }
+      }
+    }
+    return { method: 'pack', params: { skip: true }, reason: 'Sweep Buffoon: ranuras de comodín llenas sin mejora suficiente.' };
   }
 
   // 3. Standard Pack: take seals or strong enhancements/editions, else skip to avoid diluting deck (stricter with Red Card unless Hologram is active).
@@ -1277,9 +1456,11 @@ async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stake, outD
       raw = await rpc(decision.method, decision.params ?? {}, rpcOpts);
     } catch (err) {
       if (decision.method === 'pack' && err?.name === 'TimeoutError') {
+        const beforePackSig = (vis.pack?.cards ?? []).map(c => c.id ?? c.key).join(',');
         await sleep(300);
         raw = await rpc('gamestate');
-        if (raw?.state === 'SMODS_BOOSTER_OPENED') throw err;
+        const afterPackSig = (raw?.pack?.cards ?? []).map(c => c.id ?? c.key).join(',');
+        if (raw?.state === 'SMODS_BOOSTER_OPENED' && afterPackSig === beforePackSig) throw err;
       } else {
         throw err;
       }
@@ -1411,7 +1592,7 @@ async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stake, outD
         vis, adapted, mouthLock, roundBelief.getDrawBelief(), roundBelief.getJokerBelief(),
       );
       if (roundConsUses < 6) {
-        const scoringUse = planInRoundScoringConsumable(vis, ch);
+        const scoringUse = planInRoundScoringConsumable(vis, ch) ?? planInRoundDeckTarotUse(vis, ch);
         if (scoringUse) {
           roundConsUses++;
           await execStep(scoringUse, 'consumable_tool');
@@ -1437,9 +1618,9 @@ async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stake, outD
     }
 
     if (vis.state === 'SHOP') {
-      // First auto-use risk-free owned consumables (Planets, Hermit, Temperance, Wheel/Judgement/Emperor/Priestess when legal; never Fool).
+      // First auto-use risk-free owned consumables (respecting Perkeo/Observatory) and clean stuck expendable tarots.
       if (shopConsUses < 8) {
-        const safeUse = planSafeConsumableUse(vis);
+        const safeUse = planSafeConsumableUse(vis) ?? planShopConsumableCleanup(vis, { bridgeSupportsConsumableSell: true });
         if (safeUse) {
           shopConsUses++;
           await execStep(safeUse, 'consumable_tool');
@@ -1484,7 +1665,9 @@ async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stake, outD
         exploreContext,
         dpVisitHistory,
         {
-          bridgeSupportsConsumableSell: false,
+          bridgeSupportsDirectBuyUse: true,
+          bridgeSupportsConsumableSell: true,
+          bridgeSupportsNegativeFullSlot: true,
           releasedOfferIds,
           executeRelease: async (relAction, relPlan) => {
             await execStep(relAction, relPlan.kind === 'safe_use' ? 'tray_release_use' : 'tray_release_sell');
@@ -1543,7 +1726,13 @@ async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stake, outD
         swaps.recommended++;
         try { adaptedForSwap = adaptLiveState(vis, tracker, { phaseA: advisor.phaseA }).state; } catch { /* ignore */ }
       }
-      let mapped = mapAdvisorShopAction(advice, vis, { remainingShopSteps, adaptedState: adaptedForSwap });
+      let mapped = mapAdvisorShopAction(advice, vis, {
+        remainingShopSteps,
+        adaptedState: adaptedForSwap,
+        bridgeSupportsDirectBuyUse: true,
+        bridgeSupportsConsumableSell: true,
+        bridgeSupportsNegativeFullSlot: true,
+      });
       if (advice.action?.method === 'swap') {
         if (mapped) swaps.executable++;
         else swaps.rejectedPreSell++;

@@ -66,16 +66,30 @@ export function planSafeConsumableUse(visible) {
   if (!cons.length) return null;
 
   const jokers = visible.jokers?.cards ?? [];
+  const hasPerkeo = visible.state === 'SHOP' && jokers.some(j => !isHidden(j) && !isDebuffed(j) && j?.key === 'j_perkeo');
+  const hasObservatory = Boolean(visible.used_vouchers && Object.hasOwn(visible.used_vouchers, 'v_observatory'));
   const jokerCount = Math.max(visible.jokers?.count ?? 0, jokers.length);
   const jokerLimit = visible.jokers?.limit ?? 5;
   const consCount = Math.max(visible.consumables?.count ?? 0, cons.length);
   const consLimit = visible.consumables?.limit ?? 2;
 
-  // 1. Owned Planets, Hermit, Temperance (always legal and immediately valuable).
+  // Perkeo duplicates 1 random owned consumable as Negative when leaving SHOP — keep at least 1 copyable item.
+  const keepForPerkeo = hasPerkeo && cons.length <= 1;
+
+  // 1. Owned Planets, Hermit, Temperance (always legal and immediately valuable, respecting Perkeo/Observatory).
   for (let i = 0; i < cons.length; i++) {
     const c = cons[i];
     if (!c || c.key === 'c_fool') continue;
-    if (c.set === 'PLANET' || (c.set === 'TAROT' && (c.key === 'c_hermit' || c.key === 'c_temperance'))) {
+    if (c.set === 'PLANET') {
+      if (hasObservatory || keepForPerkeo) continue;
+      return {
+        method: 'use',
+        params: { consumable: i },
+        reason: `Uso seguro automático de ${c.label || c.key}.`,
+      };
+    }
+    if (c.set === 'TAROT' && (c.key === 'c_hermit' || c.key === 'c_temperance')) {
+      if (keepForPerkeo) continue;
       return {
         method: 'use',
         params: { consumable: i },
@@ -267,6 +281,290 @@ export function planInRoundScoringConsumable(visible, handDecision) {
     ?? pickPlayedTarot(SCORING_PLAYED_TAROTS[2])
     ?? pickPlayedTarot(SCORING_PLAYED_TAROTS[3])
     ?? pickPlayedTarot(SCORING_PLAYED_TAROTS[4]);
+}
+
+const SUIT_TAROT_TO_SUIT = {
+  c_world: 'S',
+  c_sun: 'H',
+  c_moon: 'C',
+  c_star: 'D',
+};
+
+const SUIT_TAROT_JOKERS = {
+  S: new Set(['j_wrathful_joker', 'j_arrowhead', 'j_blackboard']),
+  H: new Set(['j_lusty_joker', 'j_bloodstone']),
+  C: new Set(['j_gluttenous_joker', 'j_gluttonous_joker', 'j_onyx_agate', 'j_blackboard', 'j_seeing_double']),
+  D: new Set(['j_greedy_joker', 'j_rough_gem']),
+};
+
+function isPlainVisibleHandCard(card) {
+  if (!card || isHidden(card) || isDebuffed(card)) return false;
+  const enh = normModifier(card.modifier?.enhancement);
+  const seal = normModifier(card.modifier?.seal);
+  const ed = normModifier(card.modifier?.edition);
+  return (enh === 'NONE' || enh === 'BASE') && (seal === 'NONE' || seal === 'BASE') && (ed === 'NONE' || ed === 'BASE');
+}
+
+function modScoreForHandCard(card) {
+  if (!card || isHidden(card)) return 0;
+  let s = 0;
+  const seal = normModifier(card.modifier?.seal);
+  const enh = normModifier(card.modifier?.enhancement);
+  const ed = normModifier(card.modifier?.edition);
+  if (seal === 'BLUE') s += 100;
+  else if (seal === 'PURPLE') s += 80;
+  else if (seal === 'RED') s += 75;
+  else if (seal === 'GOLD') s += 55;
+  if (enh === 'STEEL') s += 50;
+  else if (enh === 'GLASS') s += 45;
+  else if (enh === 'GOLD') s += 30;
+  else if (enh === 'LUCKY' || enh === 'MULT' || enh === 'BONUS') s += 20;
+  if (ed === 'POLYCHROME') s += 60;
+  else if (ed === 'HOLO' || ed === 'HOLOGRAPHIC') s += 35;
+  else if (ed === 'FOIL') s += 20;
+  return s;
+}
+
+/** Proactively use held hand-targeted Tarots during SELECTING_HAND so they do not sit stuck
+ * in inventory for 10+ rounds (BUG-02). Strictly H1-clean, never overwrites stronger enhancements. */
+export function planInRoundDeckTarotUse(visible, handDecision = null) {
+  if (visible?.state !== 'SELECTING_HAND') return null;
+  const cons = visible.consumables?.cards ?? [];
+  const handCards = visible.hand?.cards ?? [];
+  if (!cons.length || !handCards.length) return null;
+
+  const activeJokerKeys = new Set((visible.jokers?.cards ?? [])
+    .filter(j => !isHidden(j) && !isDebuffed(j))
+    .map(j => j.key));
+  const consCount = Math.max(visible.consumables?.count ?? 0, cons.length);
+  const consLimit = visible.consumables?.limit ?? 2;
+  const isTrayFull = consCount >= consLimit;
+  const wantsEnhancements = activeJokerKeys.has('j_vampire') || activeJokerKeys.has('j_drivers_license');
+
+  const playedSet = new Set(
+    handDecision?.method === 'play' && Array.isArray(handDecision.params?.cards)
+      ? handDecision.params.cards
+      : [],
+  );
+  const scoringIndices = [...new Set(
+    (handDecision?.best?.scoring ?? [])
+      .map(id => {
+        const m = /^visible-(\d+)$/.exec(String(id));
+        return m ? Number(m[1]) : -1;
+      })
+      .filter(i => i >= 0 && i < handCards.length && playedSet.has(i) && !isHidden(handCards[i]) && !isDebuffed(handCards[i])),
+  )];
+  const heldPlain = handCards
+    .map((card, i) => ({ i, card, rank: RANK_SCORE[card?.value?.rank] ?? 0 }))
+    .filter(({ i, card }) => !playedSet.has(i) && isPlainVisibleHandCard(card));
+  const allPlain = handCards
+    .map((card, i) => ({ i, card, rank: RANK_SCORE[card?.value?.rank] ?? 0 }))
+    .filter(({ card }) => isPlainVisibleHandCard(card));
+
+  const findTarot = key => cons.findIndex(c => c && c.set === 'TAROT' && c.key === key);
+
+  // 1. The Devil (Gold card = +$3/round when held): always valuable to apply immediately to a low plain held card.
+  const devilIdx = findTarot('c_devil');
+  if (devilIdx >= 0) {
+    const pool = heldPlain.length ? heldPlain : allPlain;
+    if (pool.length) {
+      const target = [...pool].sort((a, b) => (a.rank - b.rank) || (a.i - b.i))[0].i;
+      return {
+        method: 'use',
+        params: { consumable: devilIdx, cards: [target] },
+        reason: `Uso proactivo de The Devil (Gold +$3) sobre carta [${target}] para evitar atasco.`,
+      };
+    }
+  }
+
+  // 2. The Hanged Man: destroy up to 2 low-rank plain non-played cards (protecting faces/2s when synergized).
+  const hangedIdx = findTarot('c_hanged_man');
+  if (hangedIdx >= 0 && heldPlain.length >= 2) {
+    const deckCount = (visible.cards?.count ?? visible.cards?.cards?.length ?? 40) + handCards.length;
+    if (deckCount >= 22) {
+      const protectFaces = activeJokerKeys.has('j_photograph') || activeJokerKeys.has('j_triboulet')
+        || activeJokerKeys.has('j_baron') || activeJokerKeys.has('j_sock_and_buskin')
+        || activeJokerKeys.has('j_smiley') || activeJokerKeys.has('j_scary_face') || activeJokerKeys.has('j_business');
+      const protectTwos = activeJokerKeys.has('j_wee') || activeJokerKeys.has('j_hack');
+      const candidates = heldPlain
+        .filter(({ card }) => {
+          const r = card?.value?.rank;
+          if (protectFaces && ['J', 'Q', 'K'].includes(r)) return false;
+          if (protectTwos && r === '2') return false;
+          return true;
+        })
+        .sort((a, b) => (a.rank - b.rank) || (a.i - b.i))
+        .slice(0, 2)
+        .map(x => x.i)
+        .sort((a, b) => a - b);
+      if (candidates.length >= 2) {
+        return {
+          method: 'use',
+          params: { consumable: hangedIdx, cards: candidates },
+          reason: `Uso proactivo de The Hanged Man sobre cartas planas bajas [${candidates.join(',')}].`,
+        };
+      }
+    }
+  }
+
+  // 3. Death: convert left plain low card into right high-value enhanced/sealed card (respecting Balatro left->right order).
+  const deathIdx = findTarot('c_death');
+  if (deathIdx >= 0 && handCards.length >= 2) {
+    let bestPair = null;
+    let bestGain = 40;
+    for (let i = 0; i < handCards.length; i++) {
+      if (!isPlainVisibleHandCard(handCards[i])) continue;
+      for (let j = i + 1; j < handCards.length; j++) {
+        const right = handCards[j];
+        if (isHidden(right) || isDebuffed(right)) continue;
+        const gain = modScoreForHandCard(right);
+        if (gain > bestGain) {
+          bestGain = gain;
+          bestPair = [i, j];
+        }
+      }
+    }
+    if (bestPair) {
+      return {
+        method: 'use',
+        params: { consumable: deathIdx, cards: bestPair },
+        reason: `Uso proactivo de Death duplicando carta valiosa [${bestPair[1]}] sobre [${bestPair[0]}].`,
+      };
+    }
+  }
+
+  // 4. Proactive deck enhancements (Empress, Hierophant, Magician, Chariot, Justice) when tray is full or Vampire/Driver's License/synergy active.
+  const enhanceSpecs = [
+    { key: 'c_chariot', kind: 'held', active: isTrayFull || wantsEnhancements || activeJokerKeys.has('j_steel_joker') || activeJokerKeys.has('j_mime') || activeJokerKeys.has('j_baron'), maxCards: 1, label: 'The Chariot (Steel)' },
+    { key: 'c_empress', kind: 'played', active: isTrayFull || wantsEnhancements, maxCards: 2, label: 'The Empress (+4 Mult)' },
+    { key: 'c_heirophant', kind: 'played', active: isTrayFull || wantsEnhancements, maxCards: 2, label: 'The Hierophant (+30 Chips)' },
+    { key: 'c_hierophant', kind: 'played', active: isTrayFull || wantsEnhancements, maxCards: 2, label: 'The Hierophant (+30 Chips)' },
+    { key: 'c_magician', kind: 'played', active: isTrayFull || wantsEnhancements || activeJokerKeys.has('j_lucky_cat'), maxCards: 2, label: 'The Magician (Lucky)' },
+    { key: 'c_justice', kind: 'played', active: (isTrayFull && (visible.ante_num ?? 1) >= 4) || wantsEnhancements || activeJokerKeys.has('j_glass'), maxCards: 1, label: 'Justice (Glass)' },
+  ];
+  for (const spec of enhanceSpecs) {
+    if (!spec.active) continue;
+    const idx = findTarot(spec.key);
+    if (idx < 0) continue;
+    if (spec.kind === 'held') {
+      const pool = heldPlain.length ? heldPlain : allPlain;
+      if (!pool.length) continue;
+      const target = [...pool].sort((a, b) => (a.rank - b.rank) || (a.i - b.i))[0].i;
+      return {
+        method: 'use',
+        params: { consumable: idx, cards: [target] },
+        reason: `Uso proactivo de ${spec.label} sobre carta [${target}] (libera bandeja/escala mazo).`,
+      };
+    }
+    const scoringPlain = scoringIndices
+      .map(i => ({ i, card: handCards[i], rank: RANK_SCORE[handCards[i]?.value?.rank] ?? 0 }))
+      .filter(({ card }) => isPlainVisibleHandCard(card));
+    const pool = scoringPlain.length ? scoringPlain : allPlain;
+    if (!pool.length) continue;
+    const targets = [...pool]
+      .sort((a, b) => (b.rank - a.rank) || (a.i - b.i))
+      .slice(0, spec.maxCards)
+      .map(x => x.i)
+      .sort((a, b) => a - b);
+    return {
+      method: 'use',
+      params: { consumable: idx, cards: targets },
+      reason: `Uso proactivo de ${spec.label} sobre [${targets.join(',')}] (libera bandeja/escala mazo).`,
+    };
+  }
+
+  // 5. Strength: when tray is full, upgrade up to 2 plain cards (avoiding K->A with Baron and 2->3 with Wee).
+  const strengthIdx = findTarot('c_strength');
+  if (strengthIdx >= 0 && isTrayFull && allPlain.length >= 1) {
+    const avoidKing = activeJokerKeys.has('j_baron');
+    const avoidTwo = activeJokerKeys.has('j_wee');
+    const pool = (heldPlain.length ? heldPlain : allPlain)
+      .filter(({ card }) => {
+        const r = card?.value?.rank;
+        if (r === 'A') return false;
+        if (avoidKing && r === 'K') return false;
+        if (avoidTwo && r === '2') return false;
+        return true;
+      })
+      .sort((a, b) => (b.rank - a.rank) || (a.i - b.i))
+      .slice(0, 2)
+      .map(x => x.i)
+      .sort((a, b) => a - b);
+    if (pool.length) {
+      return {
+        method: 'use',
+        params: { consumable: strengthIdx, cards: pool },
+        reason: `Uso proactivo de Strength sobre [${pool.join(',')}] para desatascar bandeja.`,
+      };
+    }
+  }
+
+  // 6. Suit-changing tarots (World/Sun/Moon/Star): use when matching active suit synergy (or tray full + Flush build).
+  for (const [key, suit] of Object.entries(SUIT_TAROT_TO_SUIT)) {
+    const idx = findTarot(key);
+    if (idx < 0) continue;
+    const jokersForSuit = SUIT_TAROT_JOKERS[suit];
+    const hasSuitMatch = [...activeJokerKeys].some(k => jokersForSuit.has(k));
+    if (!hasSuitMatch && !(isTrayFull && hasVisibleSuitOrFlushSynergy(visible))) continue;
+    const targets = allPlain
+      .filter(({ card }) => card?.value?.suit !== suit)
+      .sort((a, b) => (b.rank - a.rank) || (a.i - b.i))
+      .slice(0, 3)
+      .map(x => x.i)
+      .sort((a, b) => a - b);
+    if (targets.length) {
+      return {
+        method: 'use',
+        params: { consumable: idx, cards: targets },
+        reason: `Uso de ${key} alineado con sinergia de palo (${suit}) sobre [${targets.join(',')}].`,
+      };
+    }
+  }
+
+  return null;
+}
+
+/** Sell low-value stuck consumables in SHOP (e.g. expendable suit tarots without suit/flush synergy,
+ * or Tower without Stone Joker when holding Campfire) to free slots and feed Campfire (+0.25x). */
+export function planShopConsumableCleanup(visible, options = {}) {
+  if (visible?.state !== 'SHOP') return null;
+  if (options.bridgeSupportsConsumableSell !== true) return null;
+  const cons = visible.consumables?.cards ?? [];
+  if (!cons.length) return null;
+  const jokers = visible.jokers?.cards ?? [];
+  const hasPerkeo = jokers.some(j => !isHidden(j) && !isDebuffed(j) && j?.key === 'j_perkeo');
+  if (hasPerkeo) return null;
+
+  const hasCampfire = jokers.some(j => !isHidden(j) && !isDebuffed(j) && j?.key === 'j_campfire');
+  const hasStoneJoker = jokers.some(j => !isHidden(j) && !isDebuffed(j) && j?.key === 'j_stone');
+  const hasSuitBuild = hasVisibleSuitOrFlushSynergy(visible);
+  const consCount = Math.max(visible.consumables?.count ?? 0, cons.length);
+  const consLimit = visible.consumables?.limit ?? 2;
+  const isTrayFull = consCount >= consLimit;
+
+  if (!hasCampfire && !isTrayFull) return null;
+
+  for (let i = 0; i < cons.length; i++) {
+    const c = cons[i];
+    if (!c || isHidden(c) || PROTECTED_CONSUMABLE_KEYS.has(c.key) || GENERATOR_CONSUMABLE_KEYS.has(c.key)) continue;
+    if (EXPENDABLE_SUIT_TAROT_KEYS.has(c.key) && !hasSuitBuild) {
+      return {
+        method: 'sell',
+        params: { consumable: i },
+        reason: hasCampfire
+          ? `Vende tarot de palo sin sinergia (${c.label || c.key}) para escalar Campfire (+0,25x) y liberar bandeja.`
+          : `Vende tarot de palo atascado sin sinergia (${c.label || c.key}) para liberar bandeja llena.`,
+      };
+    }
+    if (hasCampfire && c.key === 'c_tower' && !hasStoneJoker) {
+      return {
+        method: 'sell',
+        params: { consumable: i },
+        reason: `Vende ${c.label || c.key} sin Stone Joker para escalar Campfire (+0,25x) y liberar bandeja.`,
+      };
+    }
+  }
+  return null;
 }
 
 /** High-value consumables that must NEVER be auto-sold to free a tray slot. */

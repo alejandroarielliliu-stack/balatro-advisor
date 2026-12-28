@@ -613,7 +613,7 @@ function addJokerToPackState(
   if (state.observed.jokers.status !== 'known') return null;
   const jokers = state.observed.jokers.value;
   const slots = factVal(state.observed.resources.jokerSlots) ?? 5;
-  if (jokers.length >= slots) return null;
+  if (edition !== 'negative' && jokers.length >= slots) return null;
 
   const canon = normalizeCanonicalJokerId(catalogId);
   const instId = shopPurchaseInstanceId(`${idPrefix}:${canon}`, jokers);
@@ -1154,13 +1154,14 @@ export function choosePackPickPi0(input: CanonicalPackChoiceInput): CanonicalPac
     return { action: 'pick', entryIndex: bestIdx, reason: `Celestial π₀: ${entries[bestIdx]!.catalogId}.` };
   }
 
-  // 2. Buffoon Pack (all jokers) — strict 5/5 skip + Red Card parity with `pickDeterministicPack`.
+  // 2. Buffoon Pack (all jokers) — allow NEGATIVE jokers even at full slots + Red Card parity.
   if (entries.every(e => e.kind === 'joker')) {
     const limit = factVal(state.observed.resources.jokerSlots) ?? 5;
-    if (ownedJokers.length >= limit) {
+    let eligible = entries.map((e, idx) => ({ e, idx, canon: normalizeCanonicalJokerId(e.catalogId) }))
+      .filter(({ e }) => ownedJokers.length < limit || String(e.edition ?? 'base').toLowerCase() === 'negative');
+    if (!eligible.length) {
       return { action: 'skip', reason: 'Buffoon π₀: ranuras de comodín llenas.' };
     }
-    let eligible = entries.map((e, idx) => ({ e, idx, canon: normalizeCanonicalJokerId(e.catalogId) }));
     if (hasRedCard) {
       eligible = eligible.filter(({ e, canon }) => {
         const ed = String(e.edition ?? 'base').toLowerCase();

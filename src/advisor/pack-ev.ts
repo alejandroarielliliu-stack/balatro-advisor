@@ -61,6 +61,24 @@ export interface PackEvAssessment {
 }
 
 const SECRET_HANDS = new Set(['five_kind', 'flush_house', 'flush_five']);
+const FULL_SLOT_CORE_XMULT = new Set([
+  'blueprint', 'brainstorm', 'cavendish', 'hologram', 'constellation', 'card_sharp',
+  'blackboard', 'ramen', 'drivers_license', 'steel_joker', 'glass', 'lucky_cat',
+  'campfire', 'vampire', 'triboulet', 'yorick', 'canio', 'caino', 'perkeo',
+  'photograph', 'duo', 'trio', 'family', 'order', 'tribe', 'acrobat', 'throwback',
+]);
+const FULL_SLOT_WEAK_OR_DECAYING = new Set([
+  'ice_cream', 'popcorn', 'gros_michel', 'seltzer', 'turtle_bean', 'joker',
+  'jolly', 'zany', 'mad', 'crazy', 'droll', 'sly', 'wily', 'clever', 'devious', 'crafty',
+  'greedy_joker', 'lusty_joker', 'wrathful_joker', 'gluttenous_joker', 'gluttonous_joker',
+  'business', 'golden', 'egg', 'riff_raff', 'diet_cola', 'credit_card', 'vagabond',
+  'seance', 'sixth_sense', 'juggler', 'drunkard', 'chaos', 'pareidolia', 'splash',
+  'four_fingers', 'shortcut', 'burglar', 'luchador', 'mr_bones', 'invisible', 'matador',
+  'mail', 'to_the_moon', 'delayed_grat', 'faceless', 'hallucination', 'cartomancer',
+  'midas_mask', 'reserved_parking', 'trading', 'hanging_chad', 'raised_fist', 'half',
+  'abstract', 'mystic_summit', 'even_steven', 'odd_todd', 'scholar', 'walkie_talkie',
+  'smiley', 'scary_face', 'misprint', 'banner', 'blue_joker', 'baron',
+]);
 const value = <T>(fact: Fact<T> | undefined): T | undefined => fact?.status === 'known' ? fact.value : undefined;
 
 /** Exact hypergeometric probability P(X >= 1) of seeing at least one target in `draws` cards without replacement. */
@@ -238,7 +256,46 @@ function evaluateLegalPackOfferEv(
   const rerollCost = value(jc?.visibleRerollCost) ?? value(jc?.rerollCost) ?? 5;
 
   if (family === 'buffoon') {
+    const rentalRate = stake?.rental ? PACK_POOL_CONSTANTS.goldStakeRentalRate : 0;
+    const baseUsefulRate = deck?.scoring === 'floor_average'
+      ? PACK_POOL_CONSTANTS.plasmaUsefulJokerRate
+      : PACK_POOL_CONSTANTS.cleanUsefulJokerRate;
+    const pNonRental = 1 - rentalRate ** pack.offered;
     if (!owned || slots === undefined || owned.length >= slots) {
+      const sellableOwned = (owned ?? []).filter(j => {
+        const stickers = value(j.stickers);
+        return !stickers || !stickers.includes('eternal');
+      });
+      const coreXMultCount = (owned ?? []).filter(j => FULL_SLOT_CORE_XMULT.has(j.catalogId)).length;
+      const hasWeakOrDecaying = sellableOwned.some(j => FULL_SLOT_WEAK_OR_DECAYING.has(j.catalogId));
+      const unstableFull = context.simulated && context.baseStable === false;
+      const canUpgradeBySell = sellableOwned.length > 0 && (unstableFull || hasWeakOrDecaying || coreXMultCount < 2);
+      if (canUpgradeBySell) {
+        const upgradeFactor = unstableFull ? 0.58 : (hasWeakOrDecaying && coreXMultCount === 0) ? 0.48 : hasWeakOrDecaying ? 0.36 : 0.24;
+        const pUpgradeCard = baseUsefulRate * (1 - rentalRate) * upgradeFactor;
+        const hitProbability = 1 - (1 - pUpgradeCard) ** pack.offered;
+        const replaceUrgency = unstableFull ? 8.0 : (coreXMultCount === 0 && (ante === null || ante >= 3)) ? 6.5 : 4.5;
+        const sizeMultiplier = pack.choose >= 2 ? 1.15 : 1.0;
+        const instabilityBonus = unstableFull ? 2.8 : (context.laterUnstable ? 1.5 : 0);
+        const upgradeUtility = hitProbability * replaceUrgency * sizeMultiplier + instabilityBonus + redCardBonus;
+        const floorUtility = hasRedCard && redCardSkipFloor > 0 ? redCardSkipFloor : 0;
+        const netUtilityScore = Math.max(upgradeUtility, floorUtility) + hallucinationBonus - effectiveCost;
+        const blockedByCap = interest.breaksMaxCap && context.baseStable === true && !unstableFull;
+        const blockedByEndgame = finalBossShop && context.baseStable === true;
+        const surplusReplace = interest.loss === 0 && (!interest.hasInterest || moneyAfter >= interest.capDollars)
+          && (pack.offered >= 4 || price <= rerollCost);
+        const redCardGrowth = floorUtility > 0 && interest.loss === 0 && (!interest.hasInterest || moneyAfter >= interest.capDollars);
+        const strong = !blockedByCap && !blockedByEndgame && netUtilityScore > 0
+          && (unstableFull || surplusReplace || redCardGrowth);
+        const tier: PackEvTier = strong ? 'strong' : (!blockedByCap && !blockedByEndgame && netUtilityScore > 0 ? 'moderate' : 'pass');
+        const cleanNote = rentalRate > 0 ? `, ~${pct(pNonRental)} sin alquiler` : '';
+        return {
+          offerId: offer.offerId, catalogId: offer.catalogId, name: pack.name, family, size, price, moneyAfter,
+          interestCostNow: interest.loss, expectedDirectCash: 0, hitProbability, netUtilityScore,
+          recommended: tier === 'strong', tier,
+          reason: `EV de mejora en sobre Buffoon (vender+elegir con ${owned?.length ?? slots}/${slots} huecos, ${pack.offered} comodines, ~${pct(hitProbability)} de mejora útil${cleanNote}).`,
+        };
+      }
       if (hasRedCard && redCardSkipFloor > 0 && !interest.breaksMaxCap && interest.loss === 0
         && (!interest.hasInterest || moneyAfter >= interest.capDollars)) {
         const netUtilityScore = redCardSkipFloor + hallucinationBonus - effectiveCost;
@@ -249,14 +306,9 @@ function evaluateLegalPackOfferEv(
           reason: 'Tarjeta roja garantiza +3 Mult permanente al omitir el sobre (y permite revisar si sale un Negativo).',
         };
       }
-      return basePass('Sin huecos libres para comodines del sobre.', 0, 0, interest.loss);
+      return basePass('Sin huecos libres ni pieza claramente reemplazable para comodines del sobre.', 0, 0, interest.loss);
     }
     const openSlots = slots - owned.length;
-    const rentalRate = stake?.rental ? PACK_POOL_CONSTANTS.goldStakeRentalRate : 0;
-    const baseUsefulRate = deck?.scoring === 'floor_average'
-      ? PACK_POOL_CONSTANTS.plasmaUsefulJokerRate
-      : PACK_POOL_CONSTANTS.cleanUsefulJokerRate;
-    const pNonRental = 1 - rentalRate ** pack.offered;
     const pCardHit = baseUsefulRate * (1 - rentalRate);
     const hitProbability = 1 - (1 - pCardHit) ** pack.offered;
     const cheapMultiOffer = interest.loss === 0 && (!interest.hasInterest || moneyAfter >= interest.capDollars)

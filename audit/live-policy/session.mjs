@@ -22,7 +22,7 @@ const defaultJournal = '.browser-runtime/live-policy/run.jsonl';
 const phases = {
   BLIND_SELECT: new Set(['select','skip']),
   SHOP: new Set(['next_round','buy','sell','use','reroll','rearrange']),
-  SMODS_BOOSTER_OPENED: new Set(['pack']),
+  SMODS_BOOSTER_OPENED: new Set(['pack','sell','rearrange']),
   SELECTING_HAND: new Set(['play','discard','use','rearrange','sell']),
   ROUND_EVAL: new Set(['cash_out']),
 };
@@ -65,7 +65,9 @@ export function advanceTracker(previous, visible, decision) {
     } else next.unusedDiscards = null;
   }
   const consumed = method === 'pack' ? selectedItem(visible.pack,params.card)
-    : method === 'use' ? selectedItem(visible.consumables,params.consumable) : undefined;
+    : method === 'use' ? selectedItem(visible.consumables,params.consumable)
+    : method === 'buy' && params.use === true ? selectedItem(visible.shop,params.card)
+    : undefined;
   if (consumed) {
     if (consumed.set === 'PLANET') next.planetsUsed.push(consumed.key);
     else if (consumed.set === 'TAROT') next.tarotsUsed++;

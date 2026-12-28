@@ -615,6 +615,11 @@ export function generateShopCandidates(
   // Instant usable Tarots (Hermit, Temperance, Emperor, High Priestess, Judgement, Wheel, Fool).
   if(INSTANT_TAROTS.has(offer.catalogId)){
    if((offer.catalogId==='c_emperor'||offer.catalogId==='c_high_priestess')&&!hasConsRoom)continue;
+   if(offer.catalogId==='c_fool'){
+    const priorTarots=value(ctx?.tarotsUsed)??0;
+    const priorPlanets=value(ctx?.planetsUsed)?.length??0;
+    if(!hasConsRoom||(priorTarots===0&&priorPlanets===0))continue;
+   }
    if(offer.catalogId==='c_judgement'&&!hasSlot)continue;
    if(offer.catalogId==='c_wheel_of_fortune'&&owned.length===0)continue;
    let netCashGain=-price;
@@ -624,6 +629,12 @@ export function generateShopCandidates(
     netCashGain=Math.min(50,ownedSellSum)-price;
    }
    const moneyAfter=money+netCashGain;
+   const tarotProj=projectCashDeltaState(state,netCashGain);
+   const projCtx=value(tarotProj.observed.jokerContext);
+   const prevTarots=projCtx?.tarotsUsed;
+   if(projCtx&&prevTarots?.status==='known'){
+    projCtx.tarotsUsed=valueFact(prevTarots.value+1);
+   }
    candidates.push({
     action:{
      actionId:`buy_use_tarot:${offer.offerId}`,
@@ -637,7 +648,7 @@ export function generateShopCandidates(
      steps:[`Compra y usa ${offer.label||offer.catalogId}`],
      metadata:{isFree:price===0,catalogId:offer.catalogId},
     },
-    projectedState:projectCashDeltaState(state,netCashGain),
+    projectedState:tarotProj,
     immediateNetCashGain:netCashGain,
     offerLabel:offer.label||offer.catalogId,
    });
