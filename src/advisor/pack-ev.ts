@@ -114,10 +114,10 @@ function roundStateInfo(state: GameStateV02) {
   return {ante, firstShop, finalBossShop};
 }
 
-function interestImpact(state: GameStateV02, money: number, price: number) {
+function interestImpact(state: GameStateV02, money: number, price: number, finalBossShop = false) {
   const deck = deckDefinition(value(state.observed.deckId) ?? '');
   const vouchers = value(state.observed.outOfScope)?.vouchers;
-  if (!deck || !deck.income.interest) {
+  if (!deck || !deck.income.interest || finalBossShop) {
     return {hasInterest: false, cap: 0, capDollars: 0, loss: 0, breaksMaxCap: false};
   }
   const cap = vouchers ? interestCap(vouchers) : 5;
@@ -188,7 +188,11 @@ export function evaluatePackOfferEv(state: GameStateV02, offer: PackOffer, conte
 
   if (context.survivalMix !== undefined && Number.isFinite(context.survivalMix)) {
     const s = Math.min(1, Math.max(0, context.survivalMix));
-    const recSignal = (a: PackEvAssessment) => (a.recommended ? (a.tier === 'strong' ? 1.0 : 0.65) : 0);
+    const recSignal = (a: PackEvAssessment) => (
+      a.recommendedSignal !== undefined
+        ? a.recommendedSignal
+        : (a.recommended ? (a.tier === 'strong' ? 1.0 : 0.65) : 0)
+    );
     if (s <= 0) {
       const stable = evalLegalPack({ simulated: false, ...(context.objective ? { objective: context.objective } : {}) });
       return { ...stable, recommendedSignal: recSignal(stable) };
@@ -239,8 +243,16 @@ function evaluateLegalPackOfferEv(
 ): PackEvAssessment {
 
   const {ante, firstShop, finalBossShop} = roundStateInfo(state);
-  const interest = interestImpact(state, money, price);
-  const effectiveCost = price + 2 * interest.loss;
+  const interest = interestImpact(state, money, price, finalBossShop);
+  const isUnstable = context.simulated && context.baseStable === false;
+  // In critical survival (`isUnstable`), future interest loss is far less valuable than immediate survival;
+  // at Ante 8 Final Boss, `interest.loss` is already 0.
+  const interestCostWeight = isUnstable ? 0.5 : 2.0;
+  const effectiveCost = price + interestCostWeight * interest.loss;
+  const moderateSignal = (net: number) => Math.max(0.35, Math.min(0.70, 0.35 + 0.12 * Math.max(0, net)));
+  const signalForTier = (tier: PackEvTier, net: number) => (
+    tier === 'strong' ? 1.0 : tier === 'moderate' ? moderateSignal(net) : 0
+  );
   const owned = value(state.observed.jokers);
   const slots = value(state.observed.resources.jokerSlots);
   const vouchers = value(state.observed.outOfScope)?.vouchers ?? [];
@@ -292,17 +304,19 @@ function evaluateLegalPackOfferEv(
         return {
           offerId: offer.offerId, catalogId: offer.catalogId, name: pack.name, family, size, price, moneyAfter,
           interestCostNow: interest.loss, expectedDirectCash: 0, hitProbability, netUtilityScore,
-          recommended: tier === 'strong', tier,
+          recommended: tier === 'strong', recommendedSignal: signalForTier(tier, netUtilityScore), tier,
           reason: `EV de mejora en sobre Buffoon (vender+elegir con ${owned?.length ?? slots}/${slots} huecos, ${pack.offered} comodines, ~${pct(hitProbability)} de mejora útil${cleanNote}).`,
         };
       }
-      if (hasRedCard && redCardSkipFloor > 0 && !interest.breaksMaxCap && interest.loss === 0
-        && (!interest.hasInterest || moneyAfter >= interest.capDollars)) {
+      if (hasRedCard && redCardSkipFloor > 0 && !(interest.breaksMaxCap && context.baseStable === true && !isUnstable)
+        && (interest.loss === 0 || (interest.loss <= 1 && (!interest.hasInterest || isUnstable || moneyAfter >= Math.max(0, interest.capDollars - 5))))) {
         const netUtilityScore = redCardSkipFloor + hallucinationBonus - effectiveCost;
+        const strongRed = netUtilityScore > 0 && interest.loss === 0 && (!interest.hasInterest || moneyAfter >= interest.capDollars);
+        const tier: PackEvTier = strongRed ? 'strong' : (netUtilityScore > 0 ? 'moderate' : 'pass');
         return {
           offerId: offer.offerId, catalogId: offer.catalogId, name: pack.name, family, size, price, moneyAfter,
           interestCostNow: interest.loss, expectedDirectCash: 0, hitProbability: 1, netUtilityScore,
-          recommended: netUtilityScore > 0, tier: netUtilityScore > 0 ? 'strong' : 'pass',
+          recommended: tier === 'strong', recommendedSignal: signalForTier(tier, netUtilityScore), tier,
           reason: 'Tarjeta roja garantiza +3 Mult permanente al omitir el sobre (y permite revisar si sale un Negativo).',
         };
       }
@@ -339,7 +353,7 @@ function evaluateLegalPackOfferEv(
     return {
       offerId: offer.offerId, catalogId: offer.catalogId, name: pack.name, family, size, price, moneyAfter,
       interestCostNow: interest.loss, expectedDirectCash: 0, hitProbability, netUtilityScore,
-      recommended: tier === 'strong', tier, reason,
+      recommended: tier === 'strong', recommendedSignal: signalForTier(tier, netUtilityScore), tier, reason,
     };
   }
 
@@ -356,7 +370,7 @@ function evaluateLegalPackOfferEv(
     const netUtilityScore = expectedDirectCash + deckUtility + hallucinationBonus + redCardBonus - effectiveCost;
     const selfFunding = expectedDirectCash >= effectiveCost;
     const preservesCap = interest.loss === 0 && (!interest.hasInterest || moneyAfter >= interest.capDollars);
-    const fallbackMid = !context.simulated && ante !== null && ante >= 2 && moneyAfter >= 8 && interest.loss <= 1 && netUtilityScore >= 1.0;
+    const fallbackMid = (!context.simulated || isUnstable) && ante !== null && ante >= 2 && moneyAfter >= 8 && interest.loss <= 1 && netUtilityScore >= 1.0;
     const blocked = (interest.breaksMaxCap && context.baseStable === true && !selfFunding) || (finalBossShop && context.baseStable === true && !selfFunding);
     const strong = !blocked && netUtilityScore > 0 && (selfFunding || preservesCap || fallbackMid);
     const tier: PackEvTier = strong ? 'strong' : (!blocked && netUtilityScore > 0 ? 'moderate' : 'pass');
@@ -365,7 +379,7 @@ function evaluateLegalPackOfferEv(
     return {
       offerId: offer.offerId, catalogId: offer.catalogId, name: pack.name, family, size, price, moneyAfter,
       interestCostNow: interest.loss, expectedDirectCash, hitProbability: Math.max(econHitProb, deckHitProb),
-      netUtilityScore, recommended: tier === 'strong', tier, reason,
+      netUtilityScore, recommended: tier === 'strong', recommendedSignal: signalForTier(tier, netUtilityScore), tier, reason,
     };
   }
 
@@ -412,10 +426,14 @@ function evaluateLegalPackOfferEv(
       && (interest.loss === 0 || (!context.simulated && moneyAfter >= 5) || (context.simulated && context.baseStable === false));
     const constellationStrong = hasConstellation && !blockedByCap && !finalBossShop
       && (interest.loss === 0 || (interest.hasInterest && moneyAfter >= interest.capDollars));
-    const surplusScaling = primaryHand !== null && interest.loss === 0 && (!interest.hasInterest || moneyAfter >= interest.capDollars)
-      && (context.laterUnstable === true
-        || (context.simulated && context.baseStable === false)
-        || (!context.simulated && ante !== null && ante >= 3 && (!interest.hasInterest || moneyAfter >= interest.capDollars + 5)));
+    const surplusScaling = primaryHand !== null && (
+      (interest.loss === 0 && (!interest.hasInterest || moneyAfter >= interest.capDollars)
+        && (context.laterUnstable === true
+          || isUnstable
+          || finalBossShop
+          || (!context.simulated && ante !== null && ante >= 3 && (!interest.hasInterest || moneyAfter >= interest.capDollars + 5))))
+      || (isUnstable && interest.loss <= 1 && moneyAfter >= 0)
+    );
     const strong = netUtilityScore > 0 && (telescopeStrong || constellationStrong || surplusScaling);
     const tier: PackEvTier = strong ? 'strong' : (!blockedByCap && netUtilityScore > 0 ? 'moderate' : 'pass');
     const handLabel = primaryHand ? HAND_NAMES[primaryHand] : 'tu mano principal';
@@ -427,15 +445,16 @@ function evaluateLegalPackOfferEv(
     return {
       offerId: offer.offerId, catalogId: offer.catalogId, name: pack.name, family, size, price, moneyAfter,
       interestCostNow: interest.loss, expectedDirectCash: 0, hitProbability, netUtilityScore,
-      recommended: tier === 'strong', tier, reason,
+      recommended: tier === 'strong', recommendedSignal: signalForTier(tier, netUtilityScore), tier, reason,
     };
   }
 
   if (family === 'spectral') {
     const handSize = value(state.observed.resources.handSize) ?? 8;
     const fullSlots = slots !== undefined && owned !== undefined && owned.length >= slots;
+    const spectralHighCash = interest.hasInterest ? Math.min(30, interest.capDollars + 5) : 30;
     const lateFullBlocked = (ante !== null && ante >= 8 && fullSlots)
-      || (ante !== null && ante >= 6 && fullSlots && (moneyAfter >= 30 || !interest.hasInterest || moneyAfter >= interest.capDollars + 15))
+      || (ante !== null && ante >= 6 && fullSlots && (moneyAfter >= spectralHighCash || !interest.hasInterest || moneyAfter >= interest.capDollars + 15))
       || (finalBossShop && fullSlots);
     const extraHits = (moneyAfter <= 10 ? 1 : 0)
       + (owned?.length === 1 ? 1 : 0)
@@ -460,20 +479,22 @@ function evaluateLegalPackOfferEv(
     return {
       offerId: offer.offerId, catalogId: offer.catalogId, name: pack.name, family, size, price, moneyAfter,
       interestCostNow: interest.loss, expectedDirectCash, hitProbability, netUtilityScore,
-      recommended: tier === 'strong', tier, reason,
+      recommended: tier === 'strong', recommendedSignal: signalForTier(tier, netUtilityScore), tier, reason,
     };
   }
 
   // Standard Pack: deck dilution makes EV negative unless Hologram (+0.25x Mult) or Red Card (+3 Mult on skip).
   const hasHologram = owned?.some(j => j.catalogId === 'hologram') ?? false;
   if (!hasHologram) {
-    if (hasRedCard && redCardSkipFloor > 0 && !interest.breaksMaxCap && interest.loss === 0
-      && (!interest.hasInterest || moneyAfter >= interest.capDollars)) {
+    if (hasRedCard && redCardSkipFloor > 0 && !(interest.breaksMaxCap && context.baseStable === true && !isUnstable)
+      && (interest.loss === 0 || (interest.loss <= 1 && (!interest.hasInterest || isUnstable || moneyAfter >= Math.max(0, interest.capDollars - 5))))) {
       const netUtilityScore = redCardSkipFloor + hallucinationBonus - effectiveCost;
+      const strongRed = netUtilityScore > 0 && interest.loss === 0 && (!interest.hasInterest || moneyAfter >= interest.capDollars);
+      const tier: PackEvTier = strongRed ? 'strong' : (netUtilityScore > 0 ? 'moderate' : 'pass');
       return {
         offerId: offer.offerId, catalogId: offer.catalogId, name: pack.name, family, size, price, moneyAfter,
         interestCostNow: interest.loss, expectedDirectCash: 0, hitProbability: 1, netUtilityScore,
-        recommended: netUtilityScore > 0, tier: netUtilityScore > 0 ? 'strong' : 'pass',
+        recommended: tier === 'strong', recommendedSignal: signalForTier(tier, netUtilityScore), tier,
         reason: 'Tarjeta roja garantiza +3 Mult permanente al omitir el sobre (y te deja ver sellos/ediciones antes de omitir).',
       };
     }
@@ -482,17 +503,18 @@ function evaluateLegalPackOfferEv(
   const hitProbability = 1;
   const netUtilityScore = (pack.choose >= 2 ? 10.0 : 7.0) + hallucinationBonus - effectiveCost;
   const blocked = (interest.breaksMaxCap && context.baseStable === true) || (finalBossShop && context.baseStable === true);
+  const holoCapFloor = interest.hasInterest ? Math.min(25, interest.capDollars) : 0;
   const strong = !blocked && netUtilityScore > 0
     && (interest.loss === 0
-      || (!context.simulated && interest.loss <= 1 && moneyAfter >= 25)
-      || (context.simulated && context.baseStable === false)
+      || (!context.simulated && interest.loss <= 1 && moneyAfter >= holoCapFloor)
+      || isUnstable
       || context.laterUnstable === true);
   const tier: PackEvTier = strong ? 'strong' : (!blocked && netUtilityScore > 0 ? 'moderate' : 'pass');
   const reason = `Holograma garantiza +${pack.choose >= 2 ? '0.5x' : '0.25x'} Mult permanente al añadir cartas del sobre.`;
   return {
     offerId: offer.offerId, catalogId: offer.catalogId, name: pack.name, family, size, price, moneyAfter,
     interestCostNow: interest.loss, expectedDirectCash: 0, hitProbability, netUtilityScore,
-    recommended: tier === 'strong', tier, reason,
+    recommended: tier === 'strong', recommendedSignal: signalForTier(tier, netUtilityScore), tier, reason,
   };
 }
 

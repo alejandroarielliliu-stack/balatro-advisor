@@ -412,11 +412,20 @@ function evaluateSingleJokerForHand(
   }
   case 'photograph': {
    if(!faceDebuffed){
-    const hasChad=jokers.some(j=>j.catalogId==='hanging_chad');
-    const baseFaceProb=hasPareidolia?1.0:(cards>=4?0.75:cards>=2?0.55:0.35);
-    const faceProb=baseFaceProb*(isNeedle?0.75:1.0)*activeSuitRatio;
-    const eff=hasChad?1+(Math.pow(2,3)-1)*faceProb:1+faceProb;
-    xmult*=eff;
+    const faceCount=deckSummary?((deckSummary.full.ranks.J??0)+(deckSummary.full.ranks.Q??0)+(deckSummary.full.ranks.K??0)):null;
+    if(calibrated&&!hasPareidolia&&faceCount===0){
+     isDormantXMult=true;
+    } else {
+     const hasChad=jokers.some(j=>j.catalogId==='hanging_chad');
+     const baseFaceProb=hasPareidolia?1.0:(cards>=4?0.75:cards>=2?0.55:0.35);
+     const deckFaceScale=(calibrated&&!hasPareidolia&&deckSummary&&deckSummary.full.total>0)
+      ?Math.min(1.25,(faceCount!/deckSummary.full.total)/(12/52))
+      :1.0;
+     const faceProb=Math.min(1,baseFaceProb*deckFaceScale)*(isNeedle?0.75:1.0)*activeSuitRatio;
+     const eff=hasChad?1+(Math.pow(2,3)-1)*faceProb:1+faceProb;
+     xmult*=eff;
+     if(eff<=1.05)isDormantXMult=true;
+    }
    } else {
     isDormantXMult=true;
    }
@@ -440,10 +449,15 @@ function evaluateSingleJokerForHand(
     xmult*=2.1;
    } else {
     const darkRatio=cal?.darkSuitRatio??0.5;
-    let factor=darkRatio>=0.65?2.2:1.65;
-    if(isNeedle)factor=Math.min(factor,1.35);
-    if(discardsPerRound===0)factor=Math.min(factor,1.35);
-    xmult*=factor;
+    if(deckSummary&&darkRatio<=0.05){
+     isDormantXMult=true;
+    } else {
+     let factor=darkRatio>=0.65?2.2:darkRatio>=0.40?1.65:(1+1.5*darkRatio);
+     if(isNeedle)factor=Math.min(factor,1.35);
+     if(discardsPerRound===0)factor=Math.min(factor,1.35);
+     xmult*=factor;
+     if(factor<=1.1)isDormantXMult=true;
+    }
    }
    break;
   }
@@ -513,8 +527,19 @@ function evaluateSingleJokerForHand(
    break;
   }
   case 'triboulet': {
-   if(!faceDebuffed)xmult*=1+(1.8-1)*(isNeedle?0.75:1.0)*activeSuitRatio;
-   else isDormantXMult=true;
+   if(!faceDebuffed){
+    const kqCount=deckSummary?((deckSummary.full.ranks.K??0)+(deckSummary.full.ranks.Q??0)):null;
+    if(calibrated&&kqCount===0){
+     isDormantXMult=true;
+    } else {
+     const kqScale=(calibrated&&deckSummary&&deckSummary.full.total>0)
+      ?Math.min(1.4,(kqCount!/deckSummary.full.total)/(8/52))
+      :1.0;
+     xmult*=1+(1.8-1)*kqScale*(isNeedle?0.75:1.0)*activeSuitRatio;
+    }
+   } else {
+    isDormantXMult=true;
+   }
    break;
   }
   case 'baron': {
@@ -529,10 +554,66 @@ function evaluateSingleJokerForHand(
    }
    break;
   }
-  case 'bloodstone': xmult*=hand==='flush'?(isNeedle?1.45:1.75):1.15; break;
-  case 'ancient': xmult*=hand==='flush'?(isNeedle?1.45:1.8):1.15; break;
-  case 'flower_pot': xmult*=cards>=4?(isNeedle?1.25:1.5):1; if(cards<4)isDormantXMult=true; break;
-  case 'seeing_double': xmult*=cards>=4?(isNeedle?1.35:1.6):1; if(cards<4)isDormantXMult=true; break;
+  case 'bloodstone': {
+   if(calibrated&&deckSummary&&deckSummary.full.total>0){
+    const heartCount=(deckSummary.full.suits.H??0)+(hasSmeared?(deckSummary.full.suits.D??0):0)+(deckSummary.full.enhancements.wild??0);
+    if(heartCount===0){
+     isDormantXMult=true;
+    } else {
+     const heartScale=Math.min(1.5,(heartCount/deckSummary.full.total)/0.25);
+     const baseGain=(hand==='flush'?(isNeedle?0.45:0.75):0.15)*heartScale;
+     xmult*=1+baseGain*activeSuitRatio;
+    }
+   } else {
+    xmult*=hand==='flush'?(isNeedle?1.45:1.75):1.15;
+   }
+   break;
+  }
+  case 'ancient': {
+   if(calibrated&&deckSummary&&deckSummary.full.total>0){
+    const rawSuit=knownCounter(joker,'suit');
+    const suitKey=rawSuit===0?'S':rawSuit===1?'H':rawSuit===2?'D':rawSuit===3?'C':undefined;
+    if(suitKey){
+     const matchCount=(deckSummary.full.suits[suitKey]??0)+(deckSummary.full.enhancements.wild??0);
+     if(matchCount===0){
+      isDormantXMult=true;
+     } else {
+      const suitScale=Math.min(1.5,(matchCount/deckSummary.full.total)/0.25);
+      xmult*=1+(hand==='flush'?(isNeedle?0.45:0.8):0.15)*suitScale*activeSuitRatio;
+     }
+    } else {
+     xmult*=hand==='flush'?(isNeedle?1.45:1.8):1.15;
+    }
+   } else {
+    xmult*=hand==='flush'?(isNeedle?1.45:1.8):1.15;
+   }
+   break;
+  }
+  case 'flower_pot': {
+   if(cards<4){
+    isDormantXMult=true;
+   } else if(calibrated&&deckSummary){
+    const wilds=deckSummary.full.enhancements.wild??0;
+    const present=(['S','H','D','C'] as const).filter(s=>(deckSummary.full.suits[s]??0)>0).length;
+    if(present+wilds<4)isDormantXMult=true;
+    else xmult*=(isNeedle?1.25:1.5);
+   } else {
+    xmult*=(isNeedle?1.25:1.5);
+   }
+   break;
+  }
+  case 'seeing_double': {
+   if(cards<4){
+    isDormantXMult=true;
+   } else if(calibrated&&deckSummary){
+    const clubs=(deckSummary.full.suits.C??0)+(hasSmeared?(deckSummary.full.suits.S??0):0)+(deckSummary.full.enhancements.wild??0);
+    if(clubs===0)isDormantXMult=true;
+    else xmult*=(isNeedle?1.35:1.6);
+   } else {
+    xmult*=(isNeedle?1.35:1.6);
+   }
+   break;
+  }
   case 'idol': isDormantXMult=true; break;
   default: {
    // Generic fallback from FIT_PROFILES for lesser-used flat scoring jokers.
@@ -800,7 +881,7 @@ export function estimatePartialRunScore(
 
  const inSet2B=(id:string,set:ReadonlySet<string>):boolean=>{
   if(set.has(id))return true;
-  if(!shopCal2B)return false;
+  if(!shopCal2B&&!options?.shop2B)return false;
   const norm=normalizeCanonicalJokerId(id);
   if(set.has(norm))return true;
   if(norm==='trousers'&&set.has('spare_trousers'))return true;

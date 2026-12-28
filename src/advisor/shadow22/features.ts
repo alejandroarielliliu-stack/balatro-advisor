@@ -874,9 +874,12 @@ export function extractShadow22Features(pub: PublicDecisionState): Shadow22Featu
 
   // Economy, interest, vouchers & persistent consumables
   const moneyNorm = clamp(pub.money / 50, -0.4, 2.5);
-  const interestSteps = Math.min(Math.floor(capDollars / 5), Math.max(0, Math.floor(pub.money / 5)));
+  const isFinalBoss = ante === 8 && pub.nextBlindKind === 'boss';
+  const interestSteps = isFinalBoss
+    ? 0
+    : Math.min(Math.floor(capDollars / 5), Math.max(0, Math.floor(pub.money / 5)));
   const interestEarnedNorm = clamp(interestSteps / 10, 0, 2.0);
-  const effectiveReserve = (ante === 8 && pub.nextBlindKind === 'boss' && !hasJoker('bull') && !hasJoker('bootstraps'))
+  const effectiveReserve = (isFinalBoss && !hasJoker('bull') && !hasJoker('bootstraps'))
     ? 0
     : capDollars;
   const interestCapDeficitNorm = effectiveReserve > 0

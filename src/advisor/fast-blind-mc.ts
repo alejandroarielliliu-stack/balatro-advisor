@@ -432,8 +432,15 @@ function precompileState(state:GameStateV02,strictObservedCounters=false,shop2B=
    .filter(x=>!x.j.eternal&&x.j.id!=='blueprint'&&x.j.id!=='brainstorm');
   if(jokers.length>=2&&sellableIdx.length>0){
    const rankWeak=(j:CompiledJoker)=>{
+    if(j.id==='luchador')return 0;
     if(j.cX100&&j.cX100>120)return 100;
-    if(VERDANT_STRONG_XMULT.has(j.id))return 80;
+    if(VERDANT_STRONG_XMULT.has(j.id)){
+     if(j.id==='baseball'){
+      const uncommons=jokers.filter(x=>x!==j&&ALL_JOKER_FACTS[x.id]?.rarity===2).length;
+      if(uncommons===0)return 10+j.sellVal;
+     }
+     return 80;
+    }
     if((j.cMult??0)>=12||(j.cChips??0)>=80)return 50;
     return 10+j.sellVal;
    };

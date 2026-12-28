@@ -10,12 +10,12 @@ import {estimateBlindSurvival} from './next-blind-survival.js';
 import type {BlindSurvivalEstimate,BlindSurvivalOptions} from './next-blind-survival.js';
 import type {PackEvContext} from './pack-ev.js';
 import type {PartialScoreProxyEstimate} from './partial-score-proxy.js';
-import {effectiveInterestReserve} from './shop-fallback.js';
+import {effectiveInterestReserve,isFinalBossShop,ownsCashScalingJoker} from './shop-fallback.js';
 import {projectUpcomingRound} from './shop-joker-survival.js';
 import {inferPrimaryHand} from './skip-tag-strategy.js';
 import {computeContinuousDeficit,computeDeficitRelief,computeSurvivalMix,computeTacticalCashReserve,effectiveSimBaseWinRate} from './strategic-features.js';
 import type {HorizonCashCacheEntry,LegalSimIntervention,SimulationProvenance,SimulationQuantiles,SimulationScenarioMeta,SimulationSignal} from './strategic-features.js';
-import {assessShopShadow,buildSpanishReason,interpolateRegimeParams,toShopRecommendation,topPositiveContributions,topPositiveContributionsWithWeights} from './utility-policy.js';
+import {assessShopShadow,buildSpanishReason,computeEffectiveHoldThreshold,interpolateRegimeParams,toShopRecommendation,topPositiveContributions,topPositiveContributionsWithWeights} from './utility-policy.js';
 import type {FeatureContribution,ScoredShadowCandidate,ShadowShopAssessment,ShadowShopOptions} from './utility-policy.js';
 import {UTILITY_MODEL_V2_0_SEED} from './models/utility-v2.0-seed.js';
 import {SHOP_REVEAL_TABLE_B2} from './models/shop-reveal-b2.js';
@@ -255,7 +255,15 @@ function resolveFastMcCandidateState(
  scenarioSel:SelectiveSimScenarioSelection,
  nextBlindScenario:boolean,
  baseCanSellLuchador:boolean,
+ shop2B=false,
 ):{evalState:GameStateV02;legalIntervention?:LegalSimIntervention|undefined} {
+ // BUG-06c: When the player ALREADY owns a sellable Luchador and we are evaluating the Boss Blind,
+ // any state that retains a sellable Luchador (including `hold`) can legally sacrifice it on turn 0;
+ // states that sell/swap away Luchador face the full undisabled Boss!
+ if(shop2B&&baseCanSellLuchador&&scenarioSel.evaluated.blindKind==='boss'&&canSellLuchador(candState)){
+  const disabled=bossScenario(candState,true,true);
+  if(disabled)return {evalState:disabled,legalIntervention:'luchador_boss_disable'};
+ }
  if(nextBlindScenario){
   // At d = 0 (immediate boss), simulate legal Luchador sale via bossScenario(projected, true, true)
   // even when initial margins tie (`logScoreToBoss === logScoreToNextBlind`), only if sellable.
@@ -271,8 +279,11 @@ function resolveFastMcCandidateState(
   return {evalState:candState};
  }
  if(scenarioSel.bindingBoss){
-  const losesBoss=boughtJokerCatalogId==='luchador';
-  return {evalState:bossScenario(candState,losesBoss)??candState};
+  if(boughtJokerCatalogId==='luchador'&&canSellLuchador(candState)){
+   const disabled=bossScenario(candState,true,true);
+   if(disabled)return {evalState:disabled,legalIntervention:'luchador_boss_disable'};
+  }
+  return {evalState:bossScenario(candState,false)??candState};
  }
  return {evalState:candState};
 }
@@ -399,14 +410,14 @@ export function runSelectiveShopSimulation(
 
  const started=now();
  const deadlineMs=started+budgetMs;
- const baseCanSellLuchador=nextBlindScenario&&scenarioSel.distance===0?canSellLuchador(state):false;
+ const baseCanSellLuchador=(nextBlindScenario||options.shop2B===true)?canSellLuchador(state):false;
 
  const evaluateOne=(
   candState:GameStateV02,
   boughtJokerCatalogId?:string,
  ):{evaluated:EvaluatedSim;legalIntervention?:LegalSimIntervention|undefined}|null=>{
   if(isFastMc&&!options.estimate){
-   const resolved=resolveFastMcCandidateState(candState,boughtJokerCatalogId,scenarioSel,nextBlindScenario,baseCanSellLuchador);
+   const resolved=resolveFastMcCandidateState(candState,boughtJokerCatalogId,scenarioSel,nextBlindScenario,baseCanSellLuchador,options.shop2B===true);
    const evaluated=evaluateFastMcWithCache(resolved.evalState,{
     samples,
     deadlineMs,
@@ -472,6 +483,7 @@ export function runSelectiveShopSimulation(
   ...(baseEval.relativeDeficit!==undefined?{relativeDeficit:baseEval.relativeDeficit}:{}),
   ...(baseEval.quantiles!==undefined?{quantiles:baseEval.quantiles}:{}),
   ...(baseEval.handsPerRound!==undefined?{handsPerRound:baseEval.handsPerRound}:{}),
+  ...(baseEvalPack?.legalIntervention?{legalIntervention:baseEvalPack.legalIntervention}:{}),
   provenance:'simulated',
  };
  const inheritedSignal:SimulationSignal={
@@ -913,7 +925,20 @@ export function evaluateSubsetShopRetry(
    return act.moneyAfter===null||act.moneyAfter>=reserve;
   };
   const bestNonHold=filteredRanked.find(r=>r.candidate.action.kind!=='hold'&&fitsObjective(r));
-  const holdThreshold=prev.effectiveHoldThreshold??model.regimes[prev.regime]?.holdThreshold??0.25;
+  const baseHoldThreshold=prev.effectiveHoldThreshold??model.regimes[prev.regime]?.holdThreshold??0.25;
+  const activeHoldWeight=prev.regimeMix
+   ?interpolateRegimeParams(model,{survival:prev.regimeMix.survival,otherRegime:prev.regimeMix.endgame>0?'endgame':'growth'}).weights.isHoldAction??0
+   :(model.regimes[prev.regime]?.weights.isHoldAction??0);
+  const effHoldWin=effectiveSimBaseWinRate(prev.selectiveSim.simByActionId?.get('hold'));
+  const holdThreshold=computeEffectiveHoldThreshold({
+   baseThreshold:baseHoldThreshold,
+   holdActionWeight:activeHoldWeight,
+   isFinalBoss:isFinalBossShop(currentState),
+   ownsCashScaler:ownsCashScalingJoker(currentState),
+   effHoldWinRate:effHoldWin,
+   bestNonHold,
+   shop2B:shadowOptions.shop2B===true,
+  });
   const chosen=bestNonHold&&bestNonHold.marginOverHold>=holdThreshold?bestNonHold:holdScored;
   if(chosen.topContributions.length===0){
    if(prev.regimeMix){
@@ -976,7 +1001,7 @@ export function evaluateSubsetShopRetry(
   shop2B:shadowOptions.shop2B,
   nextBlindScenario,
  });
- const baseCanSellLuchador=nextBlindScenario&&scenarioSel.distance===0?canSellLuchador(currentState):false;
+ const baseCanSellLuchador=(nextBlindScenario||shadowOptions.shop2B===true)?canSellLuchador(currentState):false;
 
  const mergedSim=new Map<string,SimulationSignal>();
  for(const [k,v] of prev.selectiveSim.simByActionId.entries()){
@@ -997,6 +1022,7 @@ export function evaluateSubsetShopRetry(
    scenarioSel,
    nextBlindScenario,
    baseCanSellLuchador,
+   shadowOptions.shop2B===true,
   );
   const evaluated=evaluateFastMcWithCache(resolved.evalState,{
    samples:retryOptions.samples,

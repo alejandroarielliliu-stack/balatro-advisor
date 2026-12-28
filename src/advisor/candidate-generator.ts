@@ -21,7 +21,7 @@ import type {PackEvAssessment,PackEvContext,PackFamily} from './pack-ev.js';
 import {normalizeCanonicalJokerId} from './shadow22/contract.js';
 import {
  ECON_JOKERS,TIER2_SCALING_JOKERS,TIER3_XMULT_JOKERS,UNMODELED_ACTIVE_ECON_JOKERS,
- interestLost,jokerName,
+ effectiveInterestReserve,interestLost,isFinalBossShop,jokerName,
 } from './shop-fallback.js';
 
 const value=<T>(fact:Fact<T>|undefined):T|undefined=>fact?.status==='known'?fact.value:undefined;
@@ -765,7 +765,8 @@ export function generateShopCandidates(
   const stickers=value(held.stickers)??[];
   if(stickers.includes('eternal'))continue;
   const sellVal=value(held.sellValue)??0;
-  const crossesInterest=Math.floor((money+sellVal)/5)>Math.floor(money/5)&&money<25;
+  const interestCapDollars=effectiveInterestReserve(state)??25;
+  const crossesInterest=!isFinalBossShop(state)&&Math.floor((money+sellVal)/5)>Math.floor(money/5)&&money<interestCapDollars;
   const specialSale=stickers.includes('rental')||held.catalogId==='egg'||held.catalogId==='diet_cola'||(ownsStencil&&held.catalogId!=='stencil');
   if(!specialSale&&!crossesInterest)continue;
   const proj=projectJokerSell(state,held,sellVal,h2SwapBaseValid,hasTurtleBeanOwned,hasOwnedCampfire,campfiresFastEligible);

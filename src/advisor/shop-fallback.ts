@@ -66,10 +66,10 @@ export const TIER3_XMULT_JOKERS:ReadonlySet<string>=new Set([
 ]);
 const LATE_UPGRADE_XMULT_JOKERS:ReadonlySet<string>=new Set([
  'blueprint','brainstorm','constellation','hologram','cavendish','blackboard','card_sharp',
- 'ramen','baseball','triboulet','canio','yorick'
+ 'ramen','baseball','triboulet','canio','caino','yorick'
 ]);
 const SCALING_MULT_JOKERS:ReadonlySet<string>=new Set([
- 'supernova','fortune_teller','red_card','green_joker','ride_the_bus','spare_trousers','flash'
+ 'supernova','fortune_teller','red_card','green_joker','ride_the_bus','spare_trousers','trousers','flash'
 ]);
 export const TIER2_SCALING_JOKERS:ReadonlySet<string>=new Set([
  'supernova','fortune_teller','red_card','green_joker','ride_the_bus','spare_trousers',
@@ -87,10 +87,10 @@ const CASH_SCALING_JOKERS:ReadonlySet<string>=new Set(['bull','bootstraps']);
 const UNIVERSAL_CORE_XMULT_JOKERS:ReadonlySet<string>=new Set([
  'blueprint','brainstorm','constellation','hologram','cavendish','blackboard','card_sharp',
  'ramen','photograph','baseball','steel_joker','drivers_license','throwback','acrobat','duo',
- 'triboulet','canio','yorick'
+ 'triboulet','canio','caino','yorick'
 ]);
 const STENCIL_LAST_SLOT_OVERRIDE_JOKERS:ReadonlySet<string>=new Set([
- 'blueprint','brainstorm','cavendish','hologram','constellation','triboulet','canio','yorick'
+ 'blueprint','brainstorm','cavendish','hologram','constellation','triboulet','canio','caino','yorick'
 ]);
 const FREE_PACK_FAMILY_PRIORITY:Readonly<Record<string,number>>={celestial:0,arcana:1,buffoon:2,spectral:3,standard:4};
 const FREE_PACK_SIZE_PRIORITY:Readonly<Record<string,number>>={mega:0,jumbo:1,normal:2};

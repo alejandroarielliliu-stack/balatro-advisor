@@ -17,7 +17,7 @@ import {SHOP_REVEAL_TABLE_B2} from './models/shop-reveal-b2.js';
 import type {ShopRevealTableArtifact} from './models/shop-reveal-b2.js';
 import {buildRevealBucketKeys,lookupRevealTableEntry,projectRevealBaseState,scoreRevealDelta} from './shop-continuation.js';
 import type {RevealFallbackReason,RevealTableLookupHit} from './shop-continuation.js';
-import {effectiveInterestReserve,projectEconomicHorizon,projectEconomicHorizonBreakdown} from './shop-fallback.js';
+import {effectiveInterestReserve,isFinalBossShop,ownsCashScalingJoker,projectEconomicHorizon,projectEconomicHorizonBreakdown} from './shop-fallback.js';
 import {inferPrimaryHand} from './skip-tag-strategy.js';
 import {computeSurvivalMix,computeTacticalCashReserve,effectiveSimBaseWinRate,extractStrategicFeatures,resolveLiquidityDeltaWeight} from './strategic-features.js';
 import type {HorizonCashCacheEntry,SimulationScenarioMeta,SimulationSignal,SurvivalMix} from './strategic-features.js';
@@ -388,6 +388,40 @@ function candidateTieOrder(a:ScoredShadowCandidate,b:ScoredShadowCandidate):numb
  return 0;
 }
 
+/** Compute the effective hold hysteresis threshold for the best non-hold candidate (BUG-07).
+ * - Preserves exact legacy `baseThreshold` when `shop2B === false` (bit-for-bit `utility-2.1-bt` parity).
+ * - Removes hold hysteresis for `$0` free offers, net-cash-creating tarots (Hermit/Temperance),
+ *   Ante 8 final boss shop without Bull/Bootstraps, and critical survival (`effHoldWinRate <= 0.15`).
+ * - Eliminates double hysteresis by subtracting positive `isHoldAction` weight already embedded in `marginOverHold`. */
+export function computeEffectiveHoldThreshold(options:{
+ baseThreshold:number;
+ holdActionWeight:number;
+ isFinalBoss:boolean;
+ ownsCashScaler:boolean;
+ effHoldWinRate?:number|undefined;
+ bestNonHold?:ScoredShadowCandidate|undefined;
+ shop2B:boolean;
+}):number {
+ if(!options.shop2B)return options.baseThreshold;
+ const act=options.bestNonHold?.candidate.action;
+ if(act&&(act.price===0||(options.bestNonHold?.candidate.immediateNetCashGain??-1)>0)){
+  return 0;
+ }
+ if(options.isFinalBoss&&!options.ownsCashScaler){
+  return 0;
+ }
+ if(options.effHoldWinRate!==undefined&&options.effHoldWinRate<=0.15){
+  return 0;
+ }
+ const positiveHoldBias=Math.max(0,options.holdActionWeight);
+ const deduped=Math.max(0.02,options.baseThreshold-positiveHoldBias);
+ if(options.effHoldWinRate!==undefined&&options.effHoldWinRate<0.50){
+  const t=Math.max(0,(options.effHoldWinRate-0.15)/0.35);
+  return Number((deduped*t).toFixed(4));
+ }
+ return Number(deduped.toFixed(4));
+}
+
 /** Run the unified Advisor 2.0/2.1 utility policy on a shop state.
  * Completely side-effect-free, <2 ms typical latency, strictly H1/H2.
  * Never mutates `state`. */
@@ -410,7 +444,8 @@ export function assessShopShadow(
  const requestedRevealContinuation=options.revealContinuation===true;
  const applyBossDistance=options.bossDistanceDiscount??nextBlindScenario;
  const bossDist=(nextBlindScenario||applyBossDistance)?computeBossDistance(state):undefined;
- const baseAlreadyCanSellLuchador=nextBlindScenario?canSellLuchador(state):false;
+ const baseAlreadyCanSellLuchador=(nextBlindScenario||shop2B)?canSellLuchador(state):false;
+ const holdSimAlreadyDisabledBoss=options.simByActionId?.get('hold')?.legalIntervention==='luchador_boss_disable';
  const manualReserve=objective?.purchaseReserve;
  const simSurvivalCutoff=mcRegime?0.65:0.85;
  const proxyOpts=(calibrated||strictObservedCounters||shopCal2B||shop2B||nextBlindScenario)
@@ -549,25 +584,40 @@ export function assessShopShadow(
    ?{...candidate,projectedState:projectRevealBaseState(state,candidate)}
    :candidate;
   let luchadorGain:number|undefined;
+  let luchadorLoss:number|undefined;
   const afterProxy=options.bossProxyCache&&evalCandidate.action.kind!=='hold'?cachedProxy(evalCandidate.projectedState):undefined;
   const candSim=options.simByActionId?.get(candidate.action.actionId);
   const mcSimulatedLuchador=Boolean(
-   nextBlindScenario
-   &&bossDist?.distance===0
-   &&candSim?.provenance==='simulated'
+   candSim?.provenance==='simulated'
    &&candSim.legalIntervention==='luchador_boss_disable',
   );
   const allowLuchadorProxy=shop2B
    &&!mcSimulatedLuchador
    &&evalCandidate.boughtJokerCatalogId==='luchador'
    &&baseProxy.logScoreToBoss<0
-   &&(!nextBlindScenario||(!baseAlreadyCanSellLuchador&&Boolean(bossDist?.hasSameAnteBoss)));
+   &&!baseAlreadyCanSellLuchador
+   &&(!nextBlindScenario||Boolean(bossDist?.hasSameAnteBoss));
   if(allowLuchadorProxy){
-   const disabled=bossScenario(evalCandidate.projectedState,true,nextBlindScenario);
+   const disabled=bossScenario(evalCandidate.projectedState,true,true);
    if(disabled){
     const rescued=estimatePartialRunScore(disabled,proxyOpts);
     const confidence=(margin:number)=>1/(1+Math.exp(-6*margin));
     luchadorGain=Math.max(0,confidence(rescued.logScoreToNextBlind)-confidence((afterProxy??baseProxy).logScoreToBoss));
+   }
+  }
+  const sellsLastLuchador=shop2B
+   &&baseAlreadyCanSellLuchador
+   &&!holdSimAlreadyDisabledBoss
+   &&evalCandidate.action.kind!=='hold'
+   &&!canSellLuchador(evalCandidate.projectedState)
+   &&baseProxy.logScoreToBoss<0
+   &&(!nextBlindScenario||Boolean(bossDist?.hasSameAnteBoss));
+  if(sellsLastLuchador){
+   const disabledBase=bossScenario(state,true,true);
+   if(disabledBase){
+    const rescued=estimatePartialRunScore(disabledBase,proxyOpts);
+    const confidence=(margin:number)=>1/(1+Math.exp(-6*margin));
+    luchadorLoss=Math.max(0,confidence(rescued.logScoreToNextBlind)-confidence((afterProxy??baseProxy).logScoreToBoss));
    }
   }
   const features=extractStrategicFeatures(state,evalCandidate,{
@@ -609,7 +659,8 @@ export function assessShopShadow(
   // when d > 0 (distant boss), weight analytical rescue once by b = 1 / (1 + d).
   const luchadorScale=applyBossDistance&&bossDist?bossDist.bossDiscount:1;
   const luchadorBonus=luchadorGain===undefined||mcSimulatedLuchador?0:5*luchadorScale*luchadorGain;
-  const adjusted=utility+luchadorBonus;
+  const luchadorPenalty=luchadorLoss===undefined?0:5*luchadorScale*luchadorLoss;
+  const adjusted=utility+luchadorBonus-luchadorPenalty;
   const hygieneCost=hygiene?hygiene.penalty(candidate):0;
   const score=hygiene?adjusted-hygieneCost:adjusted;
   return {candidate,features,score,hygieneCost,luchadorGain};
@@ -640,9 +691,18 @@ export function assessShopShadow(
   return act.moneyAfter===null||act.moneyAfter>=reserve;
  };
 
- // Respect explicit holdThreshold and optional user shop plan objective.
+ // Respect explicit holdThreshold (deduped for BUG-07 under shop2B) and optional user shop plan objective.
  const bestNonHold=scored.find(s=>s.candidate.action.kind!=='hold'&&fitsObjective(s));
- const chosen=bestNonHold&&bestNonHold.marginOverHold>=holdThreshold?bestNonHold:holdScored;
+ const effectiveDecisionHoldThreshold=computeEffectiveHoldThreshold({
+  baseThreshold:holdThreshold,
+  holdActionWeight:activeWeights.isHoldAction??0,
+  isFinalBoss:isFinalBossShop(state),
+  ownsCashScaler:ownsCashScalingJoker(state),
+  effHoldWinRate,
+  bestNonHold,
+  shop2B,
+ });
+ const chosen=bestNonHold&&bestNonHold.marginOverHold>=effectiveDecisionHoldThreshold?bestNonHold:holdScored;
  if(contribMode==='chosen'){
   chosen.topContributions=topPositiveContributionsWithWeights(chosen.features,holdEntry.features,activeWeights);
   if(bestNonHold&&bestNonHold!==chosen){

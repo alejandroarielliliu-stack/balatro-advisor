@@ -909,11 +909,12 @@ function scoreCelestialChoiceByIntent(planetKey, intent, backedRankMap, rankedIn
     + (STANDARD_BUILDABLE_HAND_IDS.has(handId) ? 4 : 0);
 }
 
-function scoreStandardPackCard(c) {
+function scoreStandardPackCard(c, visible = null) {
   let s = 0;
   const seal = String(c?.modifier?.seal ?? 'NONE').toUpperCase();
   const enh = String(c?.modifier?.enhancement ?? 'NONE').toUpperCase();
   const ed = String(c?.modifier?.edition ?? 'NONE').toUpperCase();
+  const rank = String(c?.value?.rank ?? '').toUpperCase();
   if (seal === 'BLUE') s += 100;
   else if (seal === 'PURPLE') s += 80;
   else if (seal === 'RED') s += 75;
@@ -921,9 +922,20 @@ function scoreStandardPackCard(c) {
   if (enh === 'STEEL') s += 50;
   else if (enh === 'GLASS') s += 45;
   else if (enh === 'LUCKY' || enh === 'MULT') s += 20;
+  else if (enh === 'BONUS' || enh === 'GOLD' || enh === 'WILD' || enh === 'STONE') s += 10;
   if (ed === 'POLYCHROME') s += 60;
   else if (ed === 'HOLO' || ed === 'HOLOGRAPHIC') s += 35;
   else if (ed === 'FOIL') s += 20;
+  if (visible) {
+    if (enh === 'LUCKY' && hasActiveVisibleJoker(visible, 'j_lucky_cat', 'lucky_cat')) s += 55;
+    if (enh === 'STONE' && hasActiveVisibleJoker(visible, 'j_stone', 'stone')) s += 45;
+    if (enh !== 'NONE' && hasActiveVisibleJoker(visible, 'j_vampire', 'vampire', 'j_drivers_license', 'drivers_license')) s += 30;
+    if (rank === 'K' && hasActiveVisibleJoker(visible, 'j_baron', 'baron')) s += 40;
+    if ((rank === 'K' || rank === 'Q') && hasActiveVisibleJoker(visible, 'j_triboulet', 'triboulet')) s += 35;
+    if (['J', 'Q', 'K'].includes(rank) && hasActiveVisibleJoker(visible, 'j_caino', 'j_canio', 'caino', 'canio')) s += 25;
+    if (rank === '2' && hasActiveVisibleJoker(visible, 'j_wee', 'wee')) s += 35;
+    if (hasActiveVisibleJoker(visible, 'j_blue_joker', 'blue_joker')) s += 5;
+  }
   return s;
 }
 
@@ -1138,17 +1150,31 @@ export function pickDeterministicPack(visible, options = {}) {
 
   // 3. Standard Pack: take seals or strong enhancements/editions, else skip to avoid diluting deck (stricter with Red Card unless Hologram is active).
   if (packCards.every(c => ['DEFAULT', 'ENHANCED'].includes(c.set))) {
-    const ranked = packCards.map((c, idx) => ({ c, idx, s: scoreStandardPackCard(c) })).sort((a, b) => b.s - a.s);
-    const minScore = hasRedCard && !hasActiveVisibleJoker(visible, 'j_hologram', 'hologram') ? 95 : 35;
+    const hasHologram = hasActiveVisibleJoker(visible, 'j_hologram', 'hologram');
+    const hasErosion = hasActiveVisibleJoker(visible, 'j_erosion', 'erosion');
+    const ranked = packCards.map((c, idx) => ({ c, idx, s: scoreStandardPackCard(c, visible) })).sort((a, b) => b.s - a.s);
+    // BUG-06a: Hologram adds permanent +0.25x Mult per card added -> always pick the highest-value card (minScore = 0),
+    // even if all cards are base/Foil/Bonus/Lucky or Red Card is also owned (+0.25x Mult dominates +3 flat Mult).
+    // Conversely, active Erosion without Hologram penalizes deck additions (-4 Mult each), raising the threshold.
+    const minScore = hasHologram
+      ? 0
+      : hasRedCard
+        ? 95
+        : hasErosion
+          ? 85
+          : 35;
     if (ranked[0].s >= minScore) {
-      return { method: 'pack', params: { card: ranked[0].idx }, reason: `Sweep Standard: valor ${ranked[0].s}.` };
+      const tag = hasHologram ? ' (Hologram +0.25x)' : '';
+      return { method: 'pack', params: { card: ranked[0].idx }, reason: `Sweep Standard${tag}: valor ${ranked[0].s}.` };
     }
     return {
       method: 'pack',
       params: { skip: true },
       reason: hasRedCard
-        ? 'Sweep Standard (Red Card): sin Hologram ni carta crítica, omitir (+3 Mult).'
-        : 'Sweep Standard: sin sello ni mejora prioritaria, omitir.',
+        ? 'Sweep Standard (Red Card): sin carta crítica, omitir (+3 Mult).'
+        : hasErosion
+          ? 'Sweep Standard (Erosion): evitar diluir mazo sin carta crítica, omitir.'
+          : 'Sweep Standard: sin sello ni mejora prioritaria, omitir.',
     };
   }
 

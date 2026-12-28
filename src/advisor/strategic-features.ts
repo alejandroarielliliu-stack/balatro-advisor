@@ -1,7 +1,8 @@
 import {ALL_JOKER_FACTS} from '../catalog/all-joker-facts.js';
 import type {HandId} from '../catalog/initial.js';
-import type {Fact,GameStateV02} from '../state/model.js';
-import {computeBossDistance} from './boss-scenario.js';
+import {inspectDeckMaterial} from '../state/deck-material.js';
+import type {Fact,GameStateV02,JokerInstance} from '../state/model.js';
+import {computeBossDistance,currentAnteBoss} from './boss-scenario.js';
 import type {BossDistanceInfo} from './boss-scenario.js';
 import type {GeneratedShopCandidate} from './candidate-generator.js';
 import {FEATURE_SCHEMA_VERSION} from './decision-contract.js';
@@ -28,7 +29,7 @@ const DECAYING_LATE_JOKERS=new Set(['popcorn','ice_cream','selzer']);
 const UNIVERSAL_SCALING_XMULT=new Set([
  'blueprint','brainstorm','constellation','hologram','cavendish','blackboard',
  'card_sharp','ramen','photograph','baseball','steel_joker','drivers_license',
- 'triboulet','canio','yorick',
+ 'triboulet','canio','caino','yorick',
 ]);
 const DECK_DEPENDENT_XMULT_JOKERS=new Set([
  'baron','steel_joker','drivers_license','blackboard','photograph','triboulet',
@@ -235,12 +236,15 @@ export function computeCashOnceLiquidity(options:CashOnceLiquidityOptions):CashO
 
  if(options.isFinalBoss&&!options.ownsCashScaler){
   const effShortfall=options.hasManualReserve?deltaShortfall:0;
-  const val=clipSigned(-effShortfall/20,2);
+  // Positive net cash creation (e.g. The Hermit / Temperance) is immediately spendable inside the final shop;
+  // only post-round cash hoarding (spending down) is zeroed out.
+  const immediateGain=Math.max(0,MPrime-M);
+  const val=clipSigned((immediateGain-effShortfall)/20,2);
   return {
    liquidityDeltaNorm:Object.is(val,-0)?0:val,
    known:1,
    bBefore:0,
-   bAfter:0,
+   bAfter:immediateGain,
    deltaShortfall:effShortfall,
   };
  }
@@ -586,7 +590,7 @@ export function extractStrategicFeatures(
  const inSet=(id:string|undefined,set:ReadonlySet<string>):boolean=>{
   if(!id)return false;
   if(set.has(id))return true;
-  if(!strictObservedCounters&&!shopCal2B)return false;
+  if(!strictObservedCounters&&!shopCal2B&&!shop2B)return false;
   const norm=normalizeCanonicalJokerId(id);
   if(set.has(norm))return true;
   if(norm==='trousers'&&set.has('spare_trousers'))return true;
@@ -696,12 +700,119 @@ export function extractStrategicFeatures(
 
  const boughtIsRental=candidate.boughtJokerStickers?.includes('rental')??false;
  const boughtIsUniversalXMult=inSet(boughtId,UNIVERSAL_SCALING_XMULT);
+ const conditionalScalingCheck=shop2B||shopCal2B;
+ const deckMat=conditionalScalingCheck?inspectDeckMaterial(state):null;
+ const projectedOwned=value(candidate.projectedState.observed.jokers)??owned;
+ const effectiveScalingCredit=(rawId:string|undefined,roster:readonly JokerInstance[]):number=>{
+  if(!rawId)return 0;
+  const isUniv=inSet(rawId,UNIVERSAL_SCALING_XMULT);
+  const base=isUniv?1.2:(inSet(rawId,TIER2_SCALING_JOKERS)||inSet(rawId,TIER3_XMULT_JOKERS)?0.8:0);
+  if(base===0||!conditionalScalingCheck)return base;
+  const norm=normalizeCanonicalJokerId(rawId);
+  const hasPareidolia=roster.some(j=>normalizeCanonicalJokerId(j.catalogId)==='pareidolia');
+  const hasSmeared=roster.some(j=>normalizeCanonicalJokerId(j.catalogId)==='smeared');
+  if(norm==='baseball'){
+   const uncommons=roster.filter(j=>{
+    const id=normalizeCanonicalJokerId(j.catalogId);
+    return id!=='baseball'&&ALL_JOKER_FACTS[id]?.rarity===2;
+   }).length;
+   return uncommons>=2?1.2:uncommons===1?0.6:0;
+  }
+  if(norm==='erosion'){
+   const startSize=value(ctx?.startingDeckSize)??52;
+   if(deckMat){
+    if(deckMat.full.total>=startSize)return 0;
+    if(deckMat.full.total>=startSize-4)return 0.3;
+   }
+   return base;
+  }
+  if(norm==='steel_joker'){
+   if(!deckMat)return base;
+   const steels=deckMat.full.enhancements.steel??0;
+   return steels>=2?1.2:steels===1?0.55:(ante>=5?0:0.25);
+  }
+  if(norm==='drivers_license'){
+   if(!deckMat)return base;
+   const enhanced=Object.entries(deckMat.full.enhancements).reduce((s,[k,n])=>s+(k!=='none'?n:0),0);
+   return enhanced>=16?1.2:enhanced>=10?0.65:(ante>=5?0:0.3);
+  }
+  if(norm==='glass'){
+   if(!deckMat)return base;
+   return (deckMat.full.enhancements.glass??0)>0?base:(ante>=5?0:0.2);
+  }
+  if(norm==='lucky_cat'){
+   if(!deckMat)return base;
+   return (deckMat.full.enhancements.lucky??0)>0?base:(ante>=5?0:0.2);
+  }
+  if(norm==='stone'){
+   if(!deckMat)return base;
+   return (deckMat.full.enhancements.stone??0)>0?base:(ante>=5?0:0.15);
+  }
+  if(norm==='vampire'){
+   if(!deckMat)return base;
+   const enhanced=Object.entries(deckMat.full.enhancements).reduce((s,[k,n])=>s+(k!=='none'?n:0),0);
+   return enhanced>0?base:(ante>=5?0:0.35);
+  }
+  if(norm==='baron'){
+   if(!deckMat)return base;
+   const kings=deckMat.full.ranks.K??0;
+   return kings>=6?base:(kings===0?0:(ante>=5?0.25:0.55));
+  }
+  if(norm==='blackboard'){
+   if(!deckMat||deckMat.full.total<=0)return base;
+   const dark=(deckMat.full.suits.S??0)+(deckMat.full.suits.C??0)+(deckMat.full.enhancements.wild??0);
+   const darkRatio=dark/deckMat.full.total;
+   return darkRatio<0.25?0:(darkRatio<0.40?0.5:base);
+  }
+  if(norm==='photograph'||norm==='caino'||norm==='canio'){
+   if(!deckMat||hasPareidolia)return base;
+   const faces=(deckMat.full.ranks.J??0)+(deckMat.full.ranks.Q??0)+(deckMat.full.ranks.K??0);
+   return faces===0?0:base;
+  }
+  if(norm==='triboulet'){
+   if(!deckMat)return base;
+   const kq=(deckMat.full.ranks.K??0)+(deckMat.full.ranks.Q??0);
+   return kq===0?0:base;
+  }
+  if(norm==='wee'){
+   if(!deckMat)return base;
+   return (deckMat.full.ranks['2']??0)===0?0:base;
+  }
+  if(norm==='bloodstone'){
+   if(!deckMat)return base;
+   const hearts=(deckMat.full.suits.H??0)+(hasSmeared?(deckMat.full.suits.D??0):0)+(deckMat.full.enhancements.wild??0);
+   return hearts<6?0:base;
+  }
+  if(norm==='flower_pot'){
+   if(!deckMat)return base;
+   const wilds=deckMat.full.enhancements.wild??0;
+   const present=(['S','H','D','C'] as const).filter(s=>(deckMat.full.suits[s]??0)>0).length;
+   return present+wilds<4?0:base;
+  }
+  if(norm==='seeing_double'){
+   if(!deckMat)return base;
+   const clubs=(deckMat.full.suits.C??0)+(hasSmeared?(deckMat.full.suits.S??0):0)+(deckMat.full.enhancements.wild??0);
+   return clubs===0?0:base;
+  }
+  if(norm==='hit_the_road'){
+   if(!deckMat)return base;
+   return (deckMat.full.ranks.J??0)===0?0:base;
+  }
+  if(norm==='throwback'){
+   const skips=value(ctx?.blindsSkipped)??0;
+   return skips===0&&ante>=6?0.15:base;
+  }
+  return base;
+ };
  const boughtScalingVal=isBuyOrSwap&&!!boughtId&&!boughtIsRental
-  ?(boughtIsUniversalXMult?1.2:(inSet(boughtId,TIER2_SCALING_JOKERS)||inSet(boughtId,TIER3_XMULT_JOKERS)?0.8:0))
+  ?effectiveScalingCredit(boughtId,projectedOwned)
   :0;
  const soldScalingVal=isSellOrSwap&&!!soldId
-  ?(inSet(soldId,UNIVERSAL_SCALING_XMULT)?1.2:(inSet(soldId,TIER2_SCALING_JOKERS)||inSet(soldId,TIER3_XMULT_JOKERS)?0.8:0))
+  ?effectiveScalingCredit(soldId,owned)
   :0;
+ const boughtIsActiveUniversalXMult=conditionalScalingCheck
+  ?(boughtIsUniversalXMult&&boughtScalingVal>=0.9)
+  :boughtIsUniversalXMult;
  const boughtEconVal=isBuyOrSwap&&!!boughtId&&!boughtIsRental&&!isFinalBossShop(state)
   &&(inSet(boughtId,ECON_JOKERS)||inSet(boughtId,UNMODELED_ACTIVE_ECON_JOKERS))
   ?(ante<=3?1.1:0.6)
@@ -725,12 +836,19 @@ export function extractStrategicFeatures(
   &&(candidate.boughtJokerEdition??'base')!=='negative'&&openSlots<=1&&!boughtIsUniversalXMult;
 
  const soldIsActiveEcon2B=shopCal2B&&(inSet(soldId,ECON_JOKERS)||inSet(soldId,UNMODELED_ACTIVE_ECON_JOKERS));
+ const soldNormId=soldId?normalizeCanonicalJokerId(soldId):'';
+ const soldIsProtectedLuchador=conditionalScalingCheck
+  &&soldNormId==='luchador'
+  &&!owned.some(j=>normalizeCanonicalJokerId(j.catalogId)==='chicot')
+  &&Boolean(currentAnteBoss(state))
+  &&(value(currentAnteBoss(state)?.value.bossId)??'none')!=='none';
  const replacesWeakOrDecaying=candidate.action.kind==='swap_joker'&&!!soldId
   &&!soldHasUnknownCounter
+  &&!soldIsProtectedLuchador
   &&(shopCal2B
    ?(inSet(soldId,DECAYING_LATE_JOKERS)||(inSet(soldId,TIER0_UTILITY_JOKERS)&&!soldIsActiveEcon2B)||(soldIsActiveEcon2B&&isFinalBossShop(state)))
    :(DECAYING_LATE_JOKERS.has(soldId)||TIER0_UTILITY_JOKERS.has(soldId)||(ECON_JOKERS.has(soldId)&&isFinalBossShop(state))))
-  &&(deltaLogNext>0.05||boughtIsUniversalXMult);
+  &&(deltaLogNext>0.05||boughtIsActiveUniversalXMult);
 
  const sellsAstronomerWithFree=Boolean(candidate.action.metadata.sellsAstronomer)&&hasFreeOfferInShop;
  let sellsScalingOrEconOpenSlot=candidate.action.kind==='sell_joker'&&Boolean(candidate.action.metadata.sellsScalingOrEcon)&&openSlots>0;
@@ -897,9 +1015,14 @@ export function extractStrategicFeatures(
   ?clamp(candidate.action.price/5,0,2.5)+(ownsChaos&&candidate.action.price>=6&&regime!=='survival'?0.6:0)
   :0;
 
- const freeUtilityTarot=candidate.action.kind==='buy_use_tarot'
-  &&(candidate.action.metadata.catalogId==='c_emperor'||candidate.action.metadata.catalogId==='c_high_priestess')
-  &&candidate.action.price<=2&&hasConsRoom?1:0;
+ const isNetPositiveCashTarot=cashOnce
+  &&candidate.action.kind==='buy_use_tarot'
+  &&(candidate.immediateNetCashGain??0)>0;
+ const freeUtilityTarot=isNetPositiveCashTarot
+  ?clamp((candidate.immediateNetCashGain??0)/8,0.4,2.0)
+  :(candidate.action.kind==='buy_use_tarot'
+    &&(candidate.action.metadata.catalogId==='c_emperor'||candidate.action.metadata.catalogId==='c_high_priestess')
+    &&candidate.action.price<=2&&hasConsRoom?1:0);
 
  const rawProxyLogBoss=clamp(afterProxy.logScoreToBoss,-2,2);
  const rawDeltaLogBoss=isOffBuildPlanet2B?Math.min(0,clamp(deltaLogBoss,-1.5,2.0)):clamp(deltaLogBoss,-1.5,2.0);

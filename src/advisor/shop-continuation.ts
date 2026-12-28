@@ -42,7 +42,7 @@ import {
   resolveLiquidityDeltaWeight,
 } from './strategic-features.js';
 import type { HorizonCashCacheEntry, SimulationSignal } from './strategic-features.js';
-import { interpolateRegimeParams, scoreFeatureVectorWithParams } from './utility-policy.js';
+import { computeEffectiveHoldThreshold, interpolateRegimeParams, scoreFeatureVectorWithParams } from './utility-policy.js';
 
 const value = <T>(fact: Fact<T> | undefined): T | undefined => (fact?.status === 'known' ? fact.value : undefined);
 
@@ -611,7 +611,18 @@ export function evaluateRevealContinuationReference(
         }
       }
 
-      if (!bestFollow || bestFollow.marginOverY0 < effParams.holdThreshold) {
+      const followThreshold = computeEffectiveHoldThreshold({
+        baseThreshold: effParams.holdThreshold,
+        holdActionWeight: effParams.weights.isHoldAction ?? 0,
+        isFinalBoss: isFinalBossShop(y0WithOffers),
+        ownsCashScaler: ownsCashScalingJoker(y0WithOffers),
+        effHoldWinRate: y0HoldSim.candidateWinRate,
+        bestNonHold: bestFollow
+          ? { candidate: bestFollow.cand, features: f0, score: 0, marginOverHold: bestFollow.marginOverY0, topContributions: [] }
+          : undefined,
+        shop2B: true,
+      });
+      if (!bestFollow || bestFollow.marginOverY0 < followThreshold) {
         // Legal outcome: nothing after reroll beats holdThreshold -> y_j = y_0 -> ΔF_j = 0, ΔJ_j = 0.
         totalWeight += weight;
         validSamples++;
