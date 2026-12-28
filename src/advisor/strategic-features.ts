@@ -55,6 +55,9 @@ export interface SimulationSignal {
  baseWinRate:number;
  candidateWinRate:number;
  candidateSpareHandRate:number;
+ /** PR B2.2b: optional selective immediate-blind guard winRates when primary MC simulated a harder distant Boss (d > 0). */
+ nextBlindBaseWinRate?:number|undefined;
+ nextBlindCandidateWinRate?:number|undefined;
  scenario?:SimulationScenarioMeta|undefined;
  samples?:number|undefined;
  winCount?:number|undefined;
@@ -63,6 +66,25 @@ export interface SimulationSignal {
  handsPerRound?:number|undefined;
  provenance?:SimulationProvenance|undefined;
  legalIntervention?:LegalSimIntervention|undefined;
+}
+
+/** Effective baseline MC survival for regime/reserve: `min(pPrimary, pNextBlind)` when selective next-blind guard ran. */
+export function effectiveSimBaseWinRate(sim?:SimulationSignal|undefined):number|undefined {
+ if(!sim||!Number.isFinite(sim.baseWinRate))return undefined;
+ if(sim.nextBlindBaseWinRate!==undefined&&Number.isFinite(sim.nextBlindBaseWinRate)){
+  return Math.min(sim.baseWinRate,sim.nextBlindBaseWinRate);
+ }
+ return sim.baseWinRate;
+}
+
+/** PR B2.5b: resolve explicit or pre-B2.6 inherited weight for `liquidityDeltaNorm` without modifying `utility-v2.1-bt.ts`.
+ * Combines `deltaHorizonCash3RNorm` with `0.3 * |interestLostNorm|` so cash/interest scale matches legacy regimes
+ * linearly across `survival`/`growth`/`endgame` until B2.6 fits a dedicated weight. */
+export function resolveLiquidityDeltaWeight(weights:Readonly<Record<string,number>>):number|undefined {
+ if(weights.liquidityDeltaNorm!==undefined)return weights.liquidityDeltaNorm;
+ const base=weights.deltaHorizonCash3RNorm;
+ if(base===undefined)return undefined;
+ return base+0.3*Math.abs(weights.interestLostNorm??0);
 }
 
 export interface HorizonCashCacheEntry {
@@ -181,6 +203,8 @@ export interface CashOnceLiquidityOptions {
  moneyBefore:number;
  moneyAfter:number;
  reserve:number;
+ /** Effective interest cap ($25 base, $50 Seed Money, $100 Money Tree) — constant in `p` for Lipschitz continuity. */
+ interestCap?:number|undefined;
  hasManualReserve:boolean;
  isFinalBoss:boolean;
  ownsCashScaler:boolean;
@@ -251,7 +275,11 @@ export function computeCashOnceLiquidity(options:CashOnceLiquidityOptions):CashO
   bBefore+=pHPow*options.baseBreakdown.roundDeltas[i]!;
   bAfter+=pYPow*options.afterBreakdown.roundDeltas[i]!;
  }
- const val=clipSigned((bAfter-bBefore-deltaShortfall)/20,2);
+ const cap=Math.max(0,options.interestCap??25);
+ const interestBracketsLost=Math.max(0,Math.floor(Math.min(M,cap)/5)-Math.floor(Math.min(MPrime,cap)/5));
+ const belowReserveFrac=M>MPrime?clip01(deltaShortfall/(M-MPrime)):0;
+ const interestPenalty=6*interestBracketsLost*belowReserveFrac;
+ const val=clipSigned((bAfter-bBefore-deltaShortfall-interestPenalty)/20,2);
  return {
   liquidityDeltaNorm:Object.is(val,-0)?0:val,
   known:1,
@@ -384,6 +412,7 @@ export interface SwapFrictionOptions {
  holdSim?:SimulationSignal|undefined;
  candSim?:SimulationSignal|undefined;
  deltaLogNext:number;
+ nextBlindGuardDrop?:number|undefined;
  relief:number;
  reliefKnown:0|1;
  soldHasUnknownCounter:boolean;
@@ -427,7 +456,7 @@ export function computeSwapActionFriction(options:SwapFrictionOptions):SwapFrict
  const pA=options.candSim!.candidateWinRate;
  const relief=options.reliefKnown===1&&Number.isFinite(options.relief)?options.relief:0;
  const g=clip01((pA-pH)+0.25*relief);
- const safe:0|1=(pA>=pH&&options.deltaLogNext>=0)?1:0;
+ const safe:0|1=(pA>=pH&&options.deltaLogNext>=0&&(options.nextBlindGuardDrop??0)<=0.03)?1:0;
  const isSwapAction=1-safe*clip01(4*g);
  return {isSwapAction:Object.is(isSwapAction,-0)?0:isSwapAction,g,safe,applied:true};
 }
@@ -493,7 +522,7 @@ export function computeTacticalCashReserve(
   let reserve=baseReserve;
   if(options.calibrated){
    if(options.mcRegime&&sim!==undefined&&Number.isFinite(sim.baseWinRate)){
-    const p=sim.baseWinRate;
+    const p=effectiveSimBaseWinRate(sim)??sim.baseWinRate;
     const s=computeSurvivalMix(state,baseProxy,p,true).survival;
     const rCrit=10+5*clip01((p-0.30)/0.20);
     reserve=(1-s)*baseReserve+s*Math.min(baseReserve,rCrit);
@@ -511,7 +540,8 @@ export function computeTacticalCashReserve(
   if(isFinalBossShop(state)){
    reserve=0;
   } else if(regime==='survival'){
-   const criticalDanger=options.mcRegime&&sim?sim.baseWinRate<0.40:baseProxy.logScoreToNextBlind<0.05;
+   const effBaseP=effectiveSimBaseWinRate(sim);
+   const criticalDanger=options.mcRegime&&effBaseP!==undefined?effBaseP<0.40:baseProxy.logScoreToNextBlind<0.05;
    reserve=criticalDanger?Math.min(baseReserve,10):Math.min(baseReserve,15);
   } else if(ante>=6&&(!options.nextBlindScenario?baseProxy.logScoreToBoss<0.20:(dist!.distance===0&&baseProxy.logScoreToNextBlind<0.20))){
    reserve=Math.min(baseReserve,ante>=7?15:20);
@@ -622,7 +652,7 @@ export function extractStrategicFeatures(
  const baseVal=valueModel
   ?(context.baseValue??predictStateValue(state,valueModel,{proxy:baseProxy,horizonCash3R:baseHorizon}))
   :undefined;
- const regime=detectStrategicRegime(state,baseProxy,sim?.baseWinRate,baseVal?.survive3RProb,mcRegime);
+ const regime=detectStrategicRegime(state,baseProxy,effectiveSimBaseWinRate(sim),baseVal?.survive3RProb,mcRegime);
  let deltaValueSurvive3R=0;
  let deltaValueExpectedAnte=0;
  const valueKnown:0|1=valueModel?1:0;
@@ -875,18 +905,38 @@ export function extractStrategicFeatures(
  const rawDeltaLogBoss=isOffBuildPlanet2B?Math.min(0,clamp(deltaLogBoss,-1.5,2.0)):clamp(deltaLogBoss,-1.5,2.0);
  const rawClosesBossGap=isOffBuildPlanet2B?0:closesBossGap;
  const rawBossCounter=afterProxy.composition.bossCounterPenalty;
- // PR B2.2 lock: when d = 0 (next === boss), zero out *Boss features so the immediate boss is never
- // double-counted with the `next` block; when d > 0, weight by same-Ante discount b = 1/(1+d) (0 if stale/absent).
+ // PR B2.2b: at d = 0 (next === boss), zero out *Boss features so the immediate boss is never
+ // double-counted with the `next` block; at d > 0, preserve full boss proxy sensitivity (1.0)
+ // when same-Ante boss is valid, and 0 when stale/absent.
  const bossSignalScale=applyBossDistance&&bossDist
-  ?(bossDist.distance===0?0:bossDist.bossDiscount)
+  ?(bossDist.distance===0?0:(bossDist.hasSameAnteBoss?1:0))
   :1;
- const bossCounterScale=applyBossDistance&&bossDist?bossDist.bossDiscount:1;
+ const bossCounterScale=applyBossDistance&&bossDist
+  ?(bossDist.hasSameAnteBoss?1:0)
+  :1;
 
  const holdSim=context.simByActionId?.get('hold');
  const reliefInfo=(continuousDeficit||swapOpportunityCost)
   ?computeDeficitRelief(holdSim,sim)
   :{relief:0,known:0 as const,holdLoss:null,candLoss:null};
  const reliefBoost=continuousDeficit?0.25*reliefInfo.relief:0;
+ const nextBlindGuardDrop=(
+  nextBlindScenario
+  &&sim?.provenance==='simulated'
+  &&sim.nextBlindBaseWinRate!==undefined
+  &&sim.nextBlindCandidateWinRate!==undefined
+ )
+  ?Math.max(0,sim.nextBlindBaseWinRate-sim.nextBlindCandidateWinRate)
+  :0;
+ const nextBlindRescueGain=(
+  nextBlindScenario
+  &&sim?.provenance==='simulated'
+  &&sim.nextBlindBaseWinRate!==undefined
+  &&sim.nextBlindCandidateWinRate!==undefined
+  &&sim.nextBlindBaseWinRate<0.85
+ )
+  ?Math.max(0,sim.nextBlindCandidateWinRate-sim.nextBlindBaseWinRate)
+  :0;
 
  // PR B2.4: continuous known active xMult ratio for swaps, pass-2 structural swap friction relief,
  // and parallel unmodeled econ column (monetary calculation unchanged until B2.5).
@@ -930,6 +980,7 @@ export function extractStrategicFeatures(
       holdSim,
       candSim:sim,
       deltaLogNext,
+      nextBlindGuardDrop,
       relief:reliefInfo.relief,
       reliefKnown:reliefInfo.known,
       soldHasUnknownCounter:soldHasAnyUnknownCounter,
@@ -957,6 +1008,7 @@ export function extractStrategicFeatures(
     moneyBefore,
     moneyAfter,
     reserve,
+    interestCap:effectiveInterestReserve(state)??25,
     hasManualReserve:context.manualReserve!==undefined,
     isFinalBoss:isFinalBossShop(state),
     ownsCashScaler,
@@ -971,12 +1023,21 @@ export function extractStrategicFeatures(
   ?addsUnmodeledEconEngineVal
   :Number((boughtEconVal-soldEconVal).toFixed(3));
 
+ const rawDeltaSim=sim?clamp(sim.candidateWinRate-sim.baseWinRate,-1,1):0;
+ const guardedDeltaSim=nextBlindGuardDrop>0
+  ?clamp(Math.min(rawDeltaSim,-nextBlindGuardDrop),-1,1)
+  :(nextBlindRescueGain>0?clamp(Math.max(rawDeltaSim,nextBlindRescueGain),-1,1):rawDeltaSim);
+ const guardedSimWinRate=sim
+  ?clamp(sim.candidateWinRate-nextBlindGuardDrop+(nextBlindRescueGain>rawDeltaSim?nextBlindRescueGain-Math.max(0,rawDeltaSim):0),0,1)
+  :0;
+
  const values:Record<string,number>={
   // 1. Exact MC survival (knownFlag=1 only when MC actually simulated this candidate).
   // Under B2.3 (`continuousDeficit`), adds `0.25 * relief` to both centered probability features so the linear
   // margin receives `0.25 * (wSim + wDelta) * relief` while raw `p` stays untouched on `SimulationSignal`.
-  simWinRate:sim?sim.candidateWinRate+reliefBoost:0,
-  deltaSimWinRate:sim?clamp(sim.candidateWinRate-sim.baseWinRate,-1,1)+reliefBoost:0,
+  // Under B2.2b (`nextBlindScenario`), enforces the selective immediate-blind guard against crashes/rescues.
+  simWinRate:sim?guardedSimWinRate+reliefBoost:0,
+  deltaSimWinRate:sim?guardedDeltaSim+reliefBoost:0,
   simSpareHandRate:sim?sim.candidateSpareHandRate:0,
 
   // 1b. Learned 3-round state value delta (Phase 2.2; 0 when no valueModel or reveal action).

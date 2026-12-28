@@ -39,6 +39,7 @@ import { inferPrimaryHand } from './skip-tag-strategy.js';
 import {
   computeSurvivalMix,
   extractStrategicFeatures,
+  resolveLiquidityDeltaWeight,
 } from './strategic-features.js';
 import type { HorizonCashCacheEntry, SimulationSignal } from './strategic-features.js';
 import { interpolateRegimeParams, scoreFeatureVectorWithParams } from './utility-policy.js';
@@ -238,7 +239,7 @@ export function scoreRevealDelta(
     if (val === 0) continue;
     const w = weights[key]
       ?? (key === 'liquidityDeltaNorm'
-        ? weights.deltaHorizonCash3RNorm
+        ? resolveLiquidityDeltaWeight(weights)
         : key === 'isOffBuildPlanet'
           ? weights.isPureUtilityEarly
           : undefined);
@@ -392,7 +393,13 @@ export function evaluateRevealContinuationReference(
       : baseIntent;
   })();
 
-  const holdSim = options.baseSim ?? runFastMcSignal(state, null, mcSamples);
+  const baseBossState = bossScenario(state, false);
+  const bindingBoss = bossDist.distance !== null
+    && bossDist.distance > 0
+    && baseBossState !== undefined
+    && baseProxy.logScoreToBoss < baseProxy.logScoreToNextBlind;
+  const holdEvalState = bindingBoss && baseBossState ? baseBossState : state;
+  const holdSim = options.baseSim ?? runFastMcSignal(holdEvalState, null, mcSamples);
   if (!holdSim || holdSim.provenance !== 'simulated') return fail('base_mc_unavailable');
 
   const survivalMix = computeSurvivalMix(state, baseProxy, holdSim.baseWinRate, true);
@@ -557,7 +564,7 @@ export function evaluateRevealContinuationReference(
         y0Pass2SimMap.set(item.cand.action.actionId, { ...y0HoldSim, provenance: 'inherited' });
       }
       for (const item of topForMc) {
-        let evalTarget = item.cand.projectedState;
+        let evalTarget = bindingBoss ? (bossScenario(item.cand.projectedState, false) ?? item.cand.projectedState) : item.cand.projectedState;
         let intervention: 'luchador_boss_disable' | undefined;
         if (y0BossDist.distance === 0 && item.cand.boughtJokerCatalogId === 'luchador' && !y0BaseCanSellLuchador) {
           const disabled = bossScenario(item.cand.projectedState, true, true);
@@ -727,7 +734,7 @@ export function evaluateRevealContinuationReference(
       } : {}),
     };
 
-    let evalTarget = yFinal;
+    let evalTarget = bindingBoss ? (bossScenario(yFinal, false) ?? yFinal) : yFinal;
     let intervention: 'luchador_boss_disable' | undefined;
     if (bossDist.distance === 0 && compositeCand.boughtJokerCatalogId === 'luchador' && !baseAlreadyCanSellLuchador) {
       const disabled = bossScenario(yFinal, true, true);

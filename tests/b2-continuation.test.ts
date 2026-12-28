@@ -26,6 +26,7 @@ import {
 import {
   computeCashOnceLiquidity,
   extractStrategicFeatures,
+  resolveLiquidityDeltaWeight,
 } from '../src/advisor/strategic-features.js';
 import type { SimulationSignal } from '../src/advisor/strategic-features.js';
 import { assessShopShadow } from '../src/advisor/utility-policy.js';
@@ -236,6 +237,23 @@ test('PR B2.5 cashOnce: liquidez única sin doble conteo, horizonte por rondas, 
   assert.ok(atCap.liquidityDeltaNorm < aboveCap.liquidityDeltaNorm, 'romper tope/reserva cuesta más liquidez que gastar excedente');
   assert.equal(atCap.deltaShortfall, 4);
   assert.equal(aboveCap.deltaShortfall, 0);
+
+  // Losing an interest bracket below $25 ($6 -> $0) costs strictly more liquidity than keeping the bracket ($9 -> $5)
+  const loseBracket = computeCashOnceLiquidity({
+    moneyBefore: 6, moneyAfter: 0, reserve: 25, interestCap: 25, hasManualReserve: false,
+    isFinalBoss: false, ownsCashScaler: false, holdSim, candSim: holdSim,
+    baseBreakdown: projectEconomicHorizonBreakdown(state, 6, 3, false),
+    afterBreakdown: projectEconomicHorizonBreakdown(state, 0, 3, false),
+  });
+  const keepBracket = computeCashOnceLiquidity({
+    moneyBefore: 9, moneyAfter: 5, reserve: 25, interestCap: 25, hasManualReserve: false,
+    isFinalBoss: false, ownsCashScaler: false, holdSim, candSim: holdSim,
+    baseBreakdown: projectEconomicHorizonBreakdown(state, 9, 3, false),
+    afterBreakdown: projectEconomicHorizonBreakdown(state, 5, 3, false),
+  });
+  assert.ok(loseBracket.liquidityDeltaNorm < keepBracket.liquidityDeltaNorm - 0.3, 'perder tramo de interés bajo $25 debe penalizar liquidez más que gastar dentro del mismo tramo');
+  assert.ok((resolveLiquidityDeltaWeight(UTILITY_MODEL_V2_1_BT.regimes.growth.weights) ?? 0) > UTILITY_MODEL_V2_1_BT.regimes.growth.weights.deltaHorizonCash3RNorm!);
+  assert.equal(resolveLiquidityDeltaWeight({ liquidityDeltaNorm: 1.23, deltaHorizonCash3RNorm: 1.0, interestLostNorm: -1.6 }), 1.23);
 
   // Without MC: compares only Δprincipal and sets known = 0
   const noMcLiq = computeCashOnceLiquidity({

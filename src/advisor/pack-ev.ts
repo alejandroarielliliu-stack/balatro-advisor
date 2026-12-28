@@ -37,6 +37,8 @@ export interface PackEvContext {
   /** PR B2.3: continuous survival mix `s in [0, 1]` for smooth pack stability interpolation. */
   survivalMix?: number | undefined;
   objective?: ShopPlan | undefined;
+  /** Optional consultation-scoped legality cache shared between pass-1 and pass-2 on the same immutable state. */
+  packLegalCache?: Map<string, boolean> | undefined;
 }
 
 export interface PackEvAssessment {
@@ -144,17 +146,25 @@ export function evaluatePackOfferEv(state: GameStateV02, offer: PackOffer, conte
   if (context.objective?.purchaseReserve !== undefined && moneyAfter < context.objective.purchaseReserve) {
     return basePass(`El saldo quedaría por debajo de la reserva de $${context.objective.purchaseReserve}.`);
   }
-  const legal = applyPackAction(state, {type: 'buy_pack', offerId: offer.offerId}, {
-    expectedRevision: state.revision, updatedAt: state.updatedAt,
-  });
-  // Hallucination checks consumable room and triggers a 1-in-2 Tarot coin flip on open_pack,
-  // which applyPackAction refuses without observed tray/outcome (H1). Opening the pack is still legal.
-  const onlyHallucinationOutcome = !legal.ok
-    && legal.errors.every(err =>
-      (err.code === 'needs_outcome' && err.path.includes('hallucination'))
-      || (err.code === 'unknown_data'
-        && (err.path === '$.observed.jokerContext.consumables' || err.path === '$.observed.jokerContext.consumableSlots')));
-  if (!legal.ok && !onlyHallucinationOutcome) return basePass('No es legal abrir este sobre con el estado actual.');
+  const cachedLegal = context.packLegalCache?.get(offer.offerId);
+  let isLegalPack: boolean;
+  if (cachedLegal !== undefined) {
+    isLegalPack = cachedLegal;
+  } else {
+    const legal = applyPackAction(state, {type: 'buy_pack', offerId: offer.offerId}, {
+      expectedRevision: state.revision, updatedAt: state.updatedAt,
+    });
+    // Hallucination checks consumable room and triggers a 1-in-2 Tarot coin flip on open_pack,
+    // which applyPackAction refuses without observed tray/outcome (H1). Opening the pack is still legal.
+    const onlyHallucinationOutcome = !legal.ok
+      && legal.errors.every(err =>
+        (err.code === 'needs_outcome' && err.path.includes('hallucination'))
+        || (err.code === 'unknown_data'
+          && (err.path === '$.observed.jokerContext.consumables' || err.path === '$.observed.jokerContext.consumableSlots')));
+    isLegalPack = legal.ok || onlyHallucinationOutcome;
+    context.packLegalCache?.set(offer.offerId, isLegalPack);
+  }
+  if (!isLegalPack) return basePass('No es legal abrir este sobre con el estado actual.');
 
   const evalLegalPack = (ctx: PackEvContext): PackEvAssessment => evaluateLegalPackOfferEv(state, offer, pack, money, price, moneyAfter, family, size, basePass, ctx);
 

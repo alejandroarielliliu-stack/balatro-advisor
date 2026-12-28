@@ -19,7 +19,7 @@ import {buildRevealBucketKeys,lookupRevealTableEntry,projectRevealBaseState,scor
 import type {RevealFallbackReason,RevealTableLookupHit} from './shop-continuation.js';
 import {effectiveInterestReserve,projectEconomicHorizon,projectEconomicHorizonBreakdown} from './shop-fallback.js';
 import {inferPrimaryHand} from './skip-tag-strategy.js';
-import {computeSurvivalMix,computeTacticalCashReserve,extractStrategicFeatures} from './strategic-features.js';
+import {computeSurvivalMix,computeTacticalCashReserve,effectiveSimBaseWinRate,extractStrategicFeatures,resolveLiquidityDeltaWeight} from './strategic-features.js';
 import type {HorizonCashCacheEntry,SimulationScenarioMeta,SimulationSignal,SurvivalMix} from './strategic-features.js';
 import {predictStateValue} from './value-estimator.js';
 import type {ValueEstimatorArtifact} from './value-estimator.js';
@@ -124,8 +124,9 @@ export function interpolateRegimeParams(
  if(weights.isOffBuildPlanet===undefined&&weights.isPureUtilityEarly!==undefined){
   weights.isOffBuildPlanet=weights.isPureUtilityEarly;
  }
- if(weights.liquidityDeltaNorm===undefined&&weights.deltaHorizonCash3RNorm!==undefined){
-  weights.liquidityDeltaNorm=weights.deltaHorizonCash3RNorm;
+ if(weights.liquidityDeltaNorm===undefined){
+  const liqW=resolveLiquidityDeltaWeight(weights);
+  if(liqW!==undefined)weights.liquidityDeltaNorm=liqW;
  }
  return {
   weights,
@@ -147,7 +148,7 @@ export function scoreFeatureVectorWithParams(
   if(val===0)continue;
   const w=weights[key]
    ??(key==='liquidityDeltaNorm'
-     ?weights.deltaHorizonCash3RNorm
+     ?resolveLiquidityDeltaWeight(weights)
      :key==='isOffBuildPlanet'
        ?weights.isPureUtilityEarly
        :undefined);
@@ -185,11 +186,11 @@ export function topPositiveContributionsWithWeights(
    items.push({feature:'isOffBuildPlanet',deltaValue:Number(deltaValue.toFixed(3)),weight:w,contribution:Number((w*deltaValue).toFixed(3))});
   }
  }
- if(!seen.has('liquidityDeltaNorm')&&weights.deltaHorizonCash3RNorm!==undefined&&weights.deltaHorizonCash3RNorm!==0){
+ const inheritedLiqW=seen.has('liquidityDeltaNorm')?undefined:resolveLiquidityDeltaWeight(weights);
+ if(inheritedLiqW!==undefined&&inheritedLiqW!==0){
   const deltaValue=(chosen.values.liquidityDeltaNorm??0)-(hold.values.liquidityDeltaNorm??0);
   if(Math.abs(deltaValue)>=1e-6){
-   const w=weights.deltaHorizonCash3RNorm;
-   items.push({feature:'liquidityDeltaNorm',deltaValue:Number(deltaValue.toFixed(3)),weight:w,contribution:Number((w*deltaValue).toFixed(3))});
+   items.push({feature:'liquidityDeltaNorm',deltaValue:Number(deltaValue.toFixed(3)),weight:inheritedLiqW,contribution:Number((inheritedLiqW*deltaValue).toFixed(3))});
   }
  }
  return items.sort((a,b)=>b.contribution-a.contribution);
@@ -440,8 +441,9 @@ export function assessShopShadow(
   ?predictStateValue(state,options.valueModel,{proxy:baseProxy,horizonCash3R:baseHorizonCash})
   :undefined;
  const simHold=options.simByActionId?.get('hold');
- const survivalMix=continuousDeficit&&mcRegime&&simHold!==undefined
-  ?computeSurvivalMix(state,baseProxy,simHold.baseWinRate,true)
+ const effHoldWinRate=effectiveSimBaseWinRate(simHold);
+ const survivalMix=continuousDeficit&&mcRegime&&effHoldWinRate!==undefined
+  ?computeSurvivalMix(state,baseProxy,effHoldWinRate,true)
   :undefined;
  const interpolatedParams=survivalMix?interpolateRegimeParams(model,survivalMix):undefined;
  const sharedHandIntent=options.handIntent??(()=>{
@@ -457,18 +459,18 @@ export function assessShopShadow(
   ?(survivalMix
     ?{
       simulated:survivalMix.survival>0,
-      ...(survivalMix.survival>0?{baseWinRate:simHold!.baseWinRate,baseStable:false}:{}),
+      ...(survivalMix.survival>0?{baseWinRate:effHoldWinRate!,baseStable:false}:{}),
       survivalMix:survivalMix.survival,
       ...(objective?{objective}:{}),
      }
     :{
-      simulated:Boolean(simHold&&simHold.baseWinRate<simSurvivalCutoff),
-      ...(simHold&&simHold.baseWinRate<simSurvivalCutoff?{baseWinRate:simHold.baseWinRate,baseStable:false}:{}),
+      simulated:Boolean(effHoldWinRate!==undefined&&effHoldWinRate<simSurvivalCutoff),
+      ...(effHoldWinRate!==undefined&&effHoldWinRate<simSurvivalCutoff?{baseWinRate:effHoldWinRate,baseStable:false}:{}),
       ...(objective?{objective}:{}),
      })
   :{
     simulated:Boolean(simHold),
-    ...(simHold?{baseWinRate:simHold.baseWinRate,baseStable:simHold.baseWinRate>=0.9}:{}),
+    ...(effHoldWinRate!==undefined?{baseWinRate:effHoldWinRate,baseStable:effHoldWinRate>=0.9}:{}),
     ...(objective?{objective}:{}),
    });
 

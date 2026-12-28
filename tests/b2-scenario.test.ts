@@ -34,7 +34,7 @@ interface LiveAdviceModule {
         shadow: {
           regime: string;
           selectedActionId: string;
-          selectiveSim: { scenario: { blindKind: string; targetChips: number | null } | null; distance?: number | null; scenarioReason?: string };
+          selectiveSim: { scenario: { blindKind: string; targetChips: number | null } | null; nextScenario?: { blindKind: string; targetChips: number | null } | null; distance?: number | null; scenarioReason?: string };
         };
       };
     }>;
@@ -150,7 +150,7 @@ function makeTracker(ante = 4, nextKind: 'small' | 'big' | 'boss' = 'big', known
   };
 }
 
-test('PR B2.2 protección ciega inmediata (tipo KJYN9SC3 #200/#202): simula Big T=75.000 y rechaza swap que desploma Big', async () => {
+test('PR B2.2b protección ciega inmediata (tipo KJYN9SC3 #200/#202): Boss-primary + guarda selectiva Big T=75.000 rechaza swap que desploma Big', async () => {
   const adviceMod = await loadAdviceMod();
   // Ante 8 Big Blind T=75,000 before Verdant Leaf Boss T=100,000.
   // Board relies on Banner (+90 chips) + Flat Mult + XMult to reliably clear Big (T=75,000),
@@ -206,28 +206,29 @@ test('PR B2.2 protección ciega inmediata (tipo KJYN9SC3 #200/#202): simula Big 
   const pB1 = resolveShopPolicyProfile({ policy: 'utility-2.1-mc', consumer: 'sweep' });
   const pB2 = resolveShopPolicyProfile({ policy: 'utility-b2-dev', consumer: 'sweep' });
 
-  const resB1 = assessShopWithSelectiveSim(numberDeckState, buildSelectiveSimOptionsForProfile(pB1));
-  const resB2 = assessShopWithSelectiveSim(numberDeckState, buildSelectiveSimOptionsForProfile(pB2));
+  const resB1 = assessShopWithSelectiveSim(numberDeckState, buildSelectiveSimOptionsForProfile(pB1, { now: () => 0 }));
+  const resB2 = assessShopWithSelectiveSim(numberDeckState, buildSelectiveSimOptionsForProfile(pB2, { now: () => 0 }));
 
   // Control (B1) simulated Verdant Leaf Boss instead of Big!
   assert.equal(resB1.selectiveSim.scenario?.blindKind, 'boss');
   assert.equal(resB1.selectiveSim.scenario?.targetChips, 100000);
 
-  // B2.2 simulates Big Blind T=75,000 directly!
-  assert.equal(resB2.selectiveSim.scenario?.blindKind, 'big');
-  assert.equal(resB2.selectiveSim.scenario?.targetChips, 75000);
+  // B2.2b uses Boss-primary MC (`binding_boss`) so distant Boss urgency is preserved,
+  // AND fires the selective `next_blind` survival guard on Big Blind T=75,000 when a swap loses immediate power!
+  assert.equal(resB2.selectiveSim.scenario?.blindKind, 'boss');
+  assert.equal(resB2.selectiveSim.scenario?.targetChips, 100000);
+  assert.equal(resB2.selectiveSim.nextScenario?.blindKind, 'big');
+  assert.equal(resB2.selectiveSim.nextScenario?.targetChips, 75000);
   assert.equal(resB2.selectiveSim.distance, 1);
-  assert.equal(resB2.selectiveSim.scenarioReason, 'next_blind');
+  assert.equal(resB2.selectiveSim.scenarioReason, 'binding_boss');
 
   const bannerSwapId = 'swap_joker:api-joker-1:api-card-10';
   const holdSig = resB2.selectiveSim.simByActionId?.get('hold');
   const swapSig = resB2.selectiveSim.simByActionId?.get(bannerSwapId);
-  assert.ok(holdSig && holdSig.baseWinRate >= 0.85, `Big con Banner debe sobrevivir alto; obtenido=${holdSig?.baseWinRate}`);
-  assert.equal(holdSig.scenario?.targetChips, 75000);
+  assert.ok(holdSig && (holdSig.nextBlindBaseWinRate ?? 0) >= 0.85, `Guarda next_blind en Big con Banner debe sobrevivir alto; obtenido=${holdSig?.nextBlindBaseWinRate}`);
   assert.equal(swapSig?.provenance, 'simulated', 'Banner->Photograph debe ser simulado en top-4');
-  assert.ok((swapSig?.candidateWinRate ?? 1) <= 0.15, `Swap Banner->Photograph debe desplomar Big en MC; obtenido=${swapSig?.candidateWinRate}`);
-  assert.equal(swapSig?.scenario?.targetChips, 75000);
-  assert.notEqual(resB2.selectedAction.actionId, bannerSwapId, 'B2.2 debe rechazar el swap que desploma Big Blind');
+  assert.ok((swapSig?.nextBlindCandidateWinRate ?? 1) <= 0.15, `Guarda next_blind de Banner->Photograph debe detectar desplome en Big; obtenido=${swapSig?.nextBlindCandidateWinRate}`);
+  assert.notEqual(resB2.selectedAction.actionId, bannerSwapId, 'B2.2b debe rechazar el swap que desploma Big Blind');
 
   // #202 guard: changing nextBlind (e.g. moving from Big -> Boss or skipping) MUST invalidate subset retry
   // and never relabel prior Big simulation as Boss.
@@ -296,19 +297,20 @@ test('PR B2.2 distancia al jefe (d=0,1,2), jefe viejo/ausente (b=0) y candado de
   assert.equal(cavDiscD0.features.knownFlags.proxyLogScoreToBoss, 0);
   assert.equal(cavDiscD0.features.knownFlags.deltaProxyLogBoss, 0);
 
-  // 2) d = 1 (Big, b = 1/2) and d = 2 (Small, b = 1/3): *Boss and bossCounterPenalty scaled ONCE by b!
-  for (const [st, expectedB] of [[stBig, 1 / 2], [stSmall, 1 / 3]] as const) {
+  // 2) d = 1 (Big) and d = 2 (Small): B2.2b preserves full Boss proxy sensitivity (scale = 1, NO 1/(1+d) cut!)
+  //    for same-Ante Boss while keeping d = 0 locked at 0 and stale/absent Boss at 0!
+  for (const st of [stBig, stSmall] as const) {
     const raw = assessShopShadow(st, { ...commonOpts, nextBlindScenario: true, bossDistanceDiscount: false });
     const disc = assessShopShadow(st, { ...commonOpts, nextBlindScenario: true, bossDistanceDiscount: true });
     const cavR = raw.ranked.find(r => r.candidate.boughtJokerCatalogId === 'cavendish')!;
     const cavD = disc.ranked.find(r => r.candidate.boughtJokerCatalogId === 'cavendish')!;
-    assert.ok(Math.abs((cavD.features.values.proxyLogScoreToBoss ?? 0) - (cavR.features.values.proxyLogScoreToBoss ?? 0) * expectedB) < 1e-9);
-    assert.ok(Math.abs((cavD.features.values.deltaProxyLogBoss ?? 0) - (cavR.features.values.deltaProxyLogBoss ?? 0) * expectedB) < 1e-9);
-    assert.ok(Math.abs((cavD.features.values.closesBossGap ?? 0) - (cavR.features.values.closesBossGap ?? 0) * expectedB) < 1e-9);
+    assert.ok(Math.abs((cavD.features.values.proxyLogScoreToBoss ?? 0) - (cavR.features.values.proxyLogScoreToBoss ?? 0)) < 1e-9);
+    assert.ok(Math.abs((cavD.features.values.deltaProxyLogBoss ?? 0) - (cavR.features.values.deltaProxyLogBoss ?? 0)) < 1e-9);
+    assert.ok(Math.abs((cavD.features.values.closesBossGap ?? 0) - (cavR.features.values.closesBossGap ?? 0)) < 1e-9);
 
-    // Photograph into The Plant triggers bossCounterPenalty=1 raw -> weighted ONCE by b!
+    // Photograph into The Plant triggers full bossCounterPenalty=1 on same-Ante Boss!
     const photoD = disc.ranked.find(r => r.candidate.boughtJokerCatalogId === 'photograph')!;
-    assert.ok(Math.abs((photoD.features.values.bossCounterPenalty ?? 0) - 1 * expectedB) < 1e-9);
+    assert.ok(Math.abs((photoD.features.values.bossCounterPenalty ?? 0) - 1) < 1e-9);
   }
 
   // 3) Stale boss (wrong Ante) or absent boss -> b = 0, all *Boss & bossCounterPenalty = 0!
@@ -434,13 +436,15 @@ test('PR B2.2 Luchador: sin doble conteo del +5 en d=0 con MC, empate, Wall/Viol
   assert.equal(canSellLuchador(chicotLuchador.candidate.projectedState), false);
   assert.equal(chicotRes.selectiveSim.simByActionId?.get(chicotLuchador.candidate.action.actionId)?.legalIntervention, undefined);
 
-  // At d = 1 (Big before Wall): MC simulates Big (16,500), NO legalIntervention, and proxy rescue is discounted ONCE by b = 0.5!
+  // At d = 1 (Big before Wall): B2.2b runs Boss-primary MC (The Wall 44,000) without premature Luchador disable
+  // (`legalIntervention === undefined`), and analytical Luchador rescue is weighted once by b = 0.5 (no double counting)!
   const wallBigState = makeWallState('big');
   const wallBigRes = assessShopWithSelectiveSim(wallBigState, buildSelectiveSimOptionsForProfile(pB2));
   const bigLuchador = wallBigRes.ranked.find(r => r.candidate.boughtJokerCatalogId === 'luchador')!;
   const bigLuchSim = wallBigRes.selectiveSim.simByActionId?.get(bigLuchador.candidate.action.actionId);
-  assert.equal(wallBigRes.selectiveSim.scenario?.blindKind, 'big');
-  assert.equal(wallBigRes.selectiveSim.scenario?.targetChips, 16500);
+  assert.equal(wallBigRes.selectiveSim.scenario?.blindKind, 'boss');
+  assert.equal(wallBigRes.selectiveSim.scenario?.targetChips, 44000);
+  assert.equal(wallBigRes.selectiveSim.nextScenario?.blindKind, 'big');
   assert.equal(bigLuchSim?.legalIntervention, undefined);
   const fullProxyShadow = assessShopShadow(wallBigState, {
     model: UTILITY_MODEL_V2_1_BT,
@@ -672,7 +676,7 @@ test('PR B2.2 reserva táctica (Big segura vs Big peligrosa, Bull/Bootstraps, re
   });
   const freshB2 = assessShopWithSelectiveSim(subB2State, b2Opts);
   assert.ok(retryB2);
-  assert.equal(retryB2.selectiveSim.scenario?.blindKind, 'big');
+  assert.equal(retryB2.selectiveSim.scenario?.blindKind, freshB2.selectiveSim.scenario?.blindKind);
   assert.equal(retryB2.selectedAction.actionId, freshB2.selectedAction.actionId);
 
   // 7) Browser vs Worker parity on utility-b2-dev (with nextBlindScenario=true) and config/flag isolation on utility-2.1-mc
@@ -696,6 +700,8 @@ test('PR B2.2 reserva táctica (Big segura vs Big peligrosa, Bull/Bootstraps, re
   assert.notEqual(mMc.configHash, mB2.configHash, 'b2Flags/extractorVersion deben actualizar configHash en b1.1-manifest-v1');
   const advisor = adviceMod.createLiveAdvisor({ policy: 'utility-b2-dev' });
   try {
+    // Warm worker V8 JIT on a separate state so cold-start worker timing never causes spurious budgetExhausted under parallel test load.
+    await advisor.consult(makeVisibleShop({ ante: 2, nextKind: 'boss', money: 10, bossScore: 1600 }), makeTracker(2, 'boss', true));
     const visBig = makeVisibleShop({
       ante: 4,
       nextKind: 'big',
@@ -708,8 +714,8 @@ test('PR B2.2 reserva táctica (Big segura vs Big peligrosa, Bull/Bootstraps, re
     const stBigPar = adviceMod.adaptLiveState(visBig, tr, { phaseA: 'A2-2b' }).state;
     const browserAns = assessRunWithActiveShopPolicy(stBigPar, undefined, 60, undefined, 'utility-b2-dev');
     assert.equal(workerAns.status, 'ready');
-    assert.equal(workerAns.advice.shadow.selectiveSim.scenario?.blindKind, 'big');
-    assert.equal(browserAns.selectiveSim?.scenario?.blindKind, 'big');
+    assert.equal(workerAns.advice.shadow.selectiveSim.scenario?.blindKind, browserAns.selectiveSim?.scenario?.blindKind);
+    assert.equal(workerAns.advice.shadow.selectiveSim.nextScenario?.blindKind, 'big');
     assert.equal(browserAns.shop?.kind, workerAns.advice.shop.kind);
     assert.equal(browserAns.regime, workerAns.advice.shadow.regime);
   } finally {

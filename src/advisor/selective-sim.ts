@@ -12,7 +12,7 @@ import type {PartialScoreProxyEstimate} from './partial-score-proxy.js';
 import {effectiveInterestReserve} from './shop-fallback.js';
 import {projectUpcomingRound} from './shop-joker-survival.js';
 import {inferPrimaryHand} from './skip-tag-strategy.js';
-import {computeContinuousDeficit,computeDeficitRelief,computeSurvivalMix,computeTacticalCashReserve} from './strategic-features.js';
+import {computeContinuousDeficit,computeDeficitRelief,computeSurvivalMix,computeTacticalCashReserve,effectiveSimBaseWinRate} from './strategic-features.js';
 import type {HorizonCashCacheEntry,LegalSimIntervention,SimulationProvenance,SimulationQuantiles,SimulationScenarioMeta,SimulationSignal} from './strategic-features.js';
 import {assessShopShadow,buildSpanishReason,interpolateRegimeParams,toShopRecommendation,topPositiveContributions,topPositiveContributionsWithWeights} from './utility-policy.js';
 import type {FeatureContribution,ScoredShadowCandidate,ShadowShopAssessment,ShadowShopOptions} from './utility-policy.js';
@@ -199,13 +199,35 @@ export function selectSelectiveSimScenario(
  const distance=blindDistance(next.blindKind);
  if(options.nextBlindScenario===true){
   const unavailable=next.blindKind==='unknown'||next.ante===null||next.targetChips===null;
-  const scenarioReason:SelectiveSimScenarioReason=unavailable?'scenario_unavailable':'next_blind';
+  if(unavailable){
+   return {
+    evalState:state,
+    bindingBoss:false,
+    next,
+    visibleBoss,
+    evaluated:next,
+    distance,
+    scenarioReason:'scenario_unavailable',
+   };
+  }
+  // PR B2.2b: Boss-primary MC when d > 0 and same-Ante Boss is binding (harder than Small/Big),
+  // paired with the selective immediate `next_blind` survival guard in `runSelectiveShopSimulation`.
+  const bindingBoss=options.shop2B===true
+   &&distance!==null
+   &&distance>0
+   &&bossState!==null
+   &&visibleBoss!==null
+   &&visibleBoss.targetChips!==null
+   &&baseProxy.logScoreToBoss<baseProxy.logScoreToNextBlind;
+  const evalState=bindingBoss&&bossState?bossState:state;
+  const evaluated=bindingBoss&&visibleBoss?visibleBoss:next;
+  const scenarioReason:SelectiveSimScenarioReason=bindingBoss?'binding_boss':'next_blind';
   return {
-   evalState:state,
-   bindingBoss:false,
+   evalState,
+   bindingBoss,
    next,
    visibleBoss,
-   evaluated:next,
+   evaluated,
    distance,
    scenarioReason,
   };
@@ -234,11 +256,16 @@ function resolveFastMcCandidateState(
  baseCanSellLuchador:boolean,
 ):{evalState:GameStateV02;legalIntervention?:LegalSimIntervention|undefined} {
  if(nextBlindScenario){
-  // At d = 0 (immediate boss), simulate legal Luchador sale via bossScenario(projected, true)
+  // At d = 0 (immediate boss), simulate legal Luchador sale via bossScenario(projected, true, true)
   // even when initial margins tie (`logScoreToBoss === logScoreToNextBlind`), only if sellable.
   if(scenarioSel.distance===0&&boughtJokerCatalogId==='luchador'&&!baseCanSellLuchador){
    const disabled=bossScenario(candState,true,true);
    if(disabled)return {evalState:disabled,legalIntervention:'luchador_boss_disable'};
+  }
+  // At d > 0 with Boss-primary MC (B2.2b), project candidate onto the same Boss scenario
+  // without disabling the distant boss for Luchador (avoiding double counting with analytical rescue).
+  if(scenarioSel.bindingBoss){
+   return {evalState:bossScenario(candState,false)??candState};
   }
   return {evalState:candState};
  }
@@ -247,6 +274,15 @@ function resolveFastMcCandidateState(
   return {evalState:bossScenario(candState,losesBoss)??candState};
  }
  return {evalState:candState};
+}
+
+function needsNextBlindGuardCandidate(item:ScoredShadowCandidate,baseBossWinRate:number):boolean {
+ const act=item.candidate.action;
+ const deltaLogNext=item.features.values.deltaProxyLogScore??0;
+ const afterLogNext=item.features.values.proxyLogScoreToNext??0;
+ if(deltaLogNext<-0.05&&afterLogNext<0.20)return true;
+ if((act.kind==='swap_joker'||act.kind==='sell_joker')&&((deltaLogNext<-0.03&&afterLogNext<0.15)||(baseBossWinRate<=0.15&&afterLogNext<0.35)))return true;
+ return false;
 }
 
 function ratesFromEstimate(est:Extract<BlindSurvivalEstimate,{status:'estimated'}>):{winRate:number;spareHandRate:number;samples:number;winCount:number} {
@@ -520,6 +556,58 @@ export function runSelectiveShopSimulation(
   simulatedActionIds.push(item.candidate.action.actionId);
  }
 
+ // PR B2.2b: selective immediate `next_blind` survival guard when primary MC ran on a harder distant Boss (d > 0).
+ // Only triggers when `next_blind` itself is in proxy deficit (`logScoreToNextBlind < 0` with `pBoss < 0.85`)
+ // OR a top-K candidate loses meaningful immediate power into a tight `next_blind` (`deltaLogNext < -0.05 && afterLogNext < 0.20`).
+ // Uses bounded `guardSamples = min(samples, 16)` on at most 2 risky candidates to protect P95 latency.
+ const nextBlindNotTrivial=baseEval.winRate===0&&initial.baseProxy.logScoreToNextBlind<0;
+ const guardedTopItems=nextBlindScenario&&scenarioSel.bindingBoss&&isFastMc&&!options.estimate
+  ?topDeterministic
+   .filter(item=>map.get(item.candidate.action.actionId)?.provenance==='simulated'&&needsNextBlindGuardCandidate(item,baseEval.winRate))
+   .slice(0,2)
+  :[];
+ if(nextBlindScenario&&scenarioSel.bindingBoss&&isFastMc&&!options.estimate&&(nextBlindNotTrivial||guardedTopItems.length>0)){
+  const guardSamples=(samples>8?8:samples) as 8|16|32|64|128;
+  const baseNextEval=evaluateFastMcWithCache(state,{
+   samples:guardSamples,
+   deadlineMs,
+   strictObservedCounters:options.strictObservedCounters,
+   shop2B:options.shop2B,
+   fastMcCache,
+   now,
+  });
+  if(baseNextEval){
+   const baseNextP=baseNextEval.winRate;
+   for(const [actionId,sig] of map.entries()){
+    map.set(actionId,{
+     ...sig,
+     nextBlindBaseWinRate:baseNextP,
+     nextBlindCandidateWinRate:baseNextP,
+    });
+   }
+   const itemsForNextMc=baseNextP<0.85&&guardedTopItems.length===0
+    ?topDeterministic.filter(item=>map.get(item.candidate.action.actionId)?.provenance==='simulated').slice(0,2)
+    :guardedTopItems;
+   for(const item of itemsForNextMc){
+    const candNextEval=evaluateFastMcWithCache(item.candidate.projectedState,{
+     samples:guardSamples,
+     deadlineMs,
+     strictObservedCounters:options.strictObservedCounters,
+     shop2B:options.shop2B,
+     fastMcCache,
+     now,
+    });
+    if(!candNextEval)continue;
+    const prevSig=map.get(item.candidate.action.actionId)!;
+    map.set(item.candidate.action.actionId,{
+     ...prevSig,
+     nextBlindBaseWinRate:baseNextP,
+     nextBlindCandidateWinRate:candNextEval.winRate,
+    });
+   }
+  }
+ }
+
  return {
   triggered:true,
   simByActionId:map,
@@ -586,8 +674,10 @@ export function assessShopWithSelectiveSim(
  }
 
  const started=now();
+ const packLegalCache=new Map<string,boolean>();
  const basePackCtx:PackEvContext=options.packContext??{
   simulated:false,
+  packLegalCache,
   ...(options.objective?{objective:options.objective}:{}),
  };
  const baseCandidates=options.pregeneratedCandidates??generateShopCandidates(state,basePackCtx,options.shopCal2B?{shopCal2B:true}:undefined);
@@ -636,14 +726,15 @@ export function assessShopWithSelectiveSim(
  const useMcRegime=Boolean(options.mcRegime||(options.selectiveSim&&options.selectiveSim.engine==='fast-mc'));
  const simCutoff=useMcRegime?0.65:0.85;
  const simHold=selectiveSim.simByActionId.get('hold');
- const survivalMix=options.continuousDeficit===true&&options.calibrated&&simHold!==undefined
-  ?computeSurvivalMix(state,initial.baseProxy,simHold.baseWinRate,useMcRegime)
+ const effHoldWinRate=effectiveSimBaseWinRate(simHold);
+ const survivalMix=options.continuousDeficit===true&&options.calibrated&&effHoldWinRate!==undefined
+  ?computeSurvivalMix(state,initial.baseProxy,effHoldWinRate,useMcRegime)
   :undefined;
  const packCtxUnchanged=Boolean(
   options.packContext
   ||(survivalMix
     ?survivalMix.survival<=0
-    :(options.calibrated&&simHold&&simHold.baseWinRate>=simCutoff)),
+    :(options.calibrated&&effHoldWinRate!==undefined&&effHoldWinRate>=simCutoff)),
  );
  const pass2Candidates=packCtxUnchanged
   ?baseCandidates
@@ -654,18 +745,21 @@ export function assessShopWithSelectiveSim(
     ?(survivalMix
       ?{
         simulated:survivalMix.survival>0,
-        ...(survivalMix.survival>0?{baseWinRate:simHold!.baseWinRate,baseStable:false}:{}),
+        ...(survivalMix.survival>0?{baseWinRate:effHoldWinRate!,baseStable:false}:{}),
         survivalMix:survivalMix.survival,
+        packLegalCache,
         ...(options.objective?{objective:options.objective}:{}),
        }
       :{
-        simulated:Boolean(simHold&&simHold.baseWinRate<simCutoff),
-        ...(simHold&&simHold.baseWinRate<simCutoff?{baseWinRate:simHold.baseWinRate,baseStable:false}:{}),
+        simulated:Boolean(effHoldWinRate!==undefined&&effHoldWinRate<simCutoff),
+        ...(effHoldWinRate!==undefined&&effHoldWinRate<simCutoff?{baseWinRate:effHoldWinRate,baseStable:false}:{}),
+        packLegalCache,
         ...(options.objective?{objective:options.objective}:{}),
        })
     :{
       simulated:Boolean(simHold),
-      ...(simHold?{baseWinRate:simHold.baseWinRate,baseStable:simHold.baseWinRate>=0.9}:{}),
+      ...(effHoldWinRate!==undefined?{baseWinRate:effHoldWinRate,baseStable:effHoldWinRate>=0.9}:{}),
+      packLegalCache,
       ...(options.objective?{objective:options.objective}:{}),
      },
   );
@@ -887,6 +981,8 @@ export function evaluateSubsetShopRetry(
  const extraSkipped:SkippedSimCandidate[]=[];
  let deltaBudgetExhausted=false;
 
+ const prevHoldNextP=mergedSim.get('hold')?.nextBlindBaseWinRate;
+ let baseNextPForDelta:number|undefined=prevHoldNextP;
  for(const entry of deltaToSim){
   const candState=entry.candidate.projectedState;
   const resolved=resolveFastMcCandidateState(
@@ -905,10 +1001,54 @@ export function evaluateSubsetShopRetry(
    now,
   });
   if(evaluated){
+   let nextBlindFields:{nextBlindBaseWinRate:number;nextBlindCandidateWinRate:number}|undefined;
+   if(nextBlindScenario&&scenarioSel.bindingBoss){
+    const guardSamples=(retryOptions.samples>8?8:retryOptions.samples) as 8|16|32|64|128;
+    const needGuard=(prev.selectiveSim.baseWinRate===0&&prev.baseProxy.logScoreToNextBlind<0)
+     ||needsNextBlindGuardCandidate(entry,prev.selectiveSim.baseWinRate)
+     ||(baseNextPForDelta!==undefined&&baseNextPForDelta<0.85);
+    if(needGuard){
+     if(baseNextPForDelta===undefined){
+      const baseNextEval=evaluateFastMcWithCache(currentState,{
+       samples:guardSamples,
+       deadlineMs:deltaDeadline,
+       strictObservedCounters:shadowOptions.strictObservedCounters,
+       shop2B:shadowOptions.shop2B,
+       fastMcCache,
+       now,
+      });
+      if(baseNextEval){
+       baseNextPForDelta=baseNextEval.winRate;
+       for(const [k,v] of mergedSim.entries()){
+        if(v.nextBlindBaseWinRate===undefined){
+         mergedSim.set(k,{...v,nextBlindBaseWinRate:baseNextPForDelta,nextBlindCandidateWinRate:baseNextPForDelta});
+        }
+       }
+      }
+     }
+     if(baseNextPForDelta!==undefined){
+      const candNextEval=evaluateFastMcWithCache(candState,{
+       samples:guardSamples,
+       deadlineMs:deltaDeadline,
+       strictObservedCounters:shadowOptions.strictObservedCounters,
+       shop2B:shadowOptions.shop2B,
+       fastMcCache,
+       now,
+      });
+      nextBlindFields={
+       nextBlindBaseWinRate:baseNextPForDelta,
+       nextBlindCandidateWinRate:candNextEval?candNextEval.winRate:baseNextPForDelta,
+      };
+     }
+    } else if(baseNextPForDelta!==undefined){
+     nextBlindFields={nextBlindBaseWinRate:baseNextPForDelta,nextBlindCandidateWinRate:baseNextPForDelta};
+    }
+   }
    mergedSim.set(entry.candidate.action.actionId,{
     baseWinRate:prev.selectiveSim.baseWinRate,
     candidateWinRate:evaluated.winRate,
     candidateSpareHandRate:evaluated.spareHandRate,
+    ...(nextBlindFields??{}),
     scenario:evaluated.scenario,
     samples:evaluated.samples,
     winCount:evaluated.winCount,
