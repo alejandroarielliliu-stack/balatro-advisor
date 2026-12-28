@@ -24,6 +24,12 @@ import { openPrivateGame, parsePort, resetToMenu } from './private_game.mjs';
 import { syncDeckFromBetweenRoundMultiset } from './deck-tracker.mjs';
 import { chooseHandWithExternalTiming } from './round-adapter.mjs';
 import { createRoundBeliefTracker } from './round-belief.mjs';
+import {
+  BossEntryDesyncError,
+  bossTagRerollExpectedFrom,
+  detectBossEntryDesync,
+  settleVisibleWithMeta,
+} from './rpc-settle.mjs';
 import { planVerdantLeafSell } from './verdant_leaf.mjs';
 import { advanceTracker, initialTracker } from './session.mjs';
 import { resolveExploreMode } from '../training/shadow22/targeted-explore.mjs';
@@ -95,6 +101,7 @@ export const MANIFEST_DEPENDENCY_PATHS = Object.freeze([
   'audit/live-policy/consumables.mjs',
   'audit/live-policy/round-adapter.mjs',
   'audit/live-policy/round-belief.mjs',
+  'audit/live-policy/rpc-settle.mjs',
   'audit/live-policy/deck-tracker.mjs',
   'audit/live-policy/public-counters-adapter.mjs',
   'audit/live-policy/pilot_efhiii.mjs',
@@ -1185,17 +1192,6 @@ export function renderSweepReport(batch) {
   return lines.join('\n') + '\n';
 }
 
-async function settledVisible(rpc, initialRaw) {
-  let prev = visibleState(initialRaw);
-  for (let i = 0; i < 3; i++) {
-    await sleep(120);
-    const next = visibleState(await rpc('gamestate'));
-    if (JSON.stringify(next) === JSON.stringify(prev)) return next;
-    prev = next;
-  }
-  return prev;
-}
-
 async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stake, outDir, maxActions, port }) {
   const startedAt = Date.now();
   const runDir = resolve(outDir, runId);
@@ -1272,6 +1268,7 @@ async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stake, outD
     const nextTracker = advanceTracker(tracker, vis, decision);
     writeRow({ type: 'intent', id, origin, visible: vis, tracker, decision, ...(pilotTiming ? { pilotTiming } : {}) });
     const wasSkip = vis.state === 'BLIND_SELECT' && decision.method === 'skip';
+    const bossTagFrom = bossTagRerollExpectedFrom(vis, decision);
     let raw;
     try {
       // Upstream BalatroBot v1.5.2 pack.lua waits for G.STATE == SHOP when closing a booster,
@@ -1287,9 +1284,28 @@ async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stake, outD
         throw err;
       }
     }
-    const after = ['buy', 'sell', 'pack', 'select', 'play', 'discard', 'use', 'cash_out', 'skip'].includes(decision.method)
-      ? await settledVisible(rpc, raw)
-      : visibleState(raw);
+    const needsSettle = ['buy', 'sell', 'pack', 'select', 'play', 'discard', 'use', 'cash_out', 'skip'].includes(decision.method);
+    const settled = needsSettle
+      ? await settleVisibleWithMeta(rpc, raw, { expectBossChangeFrom: bossTagFrom })
+      : { visible: visibleState(raw), bossRerollTimedOut: false };
+    const after = settled.visible;
+    if (settled.bossRerollTimedOut) {
+      anomalies.push({
+        kind: 'boss_tag_reroll_timeout',
+        step,
+        ante: after.ante_num,
+        money: after.money,
+        detail: `Boss Tag no cambió el jefe (${settled.bossBefore}) tras ${settled.elapsedMs}ms (${settled.polls} lecturas).`,
+      });
+      writeRow({
+        type: 'boss_tag_reroll_timeout',
+        id,
+        bossBefore: settled.bossBefore,
+        bossAfter: settled.bossAfter,
+        elapsedMs: settled.elapsedMs,
+        polls: settled.polls,
+      });
+    }
     syncDeckFromBetweenRoundMultiset(nextTracker, after);
     // Confirm exactly once after settled observation and before replacing previous state (Section 4.3).
     roundBelief.confirmAction({ actionId: id, beforeVisible: vis, decision, afterVisible: after, tracker: nextTracker });
@@ -1299,8 +1315,20 @@ async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stake, outD
       && Number.isFinite(vis.round?.chips) ? after.round.chips - vis.round.chips : null;
     writeRow({ type: 'applied', id, visible: after, tracker: nextTracker, scoreDelta });
     recordRoundTelemetry(roundTelemetry, writeRow, { id, before: vis, decision, after, origin });
+    const desync = detectBossEntryDesync(vis, decision, after);
     vis = after;
     tracker = nextTracker;
+    if (desync) {
+      anomalies.push({
+        kind: 'boss_entry_desync',
+        step,
+        ante: desync.ante ?? after.ante_num,
+        money: after.money,
+        detail: desync.message,
+      });
+      writeRow({ type: 'boss_desync', id, ...desync });
+      throw new BossEntryDesyncError(desync);
+    }
     return { id, scoreDelta };
   };
 
@@ -1817,11 +1845,12 @@ async function main() {
         res = await runSingleSweepSeed({ rpc, advisor, ...spec, deck, stake, outDir, maxActions, port });
       } catch (err) {
         console.error(`SWEEP ERROR ${spec.runId} (${spec.seed}):`, err?.message ?? err);
+        const errKind = err?.code === 'BOSS_ENTRY_DESYNC' ? 'boss_entry_desync' : 'rpc_error';
         res = summarizeSweepRun({
           runId: spec.runId, seed: spec.seed, port, profile: { deck, stake, seed: spec.seed },
-          outcome: 'error', finalAnte: 0, finalRound: 0, finalMoney: 0, finalJokers: [],
+          outcome: 'error', finalAnte: err?.desync?.ante ?? 0, finalRound: err?.desync?.round ?? 0, finalMoney: 0, finalJokers: [],
           decisions: [], hands: { total: 0, efhiii: 0, heuristic: 0 },
-          anomalies: [{ kind: 'rpc_error', step: 0, ante: 0, money: 0, detail: String(err?.message ?? err) }],
+          anomalies: [{ kind: errKind, step: 0, ante: err?.desync?.ante ?? 0, money: 0, detail: String(err?.message ?? err) }],
           elapsedSec: 0,
         });
         cleanup();

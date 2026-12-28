@@ -11,6 +11,12 @@ import { chooseHand, observedMouthLock } from './choose_hand.mjs';
 import { advanceDeckState, syncDeckFromBetweenRoundMultiset } from './deck-tracker.mjs';
 import { openPrivateGame } from './private_game.mjs';
 import { createRoundBeliefTracker } from './round-belief.mjs';
+import {
+  BossEntryDesyncError,
+  bossTagRerollExpectedFrom,
+  detectBossEntryDesync,
+  settleVisibleWithMeta,
+} from './rpc-settle.mjs';
 
 const defaultJournal = '.browser-runtime/live-policy/run.jsonl';
 const phases = {
@@ -114,6 +120,7 @@ async function apply(rpc, log, tracker, visible, decision, origin, roundBelief =
   const next = advanceTracker(tracker,visible,decision);
   const id = log.nextId();
   log.write({ type:'intent',id,origin,visible,tracker,decision });
+  const bossTagFrom = bossTagRerollExpectedFrom(visible, decision);
   let raw;
   try {
     raw = await rpc(decision.method,decision.params??{});
@@ -123,12 +130,30 @@ async function apply(rpc, log, tracker, visible, decision, origin, roundBelief =
     if (/^Error: \w+: .* \(-\d+\)$/.test(String(error))) log.write({type:'rejected',id,error:String(error)});
     throw error;
   }
-  const after = visibleState(raw);
+  const settled = bossTagFrom
+    ? await settleVisibleWithMeta(rpc, raw, { expectBossChangeFrom: bossTagFrom })
+    : { visible: visibleState(raw), bossRerollTimedOut: false };
+  const after = settled.visible;
+  if (settled.bossRerollTimedOut) {
+    log.write({
+      type: 'boss_tag_reroll_timeout',
+      id,
+      bossBefore: settled.bossBefore,
+      bossAfter: settled.bossAfter,
+      elapsedMs: settled.elapsedMs,
+      polls: settled.polls,
+    });
+  }
   syncDeckFromBetweenRoundMultiset(next, after);
   roundBelief?.confirmAction({ actionId: id, beforeVisible: visible, decision, afterVisible: after, tracker: next });
   const scoreDelta = decision.method==='play' && Number.isFinite(after.round?.chips)
     && Number.isFinite(visible.round?.chips) ? after.round.chips-visible.round.chips : null;
   log.write({ type:'applied',id,visible:after,tracker:next,scoreDelta });
+  const desync = detectBossEntryDesync(visible, decision, after);
+  if (desync) {
+    log.write({ type: 'boss_desync', id, ...desync });
+    throw new BossEntryDesyncError(desync);
+  }
   return { visible:after,tracker:next };
 }
 
