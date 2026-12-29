@@ -248,6 +248,7 @@ export function createRoundBeliefTracker() {
   let blindKey = null; // `${ante}:${round}:${boss}`
   let activeJokerBelief = null; // canonical unordered VisibleJoker[] active ONLY when hidden jokers are present
   let activeConsistentPerms = null; // H1-clean canonical index permutations consistent with observed public scoreDelta(s)
+  let loyaltyTracker = null; // BUG-07: { rem: number, crimsonDebuffed: boolean } | null when Crimson Heart desyncs tooltip
   let mode = 'unknown'; // 'exact' | 'exchangeable' | 'unknown'
   let unknownReason = 'Sin composición inicial de ciega confirmada.';
   let unknownDrawCount = null;
@@ -278,6 +279,36 @@ export function createRoundBeliefTracker() {
     hiddenInHand = 0;
     hiddenRemoved = 0;
     prevHandResolved = [];
+    loyaltyTracker = null;
+  }
+
+  function syncLoyaltyFromVisible(visible, boss) {
+    const rawJokers = visible?.jokers?.cards;
+    if (!Array.isArray(rawJokers)) return;
+    const lc = rawJokers.find(j => j && !isHiddenCard(j) && j.key === 'j_loyalty_card');
+    if (!lc) {
+      loyaltyTracker = null;
+      return;
+    }
+    const debuffed = Boolean(lc.state?.debuff) || (Array.isArray(lc.state) && lc.state.includes('DEBUFF'));
+    if (debuffed) {
+      if (loyaltyTracker && boss === 'Crimson Heart') loyaltyTracker.crimsonDebuffed = true;
+      return;
+    }
+    const eff = String(lc.value?.effect ?? '');
+    const m = /(\d+)\s+remaining/i.exec(eff);
+    const parsedRem = /active/i.test(eff) || (m && Number(m[1]) === 0)
+      ? 0
+      : (m ? Number(m[1]) : null);
+    if (!loyaltyTracker && parsedRem !== null && Number.isSafeInteger(parsedRem)) {
+      loyaltyTracker = { rem: parsedRem, crimsonDebuffed: false };
+    } else if (loyaltyTracker && parsedRem !== null && Number.isSafeInteger(parsedRem)) {
+      if (!loyaltyTracker.crimsonDebuffed) {
+        loyaltyTracker.rem = parsedRem;
+      } else if (parsedRem === loyaltyTracker.rem) {
+        loyaltyTracker.crimsonDebuffed = false;
+      }
+    }
   }
 
   function captureBetweenRoundJokers(visible) {
@@ -557,8 +588,10 @@ export function createRoundBeliefTracker() {
           const cur = Number.isSafeInteger(j.counters.mult) ? j.counters.mult
             : Number.isSafeInteger(j.counters.greenMult) ? j.counters.greenMult : null;
           if (cur !== null) {
-            j.counters.mult = cur + 1;
-            j.counters.greenMult = cur + 1;
+            const hookDiscardsHeld = boss === 'The Hook' && (beforeVisible?.hand?.cards?.length ?? 0) > indices.length;
+            const nextVal = Math.max(0, cur + (hookDiscardsHeld ? 0 : 1));
+            j.counters.mult = nextVal;
+            j.counters.greenMult = nextVal;
           }
         } else if (j.catalogId === 'ice_cream') {
           if (Number.isSafeInteger(j.counters.chips)) {
@@ -690,6 +723,9 @@ export function createRoundBeliefTracker() {
     const boss = activeBossName(afterVisible) || currentSelectedBossName(beforeVisible);
     blindKey = `${afterVisible.ante_num ?? 0}:${afterVisible.round_num ?? 0}:${boss}`;
     activateJokerBeliefFromSelect(beforeVisible, afterVisible, boss);
+    // BUG-07: Seed Loyalty Card tracker before entering Crimson Heart in case it is debuffed on entry.
+    syncLoyaltyFromVisible(beforeVisible, boss);
+    syncLoyaltyFromVisible(afterVisible, boss);
 
     const jokers = [...(beforeVisible?.jokers?.cards ?? []), ...(afterVisible.jokers?.cards ?? [])];
     if (jokers.some(j => j && !isHiddenCard(j) && ENTER_DECK_EFFECTS.has(j.key))) {
@@ -820,14 +856,27 @@ export function createRoundBeliefTracker() {
     const boss = activeBossName(afterVisible) || activeBossName(beforeVisible);
     const curKey = `${afterVisible.ante_num ?? 0}:${afterVisible.round_num ?? 0}:${boss}`;
     if (!inBlind || blindKey !== curKey) {
-      // Resumed mid-blind without valid prefix -> must stay unknown.
+      // Resumed mid-blind without valid prefix -> must stay unknown for deck draws,
+      // while still tracking Loyalty Card countdown independently across Crimson Heart debuffs.
       inBlind = true;
       blindKey = curKey;
       activeJokerBelief = null;
+      loyaltyTracker = null;
+      syncLoyaltyFromVisible(beforeVisible, boss);
+      if (decision?.method === 'play' && loyaltyTracker) {
+        loyaltyTracker.rem = loyaltyTracker.rem === 0 ? 5 : loyaltyTracker.rem - 1;
+      }
+      syncLoyaltyFromVisible(afterVisible, boss);
       dropToUnknown('resumed_without_blind_prefix', null);
       return;
     }
     reconcileJokerBeliefInBlind(beforeVisible, decision, afterVisible, boss);
+    // BUG-07: Track Loyalty Card countdown independently across Crimson Heart debuffs.
+    syncLoyaltyFromVisible(beforeVisible, boss);
+    if (decision?.method === 'play' && loyaltyTracker) {
+      loyaltyTracker.rem = loyaltyTracker.rem === 0 ? 5 : loyaltyTracker.rem - 1;
+    }
+    syncLoyaltyFromVisible(afterVisible, boss);
     if (boss === 'The Mark') {
       dropToUnknown('the_mark_conditional_hiding', mode !== 'unknown' ? drawCount : unknownDrawCount);
       return;
@@ -1173,6 +1222,11 @@ export function createRoundBeliefTracker() {
         kind: 'unordered_multiset',
         jokers: canonicalizeJokerMultiset(activeJokerBelief),
       };
+    },
+
+    /** BUG-07: Independent Loyalty Card remaining count when Crimson Heart desyncs tooltip, else null. */
+    getLoyaltyRemainingOverride() {
+      return loyaltyTracker?.crimsonDebuffed ? loyaltyTracker.rem : null;
     },
 
     /** Hard reset on new session / run. */

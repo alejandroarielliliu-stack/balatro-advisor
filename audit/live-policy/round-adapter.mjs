@@ -415,7 +415,7 @@ function hasCompleteV1Hands(visible) {
 }
 
 /** Build a strict canonical RoundInput from a complete BalatroBot visible snapshot. */
-export function buildRoundInput(visible, adapted, previousMouthLock, drawBelief, jokerBelief = null) {
+export function buildRoundInput(visible, adapted, previousMouthLock, drawBelief, jokerBelief = null, loyaltyRemainingOverride = null) {
   assertVisibleH1Boundary(visible);
   const rawCards = visible.hand?.cards ?? [];
   const activeEntry = Object.entries(visible.blinds ?? {}).find(([, item]) => item?.status === 'CURRENT');
@@ -462,6 +462,14 @@ export function buildRoundInput(visible, adapted, previousMouthLock, drawBelief,
   }
 
   const jokers = (visible.jokers?.cards ?? []).map(translateVisibleJoker);
+  // BUG-07: override desynced Loyalty Card tooltip countdown when Crimson Heart debuffed it earlier in this blind.
+  if (loyaltyRemainingOverride !== null && Number.isSafeInteger(loyaltyRemainingOverride)) {
+    for (const j of jokers) {
+      if (j && j.catalogId === 'loyalty_card' && !j.debuffed) {
+        j.counters = { ...j.counters, remaining: loyaltyRemainingOverride };
+      }
+    }
+  }
   const vouchers = Object.keys(visible.used_vouchers ?? {}).sort();
   const heldPlanets = {};
   for (const item of visible.consumables?.cards ?? []) {
@@ -748,12 +756,12 @@ function chooseHandPartialLegacy(visible, previousMouthLock) {
 }
 
 /** Run P1 engine through the adapter and return P0-compatible decision + pure v1 `decision` & `telemetry`. */
-export function chooseHandViaP1(visible, adapted, previousMouthLock, drawBelief, jokerBelief = null) {
+export function chooseHandViaP1(visible, adapted, previousMouthLock, drawBelief, jokerBelief = null, loyaltyRemainingOverride = null) {
   assertVisibleH1Boundary(visible);
   if (!hasCompleteV1Hands(visible)) {
     return chooseHandPartialLegacy(visible, previousMouthLock);
   }
-  const roundInput = buildRoundInput(visible, adapted, previousMouthLock, drawBelief, jokerBelief);
+  const roundInput = buildRoundInput(visible, adapted, previousMouthLock, drawBelief, jokerBelief, loyaltyRemainingOverride);
   const { decision, telemetry } = recommendRoundActionWithTelemetry(roundInput);
   const hasHidden = roundInput.hand.some(c => c.visibility === 'hidden');
   const mode = hasHidden
@@ -798,7 +806,7 @@ export function chooseHandViaP1(visible, adapted, previousMouthLock, drawBelief,
 }
 
 /** External wall-clock wrapper strictly outside `round-engine` for sweep/replay telemetry. */
-export function chooseHandWithExternalTiming(visible, adapted, previousMouthLock, drawBelief, jokerBelief = null) {
+export function chooseHandWithExternalTiming(visible, adapted, previousMouthLock, drawBelief, jokerBelief = null, loyaltyRemainingOverride = null) {
   const totalStart = performance.now();
   assertVisibleH1Boundary(visible);
   if (!hasCompleteV1Hands(visible)) {
@@ -817,7 +825,7 @@ export function chooseHandWithExternalTiming(visible, adapted, previousMouthLock
       },
     };
   }
-  const roundInput = buildRoundInput(visible, adapted, previousMouthLock, drawBelief, jokerBelief);
+  const roundInput = buildRoundInput(visible, adapted, previousMouthLock, drawBelief, jokerBelief, loyaltyRemainingOverride);
   const coreStart = performance.now();
   const { decision, telemetry } = recommendRoundActionWithTelemetry(roundInput);
   const coreMs = Number((performance.now() - coreStart).toFixed(3));

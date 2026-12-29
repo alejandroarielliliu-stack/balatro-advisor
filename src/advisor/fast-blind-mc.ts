@@ -628,6 +628,7 @@ function scorePlay(
  preview:boolean,
  hasHiddenHeld=false,
  blindJokerOrder=false,
+ hookDroppedHeld=false,
 ):PlayEvaluation {
  const {handIdx,scoringMask}=classifyPlay(play,cfg.hasFourFingers,cfg.hasShortcut,cfg.hasSmeared);
 
@@ -648,8 +649,8 @@ function scorePlay(
   mult=(cfg.baseL1Mult[handIdx]??1)+(newLvl-1)*(cfg.levelDeltaMult[handIdx]??1);
  }
  if(cfg.boss==='the_flint'){
-  chips=Math.max(1,Math.floor(chips/2));
-  mult=Math.max(1,Math.floor(mult/2));
+  chips=Math.max(1,Math.round(chips/2));
+  mult=Math.max(1,Math.round(mult/2));
  }
 
  // BUG-05: during Amber Acorn Hand-1 preview (`blindJokerOrder = true`), evaluate plays using
@@ -855,7 +856,11 @@ function scorePlay(
     case 'tribe': if(CONTAINED_FLUSH_MASK&(1<<handIdx))mult*=2; break;
     case 'supernova': mult+=(cfg.playedHistory[handIdx]??0)+(rt.playedHandCounts[handIdx]??0)+1; break;
     case 'fortune_teller': mult+=cfg.tarotsUsed; break;
-    case 'green_joker': mult+=Math.max(0,(j.cMult??0)+rt.greenDelta+1); break;
+    case 'green_joker': {
+     const hookDrops=preview?(cfg.boss==='the_hook'&&held.length>0):hookDroppedHeld;
+     mult+=Math.max(0,(j.cMult??0)+rt.greenDelta+(hookDrops?0:1));
+     break;
+    }
     case 'ride_the_bus': mult+=scoredFace?0:Math.max(0,(j.cMult??0)+rt.busDelta+1); break;
     case 'red_card': case 'flash': case 'ceremonial': mult+=Math.max(0,j.cMult??0); break;
     case 'trousers':
@@ -1380,8 +1385,10 @@ export function estimateFastBlindMc(
     }
    }
 
+   let hookDropped=false;
    if(cfg.boss==='the_hook'&&hand.length>0){
     const dropN=Math.min(2,hand.length);
+    hookDropped=dropN>0;
     for(let k=0;k<dropN;k++){
      const idx=Math.floor(rng()*hand.length);
      if(faceDownSet.size>0)faceDownSet.delete(hand[idx]!.idx);
@@ -1391,7 +1398,7 @@ export function estimateFastBlindMc(
 
    const moneyBefore=rt.money;
    const hiddenBefore=faceDownSet.size;
-   const outcome=scorePlay(cfg,rt,chosenPlay,hand,rng,false,false);
+   const outcome=scorePlay(cfg,rt,chosenPlay,hand,rng,false,false,false,hookDropped);
    score+=outcome.score;
    rt.money=outcome.moneyAfter;
    if(onDecision){
@@ -1421,7 +1428,7 @@ export function estimateFastBlindMc(
     rt.handChips[hIdx]=(cfg.baseL1Chips[hIdx]??5)+(nl-1)*(cfg.levelDeltaChips[hIdx]??10);
     rt.handMult[hIdx]=(cfg.baseL1Mult[hIdx]??1)+(nl-1)*(cfg.levelDeltaMult[hIdx]??1);
    }
-   rt.greenDelta++;
+   if(!hookDropped)rt.greenDelta++;
    if(outcome.scoredFace)rt.busDelta=-busBaseMult;
    else rt.busDelta++;
    if(CONTAINED_TWO_PAIR_MASK&(1<<hIdx))rt.trousersDelta+=2;

@@ -189,6 +189,22 @@ export function rankNumericValue(rank: Rank): number {
   return Number(rank);
 }
 
+function rankOrderValue(rank: Rank): number {
+  if (rank === 'A') return 14;
+  if (rank === 'K') return 13;
+  if (rank === 'Q') return 12;
+  if (rank === 'J') return 11;
+  return Number(rank);
+}
+
+function isObeliskMostPlayedHand(hands: RoundInput['hands'], handId: HandId): boolean {
+  let maxPlayed = 0;
+  for (const stat of Object.values(hands)) {
+    if (stat.playedRun > maxPlayed) maxPlayed = stat.playedRun;
+  }
+  return (hands[handId]?.playedRun ?? 0) >= maxPlayed;
+}
+
 function getCounter(joker: VisibleJoker, ...keys: readonly string[]): number | null {
   for (const k of keys) {
     const v = joker.counters[k];
@@ -704,16 +720,20 @@ function computeVisibleFallbackStages(
 
   // 2. Held-in-hand triggers (conservative when hidden cards exist or forced off).
   if (!forceNoHeldBonus) {
+    const visibleHeld: { idx: number; card: CardSpec; debuffed: boolean }[] = [];
     const activeHeld: { idx: number; card: CardSpec }[] = [];
     for (const idx of heldVisibleIndices) {
       const hc = input.hand[idx];
-      if (!hc || hc.visibility !== 'visible' || hc.debuffed) continue;
-      activeHeld.push({ idx, card: hc.card });
+      if (!hc || hc.visibility !== 'visible') continue;
+      visibleHeld.push({ idx, card: hc.card, debuffed: hc.debuffed });
+      if (!hc.debuffed) activeHeld.push({ idx, card: hc.card });
     }
-    let lowestHeld: { idx: number; card: CardSpec } | null = null;
-    for (const item of activeHeld) {
+    // BUG-08: Raised Fist selects the lowest visible non-Stone held card INCLUDING debuffed cards,
+    // using true rank order (J=11 < Q=12 < K=13 < A=14), matching src/rules/scoring.ts:273-275.
+    let lowestHeld: { idx: number; card: CardSpec; debuffed: boolean } | null = null;
+    for (const item of visibleHeld) {
       if (item.card.enhancement === 'stone') continue;
-      if (!lowestHeld || rankNumericValue(item.card.rank) <= rankNumericValue(lowestHeld.card.rank)) {
+      if (!lowestHeld || rankOrderValue(item.card.rank) <= rankOrderValue(lowestHeld.card.rank)) {
         lowestHeld = item;
       }
     }
@@ -826,7 +846,10 @@ function computeVisibleFallbackStages(
           }
         } else if (k === 'green_joker') {
           const m = getCounter(eff, 'mult', 'greenMult');
-          if (m !== null) addMult += m + 1;
+          if (m !== null) {
+            const hookDiscardsHeld = input.blind.bossId === 'the_hook' && input.hand.length > playedIndices.length;
+            addMult += Math.max(0, m + (hookDiscardsHeld ? 0 : 1));
+          }
         } else if (k === 'bull') {
           addChips += 2 * Math.max(0, currentMoney);
         } else if (k === 'bootstraps') {
@@ -855,6 +878,10 @@ function computeVisibleFallbackStages(
           vampireApplied = true;
           const totalX100 = (baseX100 ?? 100) + gain;
           if (totalX100 > 100) xMult *= totalX100 / 100;
+        } else if (k === 'obelisk') {
+          const baseX100 = getCounter(eff, 'x100') ?? 100;
+          const nextX100 = isObeliskMostPlayedHand(input.hands, handId) ? 100 : baseX100 + 20;
+          if (nextX100 > 100) xMult *= nextX100 / 100;
         } else {
           const c = getCounter(eff, 'chips');
           const m = getCounter(eff, 'mult');
@@ -1121,7 +1148,11 @@ export function createRoundScorer(
   const theEye = input.blind.bossId === 'the_eye';
 
   const tryCompileEfhiii =
-    (options.allowEfhiii ?? true) && !isFlint && !hasHiddenInHand && !hasHiddenJoker;
+    (options.allowEfhiii ?? true)
+    && !isFlint
+    && !hasHiddenInHand
+    && !hasHiddenJoker
+    && !(input.blind.bossId === 'the_hook' && activeIds.has('green_joker'));
 
   if (tryCompileEfhiii) {
     handsPack = buildEfhiiiHandsTable(input);
@@ -1700,13 +1731,20 @@ export function estimateProjectTargetScore(
           }
         } else if (k === 'green_joker') {
           const m = getCounter(eff, 'mult', 'greenMult');
-          if (m !== null) addMult += m + 1;
+          if (m !== null) {
+            const hookDiscardsHeld = input.blind.bossId === 'the_hook' && input.hand.length > (halfEligible ? 3 : 5);
+            addMult += Math.max(0, m + (hookDiscardsHeld ? 0 : 1));
+          }
         } else if (k === 'trousers') {
           const m = getCounter(eff, 'mult');
           if (m !== null) addMult += m + (CONTAINED_HANDS.two_pair?.has(handId) ? 2 : 0);
         } else if (k === 'runner') {
           const c = getCounter(eff, 'chips');
           if (c !== null) addChips += c + (CONTAINED_HANDS.straight?.has(handId) ? 15 : 0);
+        } else if (k === 'obelisk') {
+          const baseX100 = getCounter(eff, 'x100') ?? 100;
+          const nextX100 = isObeliskMostPlayedHand(input.hands, handId) ? 100 : baseX100 + 20;
+          if (nextX100 > 100) xMult *= nextX100 / 100;
         } else {
           const c = getCounter(eff, 'chips');
           const m = getCounter(eff, 'mult');
@@ -1878,7 +1916,10 @@ export function scoreMouthHighCardRepeatable(input: RoundInput, playedIndices: r
         }
       } else if (k === 'green_joker') {
         const m = getCounter(eff, 'mult', 'greenMult');
-        if (m !== null) mult += m + 1;
+        if (m !== null) {
+          const hookDiscardsHeld = input.blind.bossId === 'the_hook' && input.hand.length > 1;
+          mult += Math.max(0, m + (hookDiscardsHeld ? 0 : 1));
+        }
       } else if (k === 'bull') chips += 2 * Math.max(0, input.money);
       else if (k === 'bootstraps') mult += 2 * Math.floor(Math.max(0, input.money) / 5);
       else if (k === 'swashbuckler') {
@@ -1893,6 +1934,10 @@ export function scoreMouthHighCardRepeatable(input: RoundInput, playedIndices: r
       } else if (k === 'trousers') {
         const m = getCounter(eff, 'mult');
         if (m !== null) mult += m;
+      } else if (k === 'obelisk') {
+        const baseX100 = getCounter(eff, 'x100') ?? 100;
+        const nextX100 = isObeliskMostPlayedHand(input.hands, 'high_card') ? 100 : baseX100 + 20;
+        if (nextX100 > 100) mult *= nextX100 / 100;
       } else {
         const c = getCounter(eff, 'chips');
         const m = getCounter(eff, 'mult');

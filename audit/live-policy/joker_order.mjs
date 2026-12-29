@@ -122,7 +122,7 @@ function baseBucket(joker, { protectDagger, hasBaseball }) {
   return 0;
 }
 
-function estimateCopyValue(joker, visible, activeKeys) {
+function estimateCopyValue(joker, visible, activeKeys, loyaltyRemainingOverride = null) {
   if (isDebuffed(joker)) return -1;
   const fact = factFor(joker);
   if (!fact || !fact.blueprint) return -1;
@@ -151,7 +151,11 @@ function estimateCopyValue(joker, visible, activeKeys) {
       const m = /\((\d+)\/16\)/.exec(String(joker.value?.effect ?? ''));
       x = m && Number(m[1]) >= 16 ? 3 : 1;
     } else if (key === 'j_loyalty_card') {
-      x = /\b0\s+remaining|active/i.test(String(joker.value?.effect ?? '')) ? 4 : 1;
+      if (loyaltyRemainingOverride !== null && Number.isSafeInteger(loyaltyRemainingOverride)) {
+        x = loyaltyRemainingOverride === 0 ? 4 : 1;
+      } else {
+        x = /\b0\s+remaining|active/i.test(String(joker.value?.effect ?? '')) ? 4 : 1;
+      }
     }
     return x > 1.01 ? 100 + x * 25 : 8;
   }
@@ -213,7 +217,7 @@ function orderMidasBeforeVampire(ordered) {
 
 /** Compute an optimal 0-based permutation of `visible.jokers.cards` or return `null` if no reorder is needed.
  * Strictly H1-safe: abstains whenever any joker is hidden (e.g. Amber Acorn). */
-export function planJokerOrder(visible, { protectDagger = true } = {}) {
+export function planJokerOrder(visible, { protectDagger = true, loyaltyRemainingOverride = null } = {}) {
   const jokers = visible?.jokers?.cards;
   if (!Array.isArray(jokers) || jokers.length < 2) return null;
   if (jokers.some(isHidden)) return null;
@@ -236,7 +240,7 @@ export function planJokerOrder(visible, { protectDagger = true } = {}) {
   // Choose the strongest Blueprint/Brainstorm target (never Ceremonial Dagger when protected).
   const eligibleTargets = regulars
     .filter(x => !(protectDagger && x.joker.key === 'j_ceremonial'))
-    .map(x => ({ ...x, copyVal: estimateCopyValue(x.joker, visible, activeKeys) }))
+    .map(x => ({ ...x, copyVal: estimateCopyValue(x.joker, visible, activeKeys, loyaltyRemainingOverride) }))
     .filter(x => x.copyVal > 0)
     .sort((a, b) => (b.copyVal - a.copyVal) || (a.index - b.index));
 

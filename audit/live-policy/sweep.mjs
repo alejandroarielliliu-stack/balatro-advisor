@@ -1615,7 +1615,10 @@ async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stake, outD
       }
       // Inside SELECTING_HAND the blind already started (Ceremonial Dagger cannot slice now),
       // so apply normal left-to-right scoring order; pre-blind protection runs before next_round in SHOP.
-      const reorder = planJokerOrder(vis, { protectDagger: false });
+      const reorder = planJokerOrder(vis, {
+        protectDagger: false,
+        loyaltyRemainingOverride: roundBelief.getLoyaltyRemainingOverride(),
+      });
       const jSig = `${vis.ante_num}:${vis.round_num}:${(vis.jokers?.cards ?? []).map(j => `${j.id ?? j.key}:${j.state?.hidden ? 'H' : 'V'}`).join(',')}`;
       if (reorder && lastRearrangeSig !== jSig) {
         lastRearrangeSig = jSig;
@@ -1637,6 +1640,7 @@ async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stake, outD
       }
       const { result: ch, timing: pilotTiming } = chooseHandWithExternalTiming(
         vis, adapted, mouthLock, roundBelief.getDrawBelief(), roundBelief.getJokerBelief(),
+        roundBelief.getLoyaltyRemainingOverride(),
       );
       if (roundConsUses < 6) {
         const scoringUse = planInRoundScoringConsumable(vis, ch) ?? planInRoundDeckTarotUse(vis, ch);
