@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "patchVersion": "1.5.2-advisor.2",
+  "patchVersion": "1.5.2-advisor.3",
   "upstream": {
     "repo": "coder/BalatroBot",
     "tag": "v1.5.2"
@@ -9,8 +9,8 @@
     {
       "path": "src/lua/endpoints/buy.lua",
       "upstreamSha256": "892c962b42e6ed981f1e36e8179f23ce84c7384cf0ebadc5b431f63fe28c9038",
-      "patchedSha256": "924f88ec8b9a94727155ccbc83c6e3340fe0ab7ebb04b7f85840cbee38a7bd97",
-      "summary": "BUG-02 + Celestial Black Hole fix: add buy({ card, use: true }) vanilla Buy & Use, allow NEGATIVE when full, and gate needs_hand by booster_key (^p_arcana/^p_spectral) instead of cards[1].ability.set (prevents deadlock when Celestial Pack rolls Black Hole in slot 1)."
+      "patchedSha256": "ad83c3333fc4afb8bdda908fb6ad4c5d62c4e0b6c88303b67d81cde06b6c9d90",
+      "summary": "BUG-02 + Celestial Black Hole fix: add buy({ card, use: true }) vanilla Buy & Use, allow NEGATIVE when full, and gate needs_hand by SMODS.OPENED_BOOSTER.config.center.draw_hand / booster_key (^p_arcana/^p_spectral) instead of cards[1].ability.set."
     },
     {
       "path": "src/lua/endpoints/sell.lua",
@@ -21,14 +21,14 @@
     {
       "path": "src/lua/endpoints/pack.lua",
       "upstreamSha256": "262ae0ec84b596b7d662c90b818d683627d9dca1a20576bffdf00e0c9decb25b",
-      "patchedSha256": "286f453adc691b99a94b5e3a7e7f587880c7e4490faec0e593e396d9944bfe29",
-      "summary": "BUG-04: allow selecting NEGATIVE jokers from packs when joker slots are full; handle booster close returning to BLIND_SELECT (skip tags) or chaining into a second pack (Double Tag)."
+      "patchedSha256": "d81f2bc23b009fbb8d0fe77ebe4c17b25d6bb98bdb6b5054ace8ed6d537304d6",
+      "summary": "BUG-04 + Celestial Black Hole fix: allow selecting NEGATIVE jokers from packs when full; handle BLIND_SELECT / Double Tag chained boosters; gate needs_hand via SMODS.OPENED_BOOSTER.config.center.draw_hand instead of cards[1].ability.set (fixes Celestial Pack Black Hole deadlock in pack())."
     },
     {
       "path": "src/lua/endpoints/skip.lua",
       "upstreamSha256": "a21171c87bc8090c4ef7ed1364777906c6fc733c5ed256132f576291889e8e8d",
-      "patchedSha256": "f2653e97ad1676c0915c0f6c8f83d3b2e484be1be3b3a3e59ff7af7b199b412a",
-      "summary": "BUG-01 & BUG-04: wait for G.FUNCS.skip_blind tag dispatch and tag/boss-reroll locks before returning (fixes Buffoon/Charm/Meteor/Ethereal/Standard/Boss/Top-up/Economy Tag races)."
+      "patchedSha256": "9aa8123493972c72a332a012f5bb4137f583a4cc060facefb0b2d3579d4cd2a0",
+      "summary": "BUG-01, BUG-04 + Meteor Black Hole fix: wait for skip_blind tag dispatch and locks; gate booster hand wait via SMODS.OPENED_BOOSTER.config.center.draw_hand instead of cards[1].ability.set."
     },
     {
       "path": "src/lua/endpoints/cash_out.lua",

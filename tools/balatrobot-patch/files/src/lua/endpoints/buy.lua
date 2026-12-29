@@ -323,10 +323,17 @@ return {
             and G.STATE == G.STATES.SMODS_BOOSTER_OPENED
           )
           if money_deducted and pack_ready then
-            -- Only Arcana/Spectral booster packs deal G.hand; a Celestial Pack with Black Hole
-            -- (ability.set == "Spectral") in slot 1 never deals a hand and would deadlock on #G.hand.cards.
-            local booster_key = card and card.key or ""
-            local needs_hand = booster_key:find("^p_arcana") ~= nil or booster_key:find("^p_spectral") ~= nil
+            -- Only Arcana/Spectral booster packs deal G.hand (SMODS center.draw_hand == true);
+            -- a Celestial Pack rolling Black Hole (ability.set == "Spectral") in slot 1 never
+            -- deals a hand and would deadlock waiting on #G.hand.cards.
+            local center = SMODS
+              and SMODS.OPENED_BOOSTER
+              and SMODS.OPENED_BOOSTER.config
+              and SMODS.OPENED_BOOSTER.config.center
+            local booster_key = (center and center.key) or (card and card.key) or ""
+            local needs_hand = (center and center.draw_hand == true)
+              or booster_key:find("^p_arcana") ~= nil
+              or booster_key:find("^p_spectral") ~= nil
 
             if needs_hand then
               -- Wait for hand to be fully loaded and positioned (allow smaller remaining deck).

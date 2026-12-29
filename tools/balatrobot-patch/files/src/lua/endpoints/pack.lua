@@ -31,6 +31,23 @@ local function has_active_pack_close_locks()
   return false
 end
 
+local function opened_booster_needs_hand()
+  local center = SMODS
+    and SMODS.OPENED_BOOSTER
+    and SMODS.OPENED_BOOSTER.config
+    and SMODS.OPENED_BOOSTER.config.center
+  if center then
+    if center.draw_hand == true then
+      return true
+    end
+    local key = center.key or ""
+    if key ~= "" then
+      return key:find("^p_arcana") ~= nil or key:find("^p_spectral") ~= nil
+    end
+  end
+  return false
+end
+
 local function is_booster_ready(pack_area)
   if not (pack_area and not pack_area.REMOVED and pack_area.cards and pack_area.cards[1]) then
     return false
@@ -38,8 +55,7 @@ local function is_booster_ready(pack_area)
   if not (G.STATE_COMPLETE and G.STATE == G.STATES.SMODS_BOOSTER_OPENED) then
     return false
   end
-  local pack_key = pack_area.cards[1].ability and pack_area.cards[1].ability.set
-  if pack_key == "Tarot" or pack_key == "Spectral" then
+  if opened_booster_needs_hand() then
     local hand_limit = G.hand and G.hand.config and G.hand.config.card_limit or 8
     local deck_size = G.deck and G.deck.config and G.deck.config.card_count or 52
     local expected_hand_size = math.min(deck_size, hand_limit)
@@ -371,13 +387,10 @@ return {
       return
     end
 
-    -- Wait for hand cards to load for Arcana and Spectral packs
-    local pack_key = G.pack_cards
-      and G.pack_cards.cards
-      and G.pack_cards.cards[1]
-      and G.pack_cards.cards[1].ability
-      and G.pack_cards.cards[1].ability.set
-    local needs_hand = pack_key == "Tarot" or pack_key == "Spectral"
+    -- Wait for hand cards to load ONLY when the opened booster actually deals G.hand
+    -- (Arcana / Spectral packs). A Celestial Pack rolling Black Hole (ability.set == "Spectral")
+    -- in slot 1 never deals G.hand and would deadlock waiting for #G.hand.cards.
+    local needs_hand = opened_booster_needs_hand()
 
     if needs_hand then
       -- Wait for hand cards to be fully loaded and positioned

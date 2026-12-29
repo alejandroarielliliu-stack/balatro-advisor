@@ -35,6 +35,9 @@ test('patched Lua endpoints include all required vanilla-parity guards', () => {
   assert.match(buyLua, /can_use_consumeable\(false,\s*true\)/);
   assert.match(buyLua, /id\s*=\s*"buy_and_use"/);
   assert.match(buyLua, /edition\.negative/);
+  assert.match(buyLua, /SMODS\.OPENED_BOOSTER/);
+  assert.match(buyLua, /center\.draw_hand\s*==\s*true/);
+  assert.doesNotMatch(buyLua, /pack_key\s*==\s*"Tarot"\s*or\s*pack_key\s*==\s*"Spectral"/);
 
   const sellLua = readFileSync(path.join(FILES_ROOT, 'src/lua/endpoints/sell.lua'), 'utf8');
   assert.match(sellLua, /requires_state\s*=\s*\{[^}]*G\.STATES\.SMODS_BOOSTER_OPENED/);
@@ -45,11 +48,15 @@ test('patched Lua endpoints include all required vanilla-parity guards', () => {
   assert.match(packLua, /edition\.negative/);
   assert.match(packLua, /G\.GAME\.PACK_INTERRUPT/);
   assert.match(packLua, /chained booster opened/);
+  assert.match(packLua, /opened_booster_needs_hand/);
+  assert.doesNotMatch(packLua, /pack_key\s*==\s*"Tarot"\s*or\s*pack_key\s*==\s*"Spectral"/);
 
   const skipLua = readFileSync(path.join(FILES_ROOT, 'src/lua/endpoints/skip.lua'), 'utf8');
   assert.match(skipLua, /skip_dispatch_done/);
   assert.match(skipLua, /boss_reroll/);
   assert.match(skipLua, /G\.STATES\.SMODS_BOOSTER_OPENED/);
+  assert.match(skipLua, /opened_booster_needs_hand/);
+  assert.doesNotMatch(skipLua, /pack_key\s*==\s*"Tarot"\s*or\s*pack_key\s*==\s*"Spectral"/);
 
   const gsLua = readFileSync(path.join(FILES_ROOT, 'src/lua/utils/gamestate.lua'), 'utf8');
   assert.match(gsLua, /blind_config\.key\s*==\s*"bl_ox"/);
