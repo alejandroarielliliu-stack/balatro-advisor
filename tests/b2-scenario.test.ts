@@ -622,7 +622,8 @@ test('PR B2.2 reserva táctica (Big segura vs Big peligrosa, Bull/Bootstraps, re
   assert.equal(unavailRes.selectiveSim.provenance, 'unavailable');
   assert.equal(unavailRes.selectiveSim.scenarioReason, 'scenario_unavailable');
 
-  // 6) Hieroglyph voucher purchase modifies Ante -> marked skipped with reason='scenario_change' (never simulated against old Ante target!)
+  // 6) F-02: Hieroglyph voucher projects exact (ante - 1, hands - 1, scaled target). In Ante 1-4 it stays
+  // skipped as 'scenario_change' (no early panic override over jokers); in Ante >= 5 it simulates on (ante - 1).
   const hieroShopState = adviceMod.adaptLiveState(
     makeVisibleShop({
       ante: 4,
@@ -636,9 +637,19 @@ test('PR B2.2 reserva táctica (Big segura vs Big peligrosa, Bull/Bootstraps, re
     { phaseA: 'A2-2b' },
   ).state;
   const hieroRes = assessShopWithSelectiveSim(hieroShopState, buildSelectiveSimOptionsForProfile(pB2));
+  const hieroCand = hieroRes.ranked.find(r => r.candidate.action.kind === 'buy_voucher' && r.candidate.action.metadata.catalogId === 'v_hieroglyph');
+  assert.ok(hieroCand, 'v_hieroglyph debe generarse como candidato en Ante 4');
+  assert.equal(hieroCand.candidate.projectedState.observed.nextBlind.status, 'known');
+  if (hieroCand.candidate.projectedState.observed.nextBlind.status === 'known') {
+    assert.equal(hieroCand.candidate.projectedState.observed.nextBlind.value.ante, 3, 'v_hieroglyph proyecta Ante 4 -> Ante 3');
+    assert.equal(hieroCand.candidate.projectedState.observed.nextBlind.value.target.status, 'known');
+    if (hieroCand.candidate.projectedState.observed.nextBlind.value.target.status === 'known') {
+      assert.equal(hieroCand.candidate.projectedState.observed.nextBlind.value.target.value, 3000, 'Ante 4 Big (7500) -> Ante 3 Big (3000)');
+    }
+  }
   assert.ok(
     hieroRes.selectiveSim.skippedCandidates.some(s => s.kind === 'buy_voucher' && s.reason === 'scenario_change'),
-    'v_hieroglyph debe marcarse scenario_change y no simularse contra la meta del Ante anterior',
+    'v_hieroglyph en Ante 4 debe seguir marcándose scenario_change para no crear pánico temprano sobre jokers',
   );
 
   // 6b) Subset retry with nextBlindScenario=true preserves immediate-blind scenario and matches fresh evaluation

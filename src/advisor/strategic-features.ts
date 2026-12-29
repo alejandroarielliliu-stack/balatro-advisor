@@ -35,6 +35,66 @@ const DECK_DEPENDENT_XMULT_JOKERS=new Set([
  'baron','steel_joker','drivers_license','blackboard','photograph','triboulet',
  'flower_pot','seeing_double','bloodstone','ancient','idol',
 ]);
+/** F-03: 1-round debuff/restriction bosses that temporarily mask a permanent Joker's scoring power. */
+const TEMPORARY_COUNTER_BOSSES=new Set([
+ 'the_plant','the_head','the_goad','the_window','the_club','the_pillar',
+ 'the_eye','the_needle','the_mouth','the_psychic','the_water','crimson_heart',
+]);
+const CHIPS_RAMP_SCALERS=new Set(['runner','square','castle','wee']);
+const MULT_RAMP_SCALERS=new Set(['green_joker','ride_the_bus','trousers','spare_trousers','flash','ceremonial','red_card']);
+const XMULT_RAMP_SCALERS=new Set(['hologram','constellation','vampire','obelisk','lucky_cat','glass','caino','canio','yorick','madness']);
+
+function stripBossForNeutralHorizon(state:GameStateV02):GameStateV02 {
+ const nb=state.observed.nextBlind;
+ const vb=state.observed.visibleBoss;
+ const neutralNb=nb.status==='known'&&nb.value.kind==='boss'
+  ?{...nb,value:{...nb.value,bossId:{status:'known' as const,source:'manual' as const,value:'none'}}}
+  :nb;
+ const neutralVb=vb.status==='known'&&vb.value.kind==='boss'
+  ?{...vb,value:{...vb.value,bossId:{status:'known' as const,source:'manual' as const,value:'none'}}}
+  :vb;
+ return {
+  ...state,
+  observed:{
+   ...state.observed,
+   nextBlind:neutralNb,
+   visibleBoss:neutralVb,
+  },
+ };
+}
+
+/** F-07: Strictly H1 check for an owned ramp scaler that remained near its base counter into Ante 5+.
+ * Never fires on unknown counters and excludes Campfire (which resets to X1.0 after every boss). */
+function isStagnantOwnedRampScaler(
+ inst:JokerInstance|undefined,
+ normId:string,
+ ante:number,
+ ctx:Extract<NonNullable<GameStateV02['observed']['jokerContext']>,{status:'known'}>['value']|undefined,
+ handIntent?:HandIntentClassification|undefined,
+):boolean {
+ if(!inst||ante<5||normId==='campfire')return false;
+ if(CHIPS_RAMP_SCALERS.has(normId)){
+  const chips=value(inst.counters.chips);
+  return chips!==undefined&&chips<=15;
+ }
+ if(MULT_RAMP_SCALERS.has(normId)){
+  const mult=value(inst.counters.mult)??value(inst.counters.greenMult);
+  return mult!==undefined&&mult<=(ante>=7?6:4);
+ }
+ if(normId==='fortune_teller'){
+  const tarots=value(ctx?.tarotsUsed);
+  return tarots!==undefined&&tarots<=4;
+ }
+ if(normId==='supernova'){
+  const maxUses=handIntent?.maxUses;
+  return maxUses!==undefined&&maxUses<=4;
+ }
+ if(XMULT_RAMP_SCALERS.has(normId)){
+  const x100=value(inst.counters.x100);
+  return x100!==undefined&&x100<=(ante>=6?110:100);
+ }
+ return false;
+}
 
 export type SimulationProvenance='simulated'|'inherited'|'unavailable';
 export type LegalSimIntervention='luchador_boss_disable';
@@ -827,11 +887,14 @@ export function extractStrategicFeatures(
   if(ante===7)return 0.15;
   return 0;
  };
+ const soldNormId=soldId?normalizeCanonicalJokerId(soldId):'';
+ const soldIsStagnantRamp=conditionalScalingCheck&&isSellOrSwap&&!!soldId
+  &&isStagnantOwnedRampScaler(soldJokerInstance,soldNormId,ante,ctx,context.handIntent);
  const boughtScalingVal=isBuyOrSwap&&!!boughtId&&!boughtIsRental
   ?Number((effectiveScalingCredit(boughtId,projectedOwned)*lateAnteRampDecay(boughtId)).toFixed(3))
   :0;
  const soldScalingVal=isSellOrSwap&&!!soldId
-  ?effectiveScalingCredit(soldId,owned)
+  ?Number((effectiveScalingCredit(soldId,owned)*(soldIsStagnantRamp?lateAnteRampDecay(soldId):1)).toFixed(3))
   :0;
  const boughtIsActiveUniversalXMult=conditionalScalingCheck
   ?(boughtIsUniversalXMult&&boughtScalingVal>=0.9)
@@ -859,7 +922,7 @@ export function extractStrategicFeatures(
   &&(candidate.boughtJokerEdition??'base')!=='negative'&&openSlots<=1&&!boughtIsUniversalXMult;
 
  const soldIsActiveEcon2B=shopCal2B&&(inSet(soldId,ECON_JOKERS)||inSet(soldId,UNMODELED_ACTIVE_ECON_JOKERS));
- const soldNormId=soldId?normalizeCanonicalJokerId(soldId):'';
+ const soldIsPolychrome=soldJokerInstance?value(soldJokerInstance.edition)==='polychrome':false;
  const soldIsProtectedLuchador=conditionalScalingCheck
   &&soldNormId==='luchador'
   &&!owned.some(j=>normalizeCanonicalJokerId(j.catalogId)==='chicot')
@@ -869,8 +932,8 @@ export function extractStrategicFeatures(
   &&!soldHasUnknownCounter
   &&!soldIsProtectedLuchador
   &&(shopCal2B
-   ?(inSet(soldId,DECAYING_LATE_JOKERS)||(inSet(soldId,TIER0_UTILITY_JOKERS)&&!soldIsActiveEcon2B)||(soldIsActiveEcon2B&&isFinalBossShop(state)))
-   :(DECAYING_LATE_JOKERS.has(soldId)||TIER0_UTILITY_JOKERS.has(soldId)||(ECON_JOKERS.has(soldId)&&isFinalBossShop(state))))
+   ?(inSet(soldId,DECAYING_LATE_JOKERS)||(inSet(soldId,TIER0_UTILITY_JOKERS)&&!soldIsActiveEcon2B)||(soldIsActiveEcon2B&&isFinalBossShop(state))||(soldIsStagnantRamp&&ante>=6&&!soldIsPolychrome))
+   :(DECAYING_LATE_JOKERS.has(soldId)||TIER0_UTILITY_JOKERS.has(soldId)||(ECON_JOKERS.has(soldId)&&isFinalBossShop(state))||(soldIsStagnantRamp&&ante>=6&&!soldIsPolychrome)))
   &&(deltaLogNext>0.05||boughtIsActiveUniversalXMult);
 
  const sellsAstronomerWithFree=Boolean(candidate.action.metadata.sellsAstronomer)&&hasFreeOfferInShop;
@@ -979,9 +1042,43 @@ export function extractStrategicFeatures(
     telescopeAligned=aligned?1:0;
     voucherPersistentValue=aligned?0.9:0.25;
    }
-  } else if(vid==='v_hieroglyph'){
+  } else if(vid==='v_hieroglyph'||vid==='v_petroglyph'){
    const handsPerRound=value(state.observed.resources.handsPerRound)??4;
-   voucherPersistentValue=handsPerRound>=5&&ante<=6?0.95:0.15;
+   const discardsPerRound=value(state.observed.resources.discardsPerRound)??3;
+   const holdSimVoucher=context.simByActionId?.get('hold');
+   const holdWinVoucher=effectiveSimBaseWinRate(holdSimVoucher);
+   const ownsBannerVoucher=owned.some(j=>normalizeCanonicalJokerId(j.catalogId)==='banner');
+   if(conditionalScalingCheck){
+    const safeFromDeficit=holdWinVoucher!==undefined
+     ?holdWinVoucher>=0.70
+     :(regime!=='survival'&&baseProxy.logScoreToNextBlind>=0.12&&baseProxy.logScoreToBoss>=0.10);
+    if(vid==='v_hieroglyph'){
+     if(!safeFromDeficit&&ante>=5){
+      // F-02: Under real survival threat in Ante 5-8, -1 Ante + 3 extra shops saves dying runs (paired with real Fast-MC).
+      voucherPersistentValue=handsPerRound>=5?0.50:(handsPerRound===4?0.20:-0.30);
+     } else if(handsPerRound>=6&&ante<=6){
+      // With 6+ hands (Grabber/Burglar), dropping 6->5 still keeps 5 hands while gaining 3 extra shops.
+      voucherPersistentValue=0.35;
+     } else {
+      // Early Ante <= 4 (spend $10 on jokers instead of sacrificing 5th hand) or safe 4-5 hand run:
+      // permanent -20%/-25% Ante 8 ceiling & -$1/round cashout outweighs 3 extra shops.
+      voucherPersistentValue=handsPerRound===5?-0.35:-0.75;
+     }
+    } else {
+     // v_petroglyph (-1 Ante, -1 discard/round): free with Burglar, cheaper than -1 hand with >=3 discards.
+     if(ownsBurglar){
+      voucherPersistentValue=(!safeFromDeficit||ante<=7)?0.85:0.10;
+     } else if(!safeFromDeficit&&ante>=5){
+      voucherPersistentValue=discardsPerRound>=2?0.50:0.15;
+     } else if(discardsPerRound>=3&&ante<=6&&!ownsBannerVoucher){
+      voucherPersistentValue=0.25;
+     } else {
+      voucherPersistentValue=-0.35;
+     }
+    }
+   } else if(vid==='v_hieroglyph'){
+    voucherPersistentValue=handsPerRound>=5&&ante<=6?0.95:0.15;
+   }
   } else if(SURPLUS_SCALING_VOUCHERS.has(vid)){
    voucherPersistentValue=isFinalBossShop(state)?0.1:0.75;
   }
@@ -1128,10 +1225,42 @@ export function extractStrategicFeatures(
     &&(candidate.action.metadata.catalogId==='c_emperor'||candidate.action.metadata.catalogId==='c_high_priestess')
     &&candidate.action.price<=2&&hasConsRoom?1:0);
 
+ const isSafeAnteVoucher=conditionalScalingCheck
+  &&candidate.action.kind==='buy_voucher'
+  &&(candidate.action.metadata.catalogId==='v_hieroglyph'||candidate.action.metadata.catalogId==='v_petroglyph')
+  &&(()=>{
+   if(ante<5)return true;
+   const hv=effectiveSimBaseWinRate(context.simByActionId?.get('hold'));
+   return hv!==undefined
+    ?hv>=0.70
+    :(regime!=='survival'&&baseProxy.logScoreToNextBlind>=0.12&&baseProxy.logScoreToBoss>=0.10);
+  })();
+ // F-03: Dual-horizon boss swap guard — never bribe selling an already-owned countered joker via
+ // bossCounterPenalty drop (0 - 1 = +1.8..+2.2 utility), and account for permanent neutral-boss power loss
+ // when a temporary 1-round debuff/restriction boss (The Plant, The Eye, The Needle, suit debuffs) hides it.
+ const activeBossId=value(currentAnteBoss(state)?.value.bossId)??'none';
+ const ownsChicot=owned.some(j=>normalizeCanonicalJokerId(j.catalogId)==='chicot');
+ let dualHorizonHiddenLoss=0;
+ if(conditionalScalingCheck&&isSellOrSwap&&!isFinalBossShop(state)&&!ownsChicot&&TEMPORARY_COUNTER_BOSSES.has(activeBossId)){
+  const neutralBase=estimatePartialRunScore(stripBossForNeutralHorizon(state),proxyOpts);
+  const neutralAfter=estimatePartialRunScore(stripBossForNeutralHorizon(candidate.projectedState),proxyOpts);
+  const neutralDelta=neutralAfter.logScoreToNextBlind-neutralBase.logScoreToNextBlind;
+  const activeBossDelta=bossDist?.distance===0?deltaLogNext:deltaLogBoss;
+  dualHorizonHiddenLoss=Math.max(0,activeBossDelta-neutralDelta);
+ }
+ const adjDeltaLogNext=isSafeAnteVoucher
+  ?Math.min(0,deltaLogNext)
+  :(dualHorizonHiddenLoss>0.03&&bossDist?.distance===0?deltaLogNext-0.60*dualHorizonHiddenLoss:deltaLogNext);
+ const adjDeltaLogBoss=isSafeAnteVoucher
+  ?Math.min(0,deltaLogBoss)
+  :(dualHorizonHiddenLoss>0.03&&bossDist?.distance!==0?deltaLogBoss-0.60*dualHorizonHiddenLoss:deltaLogBoss);
+
  const rawProxyLogBoss=clamp(afterProxy.logScoreToBoss,-2,2);
- const rawDeltaLogBoss=isOffBuildPlanet2B?Math.min(0,clamp(deltaLogBoss,-1.5,2.0)):clamp(deltaLogBoss,-1.5,2.0);
- const rawClosesBossGap=isOffBuildPlanet2B?0:closesBossGap;
- const rawBossCounter=afterProxy.composition.bossCounterPenalty;
+ const rawDeltaLogBoss=isOffBuildPlanet2B?Math.min(0,clamp(adjDeltaLogBoss,-1.5,2.0)):clamp(adjDeltaLogBoss,-1.5,2.0);
+ const rawClosesBossGap=(isOffBuildPlanet2B||isSafeAnteVoucher)?0:closesBossGap;
+ const rawBossCounter=conditionalScalingCheck&&isSellOrSwap
+  ?Math.max(afterProxy.composition.bossCounterPenalty,baseProxy.composition.bossCounterPenalty)
+  :afterProxy.composition.bossCounterPenalty;
  // PR B2.2b: at d = 0 (next === boss), zero out *Boss features so the immediate boss is never
  // double-counted with the `next` block; at d > 0, preserve full boss proxy sensitivity (1.0)
  // when same-Ante boss is valid, and 0 when stale/absent.
@@ -1312,10 +1441,10 @@ export function extractStrategicFeatures(
 
   // 2. Analytical H1 partial-deck score proxy (ALWAYS available, zero hidden draws).
   proxyLogScoreToNext:clamp(afterProxy.logScoreToNextBlind,-2,2),
-  deltaProxyLogScore:isOffBuildPlanet2B?Math.min(0,clamp(deltaLogNext,-1.5,2.0)):clamp(deltaLogNext,-1.5,2.0),
+  deltaProxyLogScore:isOffBuildPlanet2B?Math.min(0,clamp(adjDeltaLogNext,-1.5,2.0)):clamp(adjDeltaLogNext,-1.5,2.0),
   proxyLogScoreToBoss:bossSignalScale===0?0:rawProxyLogBoss*bossSignalScale,
   deltaProxyLogBoss:bossSignalScale===0?0:rawDeltaLogBoss*bossSignalScale,
-  closesNextBlindGap:isOffBuildPlanet2B?0:closesNextGap,
+  closesNextBlindGap:(isOffBuildPlanet2B||isSafeAnteVoucher)?0:closesNextGap,
   closesBossGap:bossSignalScale===0?0:rawClosesBossGap*bossSignalScale,
   bossCounterPenalty:bossCounterScale===0?0:rawBossCounter*bossCounterScale,
 

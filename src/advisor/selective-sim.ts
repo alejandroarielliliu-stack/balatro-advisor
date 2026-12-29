@@ -249,6 +249,21 @@ function isAnteChangingVoucherAction(action:{kind:string;metadata:{catalogId?:st
   &&(action.metadata.catalogId==='v_hieroglyph'||action.metadata.catalogId==='v_petroglyph');
 }
 
+/** F-02: Allow real Fast-MC simulation of Hieroglyph / Petroglyph in mid/late game (`ante >= 5`)
+ * when projectedState cleanly models `(ante - 1, hands - 1 / discards - 1)` with an exact target;
+ * in Ante 1-4 (where dropping to Ante 1-3 creates a mirage rescue over buying real jokers) or when
+ * the post-voucher target cannot be resolved, keep `scenario_change`. */
+function isUnsimulatableAnteVoucher(
+ state:GameStateV02,
+ candidate:{action:{kind:string;metadata:{catalogId?:string}};projectedState:GameStateV02},
+):boolean {
+ if(!isAnteChangingVoucherAction(candidate.action))return false;
+ const baseNb=state.observed.nextBlind.status==='known'?state.observed.nextBlind.value:null;
+ const projNb=candidate.projectedState.observed.nextBlind.status==='known'?candidate.projectedState.observed.nextBlind.value:null;
+ if(!baseNb||!projNb||baseNb.ante<5)return true;
+ return projNb.ante!==baseNb.ante-1||projNb.target.status!=='known';
+}
+
 function resolveFastMcCandidateState(
  candState:GameStateV02,
  boughtJokerCatalogId:string|undefined,
@@ -515,7 +530,7 @@ export function runSelectiveShopSimulation(
     continue;
    }
   }
-  if(nextBlindScenario&&isAnteChangingVoucherAction(act)){
+  if(nextBlindScenario&&isUnsimulatableAnteVoucher(state,item.candidate)){
    skippedCandidates.push({actionId:act.actionId,kind:act.kind,reason:'scenario_change'});
    continue;
   }
@@ -882,7 +897,7 @@ export function evaluateSubsetShopRetry(
  const remainingDetAll=filteredRanked.filter(r=>
   r.candidate.action.kind!=='hold'
   &&!r.candidate.action.revealsHiddenInfo
-  &&!(nextBlindScenario&&isAnteChangingVoucherAction(r.candidate.action)),
+  &&!(nextBlindScenario&&isUnsimulatableAnteVoucher(currentState,r.candidate)),
  );
  const remainingTopDet=remainingDetAll.slice(0,retryOptions.maxCandidates);
  const deltaToSim=prev.selectiveSim.triggered
@@ -906,7 +921,7 @@ export function evaluateSubsetShopRetry(
   for(const r of filteredRanked){
    if(r.candidate.action.revealsHiddenInfo){
     pushUnique({actionId:r.candidate.action.actionId,kind:r.candidate.action.kind,reason:'reveal'});
-   } else if(nextBlindScenario&&isAnteChangingVoucherAction(r.candidate.action)){
+   } else if(nextBlindScenario&&isUnsimulatableAnteVoucher(currentState,r.candidate)){
     pushUnique({actionId:r.candidate.action.actionId,kind:r.candidate.action.kind,reason:'scenario_change'});
    }
   }

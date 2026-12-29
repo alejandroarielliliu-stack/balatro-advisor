@@ -9,7 +9,10 @@ import {handPatterns,suitMatches} from '../rules/hand-patterns.js';
 import {face} from '../rules/joker-context.js';
 import {selectionScenarioState} from '../rules/tags.js';
 import {currentDeckCards} from '../state/deck-material.js';
-import type {Fact,GameStateV02} from '../state/model.js';
+import type {Fact,GameStateV02,JokerInstance} from '../state/model.js';
+import {estimateFastBlindMc} from './fast-blind-mc.js';
+import {FIT_PROFILES} from './fit-profiles.js';
+import {ALL_JOKER_FACTS} from '../catalog/all-joker-facts.js';
 import {estimateBlindSurvival} from './next-blind-survival.js';
 import type {BlindSurvivalEstimate} from './next-blind-survival.js';
 
@@ -145,6 +148,29 @@ type BossMatchup={harmful:boolean|null;reason:string};
 const suitBoss:Readonly<Record<string,Card['suit']>>={the_club:'C',the_goad:'S',the_window:'D',the_head:'H'};
 const knownHarm=(reason:string):BossMatchup=>({harmful:true,reason});
 
+const ORDER_SENSITIVE_SLOT_XMULT:ReadonlySet<string>=new Set([
+ 'blueprint','brainstorm','constellation','hologram','cavendish','blackboard','card_sharp',
+ 'ramen','steel_joker','drivers_license','campfire','baseball','canio','caino','yorick',
+ 'lucky_cat','vampire','glass','hit_the_road','obelisk','throwback','acrobat','duo','trio',
+ 'family','order','tribe','stencil','madness','flower_pot','seeing_double','loyalty_card',
+]);
+
+function hasOrderSensitiveJokerMix(jokers:readonly JokerInstance[]):boolean {
+ if(jokers.length<2)return false;
+ let hasFlatMult=false;
+ let hasSlotXMult=false;
+ for(const j of jokers){
+  const ed=value(j.edition);
+  if(ed==='holographic')hasFlatMult=true;
+  if(ed==='polychrome')hasSlotXMult=true;
+  if(ORDER_SENSITIVE_SLOT_XMULT.has(j.catalogId))hasSlotXMult=true;
+  const artId=ALL_JOKER_FACTS[j.catalogId]?.artId;
+  const profile=artId?FIT_PROFILES[artId]:undefined;
+  if(profile?.roles.includes('mult'))hasFlatMult=true;
+ }
+ return hasFlatMult&&hasSlotXMult;
+}
+
 /** Relate the actual boss restriction to the available deck, jokers and ranked hand strategy. */
 export function assessBossMatchup(state:GameStateV02,evaluate?:EvaluateBlindSurvival):BossMatchup{
  const context=currentBoss(state);
@@ -188,6 +214,30 @@ export function assessBossMatchup(state:GameStateV02,evaluate?:EvaluateBlindSurv
   return knownHarm(`${boss.name} deja la mano demasiado pequeña para tu jugada principal.`);
  if(boss.id==='verdant_leaf'&&jokers&&jokers.every(joker=>value(joker.stickers)?.includes('eternal')))
   return knownHarm(`${boss.name} debilita todas las cartas y no tienes un comodín que puedas vender.`);
+ // F-26: Amber Acorn flips and shuffles Jokers face-down; evaluate exact H1 Fast-MC drop vs neutral boss
+ // for order-sensitive (+Mult + slot xMult/Blueprint) builds instead of silently returning harmful:null.
+ if(boss.id==='amber_acorn'&&jokers&&hasOrderSensitiveJokerMix(jokers)&&state.observed.deck.status==='known'){
+  const deckId=value(state.observed.deckId)??'blue';
+  const def=blindRequirement(context.blind.ante,'boss',boss.id,deckId,value(state.observed.stakeId)??'white');
+  if(def.ok){
+   const bossBlind={
+    ...context.blind,
+    target:context.blind.target.status==='known'?context.blind.target:valueFact(def.target),
+    reward:context.blind.reward.status==='known'?context.blind.reward:valueFact(def.reward),
+   };
+   const acornProj=selectionScenarioState(state);
+   acornProj.observed.nextBlind=valueFact(bossBlind);
+   const acornEst=estimateFastBlindMc(acornProj,{samples:32,shop2B:true});
+   if(acornEst.status==='estimated'&&acornEst.winProb<0.85){
+    const neutralProj=selectionScenarioState(state);
+    neutralProj.observed.nextBlind=valueFact({...bossBlind,bossId:valueFact('none')});
+    const neutralEst=estimateFastBlindMc(neutralProj,{samples:32,shop2B:true});
+    if(neutralEst.status==='estimated'&&neutralEst.winProb>=acornEst.winProb+0.15){
+     return knownHarm(`${boss.name} baraja tus comodines boca abajo y reduce tu supervivencia estimada (${Math.round(neutralEst.winProb*100)}% → ${Math.round(acornEst.winProb*100)}%).`);
+    }
+   }
+  }
+ }
 
  // Only these unresolved boss matchups can change their advice from a score.
  if(evaluate&&boss.id!=='the_wall'&&boss.id!=='violet_vessel'&&boss.id!=='the_needle')

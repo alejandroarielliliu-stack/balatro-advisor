@@ -415,9 +415,11 @@ function projectVoucherBuy(state:GameStateV02,offerId:string,catalogId:string,pr
  next.observed.money=valueFact(money-price);
  const extra=value(next.observed.outOfScope);
  if(extra&&!extra.vouchers.includes(catalogId)){
-  const beforeRes=voucherResources('blue',extra.vouchers);
+  const deckId=value(next.observed.deckId)??'blue';
+  const stakeId=value(next.observed.stakeId)??'white';
+  const beforeRes=voucherResources(deckId,extra.vouchers,stakeId);
   extra.vouchers=[...extra.vouchers,catalogId];
-  const afterRes=voucherResources('blue',extra.vouchers);
+  const afterRes=voucherResources(deckId,extra.vouchers,stakeId);
   const hands=value(next.observed.resources.handsPerRound);
   const discards=value(next.observed.resources.discardsPerRound);
   const handSize=value(next.observed.resources.handSize);
@@ -426,6 +428,30 @@ function projectVoucherBuy(state:GameStateV02,offerId:string,catalogId:string,pr
   if(discards!==undefined)next.observed.resources.discardsPerRound=valueFact(Math.max(0,discards+(afterRes.discards-beforeRes.discards)));
   if(handSize!==undefined)next.observed.resources.handSize=valueFact(Math.max(1,handSize+(afterRes.handSize-beforeRes.handSize)));
   if(slots!==undefined&&catalogId==='v_antimatter')next.observed.resources.jokerSlots=valueFact(slots+1);
+  // F-02: Project exact (-1 Ante) target reduction for Hieroglyph / Petroglyph so Fast-MC and proxy
+  // evaluate the true (ante - 1, hands - 1 / discards - 1) scenario instead of the old Ante target.
+  if(catalogId==='v_hieroglyph'||catalogId==='v_petroglyph'){
+   const stakeDef=stakeDefinition(stakeId);
+   type KnownBlind=Extract<GameStateV02['observed']['nextBlind'],{status:'known'}>['value'];
+   const scaleAnteBlind=(blind:KnownBlind):KnownBlind=>{
+    if(blind.ante<2||!stakeDef)return blind;
+    const prevBase=stakeDef.blindBases[blind.ante-1];
+    const nextAnte=blind.ante-1;
+    const nextBase=stakeDef.blindBases[nextAnte-1];
+    if(prevBase===undefined||nextBase===undefined||prevBase<=0)return blind;
+    const curTarget=value(blind.target);
+    const scaledTarget=curTarget!==undefined?Math.max(1,Math.round(curTarget*(nextBase/prevBase))):undefined;
+    return {
+     ...blind,
+     ante:nextAnte,
+     ...(scaledTarget!==undefined?{target:valueFact(scaledTarget)}:{}),
+    };
+   };
+   const nb=value(next.observed.nextBlind);
+   if(nb&&nb.ante>=2)next.observed.nextBlind=valueFact(scaleAnteBlind(nb));
+   const vb=value(next.observed.visibleBoss);
+   if(vb&&vb.ante>=2)next.observed.visibleBoss=valueFact(scaleAnteBlind(vb));
+  }
  }
  return {state:next,basis:'h2_observed_partial'};
 }

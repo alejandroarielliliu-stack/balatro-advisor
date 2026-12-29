@@ -511,13 +511,18 @@ test('Etapa 2.2c blockers: standalone sell_joker disabled (non-Stencil), Hierogl
   const holdTrue = dpTrue.candidates.find(c => c.action.kind === 'hold')!;
   assert.equal(holdFixed.value, holdTrue.value, 'visibleAnte/visibleNextBlindTarget debe eliminar el skew de Hieroglyph en hold');
 
-  // Verify GLYPH_VOUCHERS skips stale simById from selective-sim (simulated at old Ante target)
+  // Verify GLYPH_VOUCHERS skips stale simById from selective-sim and evaluates guardrail against postStateByActionId
+  // Use a safe Ante 4 board where π₀ holds so voucherFavorModel triggers an override through the Fast-MC guardrail.
   const glyphVoucherState = makeShopState({
     ante: 4,
     blindKind: 'small',
-    blindTarget: 6000,
+    blindTarget: 5000,
     money: 30,
-    jokers: [makeJoker('half_joker', { instanceId: 'j1' })],
+    jokers: [
+      makeJoker('half_joker', { instanceId: 'j1' }),
+      makeJoker('gros_michel', { instanceId: 'j2' }),
+      makeJoker('blue_joker', { instanceId: 'j3' }),
+    ],
     voucherOffers: [{ offerId: 'v-h1', catalogId: 'v_hieroglyph', price: 10 }],
   });
   const voucherFavorModel: Shadow22GbdtModelArtifact = {
