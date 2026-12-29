@@ -1043,15 +1043,33 @@ export function extractStrategicFeatures(
   ?holdSimForReroll.candidateWinRate
   :(sim?.provenance==='simulated'?sim.baseWinRate:undefined);
 
+ const finalBossDiscountPct=ownedVouchers.includes('v_liquidation')?50:(ownedVouchers.includes('v_clearance_sale')?25:0);
+ const ownsAstronomerForReroll=owned.some(j=>normalizeCanonicalJokerId(j.catalogId)==='astronomer');
+ const creditAvailForReroll=owned.filter(j=>normalizeCanonicalJokerId(j.catalogId)==='credit_card').length*20;
+ const spendableAfterReroll=moneyAfter+creditAvailForReroll;
+ // Exact 1.0.1o-FULL card.lua:369-383 price of cheapest useful shop card (Planet/Tarot base $3, $0 with Astronomer)
+ // vs full Joker search budget (base $6), applying Liquidation (50%) / Clearance Sale (25%).
+ const minFinalShopBuy=ownsAstronomerForReroll?0:Math.max(1,Math.floor((3+0.5)*(100-finalBossDiscountPct)/100));
+ const fullFinalShopBuy=Math.max(2,Math.floor((6+0.5)*(100-finalBossDiscountPct)/100));
+ const finalBossRerollValue=spendableAfterReroll<minFinalShopBuy
+  ?0
+  :spendableAfterReroll>=fullFinalShopBuy
+    ?1.2
+    :Number((0.60+0.45*((spendableAfterReroll-minFinalShopBuy)/Math.max(1,fullFinalShopBuy-minFinalShopBuy))).toFixed(3));
+ const isUnbuyableFinalReroll=candidate.action.kind==='reroll'
+  &&isFinalBossShop(state)
+  &&!ownsFlashCard
+  &&spendableAfterReroll<minFinalShopBuy;
+
  let staysAboveReserve=moneyAfter>=reserve?1:0;
  let rerollOverCapValue=candidate.action.kind==='reroll'&&!ownsCashScaler
-  ?(isFinalBossShop(state)&&moneyAfter>=6?1.2
+  ?(isFinalBossShop(state)?finalBossRerollValue
     :surplusBefore>=rerollCost&&(moneyAfter>=reserve+(rerollCost>=6?5:0))?clamp((moneyAfter-reserve)/10,0.45,1.6)
     :0)
   :0;
  if(shop2B&&candidate.action.kind==='reroll'&&!ownsCashScaler){
-  if(isFinalBossShop(state)&&moneyAfter>=6){
-   rerollOverCapValue=1.2;
+  if(isFinalBossShop(state)){
+   rerollOverCapValue=finalBossRerollValue;
   } else {
    const hasExpiringDecaying2B=owned.some(j=>{
     const id=normalizeCanonicalJokerId(j.catalogId);
@@ -1147,10 +1165,35 @@ export function extractStrategicFeatures(
   ?Math.max(0,sim.nextBlindCandidateWinRate-sim.nextBlindBaseWinRate)
   :0;
 
- // PR B2.4: continuous known active xMult ratio for swaps, pass-2 structural swap friction relief,
- // and parallel unmodeled econ column (monetary calculation unchanged until B2.5).
- let addsActiveXMultVal=isBuyOrSwap&&deltaXMult>=0.35
-  ?clamp(Math.log2(Math.max(1,afterProxy.composition.activeXMultProduct/Math.max(1,baseProxy.composition.activeXMultProduct))),0,2.0)
+ // PR B2.4 + F-01/F-29: continuous known active xMult ratio evaluated on the SAME hand
+ // (eliminating hand-switch artifacts like Ancient Joker on buy_joker or deltaLogNext > 0 swaps)
+ // and excluding temporary Campfire sale-tick bumps on kept Campfire jokers.
+ const useOwnXMultGuard=strictObservedCounters||shop2B||swapOpportunityCost;
+ const evalXHand=afterProxy.bestHand;
+ let campfireSaleBumpFactor=1;
+ if(useOwnXMultGuard&&candidate.action.kind==='swap_joker'){
+  for(const j of owned){
+   if(j.instanceId===candidate.action.sellInstanceId)continue;
+   if(normalizeCanonicalJokerId(j.catalogId)!=='campfire')continue;
+   const afterInst=projectedOwned.find(p=>p.instanceId===j.instanceId);
+   const beforeC=value(j.counters.x100);
+   const afterC=afterInst?value(afterInst.counters.x100):undefined;
+   if(beforeC!==undefined&&afterC!==undefined&&beforeC>=100&&afterC>beforeC){
+    campfireSaleBumpFactor*=afterC/beforeC;
+   }
+  }
+ }
+ const effectiveBeforeX=useOwnXMultGuard
+  ?(baseProxy.xmultByHand?.[evalXHand]??baseProxy.composition.activeXMultProduct)
+  :baseProxy.composition.activeXMultProduct;
+ const effectiveAfterXRaw=useOwnXMultGuard
+  ?(afterProxy.xmultByHand?.[evalXHand]??afterProxy.composition.activeXMultProduct)
+  :afterProxy.composition.activeXMultProduct;
+ const effectiveAfterX=campfireSaleBumpFactor>1?effectiveAfterXRaw/campfireSaleBumpFactor:effectiveAfterXRaw;
+ const effectiveDeltaXMult=effectiveAfterX-effectiveBeforeX;
+
+ let addsActiveXMultVal=isBuyOrSwap&&effectiveDeltaXMult>=0.35
+  ?clamp(Math.log2(Math.max(1,effectiveAfterX)/Math.max(1,effectiveBeforeX)),0,2.0)
   :0;
  let swapXMultKnown:0|1=1;
  if(swapOpportunityCost&&candidate.action.kind==='swap_joker'){
@@ -1173,8 +1216,8 @@ export function extractStrategicFeatures(
   const swapX=handSwitchArtifact
    ?{value:0,known:1 as const}
    :computeSwapActiveXMult(
-     baseProxy.composition.activeXMultProduct,
-     afterProxy.composition.activeXMultProduct,
+     effectiveBeforeX,
+     effectiveAfterX,
      soldHasAnyUnknownCounter||boughtHasUnknownCounter||boughtUncertainActivation,
     );
   addsActiveXMultVal=swapX.value;
@@ -1240,6 +1283,20 @@ export function extractStrategicFeatures(
   ?clamp(sim.candidateWinRate-nextBlindGuardDrop+(nextBlindRescueGain>rawDeltaSim?nextBlindRescueGain-Math.max(0,rawDeltaSim):0),0,1)
   :0;
 
+ const boughtNormForFree=boughtId?normalizeCanonicalJokerId(boughtId):'';
+ const boughtIsFreeSafeUtility=Boolean(candidate.action.metadata.isFree)
+  &&candidate.action.kind==='buy_joker'
+  &&!boughtIsRental
+  &&!(candidate.boughtJokerStickers?.includes('eternal')??false)
+  &&boughtNormForFree!=='stencil'
+  &&boughtNormForFree!=='madness'
+  &&boughtNormForFree!=='ceremonial'
+  &&!(boughtNormForFree==='burglar'&&owned.some(j=>{
+   const id=normalizeCanonicalJokerId(j.catalogId);
+   return id==='banner'||id==='burnt'||id==='delayed_grat'||id==='delayed_gratification';
+  }));
+ const pureUtilityEarlyFlag=isBuyOrSwap&&boughtIsPureUtility&&!boughtIsFreeSafeUtility&&ante<=2&&openSlots>=3;
+
  const values:Record<string,number>={
   // 1. Exact MC survival (knownFlag=1 only when MC actually simulated this candidate).
   // Under B2.3 (`continuousDeficit`), adds `0.25 * relief` to both centered probability features so the linear
@@ -1274,8 +1331,8 @@ export function extractStrategicFeatures(
   replacesWeakOrDecaying:replacesWeakOrDecaying?1:0,
   isDecayingLate:isBuyOrSwap&&boughtIsDecayingLate?1:0,
   isPureUtilityEarly:continuousDeficit
-   ?(isBuyOrSwap&&boughtIsPureUtility&&ante<=2&&openSlots>=3?1:0)
-   :((isBuyOrSwap&&boughtIsPureUtility&&ante<=2&&openSlots>=3)||isOffBuildPlanet2B?1:0),
+   ?(pureUtilityEarlyFlag?1:0)
+   :((pureUtilityEarlyFlag||isOffBuildPlanet2B)?1:0),
   ...(continuousDeficit?{isOffBuildPlanet:isOffBuildPlanet2B?1:0}:{}),
   boughtIsRental:isBuyOrSwap&&boughtIsRental?1:0,
   nerfsStencil:nerfsStencil?1:0,
@@ -1307,7 +1364,7 @@ export function extractStrategicFeatures(
   packRecommendedSignal:isRevealBaseAction?0:packRecommendedSignal,
   packBuffoonOpenSlotValue:isRevealBaseAction?0:packBuffoonOpenSlotValue,
   freeUtilityTarot,
-  revealsHiddenInfo:isRevealBaseAction?0:(candidate.action.revealsHiddenInfo?1:0),
+  revealsHiddenInfo:(isRevealBaseAction||isUnbuyableFinalReroll)?0:(candidate.action.revealsHiddenInfo?1:0),
   rerollOverCapValue:isRevealBaseAction?0:rerollOverCapValue,
   rerollCostPenalty:isRevealBaseAction?0:rerollCostPenalty,
   hasFlashCardReroll:isRevealBaseAction?0:(candidate.action.kind==='reroll'&&ownsFlashCard?1:0),

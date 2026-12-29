@@ -40,6 +40,17 @@ import { createRoundScorer, estimateTargetHandScore, scoreMouthHighCardRepeatabl
 import type { ScoredPlayRow } from './scorer.ts';
 import { projectDiscardTransition } from './transitions.ts';
 
+const PLAIN_FILLER_RANK_VALUE: Readonly<Record<string, number>> = {
+  '2': 2, '3': 3, '4': 4, '5': 5, '6': 6, '7': 7, '8': 8, '9': 9, '10': 10,
+  J: 11, Q: 12, K: 13, A: 14,
+};
+
+const TERMINAL_UPSIDE_XMULT_JOKERS: ReadonlySet<string> = new Set([
+  'photograph', 'blackboard', 'baron', 'triboulet', 'ancient', 'bloodstone', 'idol',
+  'flower_pot', 'seeing_double', 'duo', 'trio', 'family', 'order', 'tribe',
+  'card_sharp', 'glass', 'steel_joker', 'drivers_license',
+]);
+
 interface PlayFillerStats {
   readonly breaksHalf: number;
   readonly wastedValuable: number;
@@ -47,6 +58,7 @@ interface PlayFillerStats {
   readonly wastedActiveScoring: number;
   readonly wastedNonPlain: number;
   readonly plainExpendableFiller: number;
+  readonly plainExpendableFillerRankSum: number;
 }
 
 function computePlayFillerStats(
@@ -61,12 +73,13 @@ function computePlayFillerStats(
   let wastedActiveScoring = 0;
   let wastedNonPlain = 0;
   let plainExpendableFiller = 0;
+  let plainExpendableFillerRankSum = 0;
 
   for (let i = 0; i < input.hand.length; i++) {
     const hc = input.hand[i];
     if (!hc || hc.visibility !== 'visible') continue;
     const cv = stageB.byIndex.get(i);
-    const protectHeld = cv ? (cv.protectFromPlainFiller || cv.heldTriggerActive || cv.holdMarginal > 0) : false;
+    const protectHeld = cv ? (cv.protectFromPlainFiller || cv.heldTriggerActive || cv.heldEconTrigger || cv.holdMarginal > 0) : false;
     const activeScoringRole = cv ? (cv.scoringSynergyActive || cv.playMarginal > 0 || cv.playAboveBaseline > 0) : false;
     const nonPlain = protectHeld
       || (hc.card.enhancement !== null && hc.card.enhancement !== 'none')
@@ -79,7 +92,10 @@ function computePlayFillerStats(
         if (protectHeld) wastedValuable++;
         else if (activeScoringRole) wastedActiveScoring++;
         else if (nonPlain) wastedNonPlain++;
-        else plainExpendableFiller++;
+        else {
+          plainExpendableFiller++;
+          plainExpendableFillerRankSum += PLAIN_FILLER_RANK_VALUE[hc.card.rank] ?? 0;
+        }
       }
     } else if (!hc.debuffed && protectHeld) {
       heldValuable++;
@@ -93,6 +109,7 @@ function computePlayFillerStats(
     wastedActiveScoring,
     wastedNonPlain,
     plainExpendableFiller,
+    plainExpendableFillerRankSum,
   };
 }
 
@@ -659,7 +676,7 @@ function selectSafeFarmingDiscard(
     if (allowPurple && !hc.debuffed && hc.card.seal === 'purple') return true;
     const cv = stageB.byIndex.get(idx);
     if (!cv) return false;
-    if (cv.protectFromPlainFiller || cv.endOfRoundResource || cv.heldTriggerActive) return false;
+    if (cv.protectFromPlainFiller || cv.endOfRoundResource || cv.heldTriggerActive || cv.heldEconTrigger) return false;
     if (hc.card.seal !== 'none' || hc.card.edition !== 'base') return false;
     if (hc.card.enhancement === 'steel' || hc.card.enhancement === 'gold' || hc.card.enhancement === 'glass') return false;
     return true;
@@ -941,6 +958,9 @@ function selectSafeFarmingDiscard(
       if (lb.plainExpendableFiller !== la.plainExpendableFiller) {
         return lb.plainExpendableFiller - la.plainExpendableFiller;
       }
+      if (la.plainExpendableFillerRankSum !== lb.plainExpendableFillerRankSum) {
+        return la.plainExpendableFillerRankSum - lb.plainExpendableFillerRankSum;
+      }
     }
     if (a.indices.length !== b.indices.length) return a.indices.length - b.indices.length;
     return compareIndexArrays(a.indices, b.indices);
@@ -1220,6 +1240,7 @@ function selectSafeFarmingDiscard(
     && bestCand.delta.permanentLossRank > 0
     && bestCand.preservedScore < chosen.score
     && maxReachableTargetScore <= chosen.score;
+  const hasTerminalConditionalUpside = [...active].some(id => TERMINAL_UPSIDE_XMULT_JOKERS.has(id));
   const lastHandDesperationAllowed = bestCand !== null
     && isLastHand
     && chosen.score < scoreRemaining
@@ -1227,8 +1248,10 @@ function selectSafeFarmingDiscard(
     && !destructiveDominatedDiscard
     && (
       bestCand.delta.permanentLossRank === 0
+      || maxReachableTargetScore >= scoreRemaining
       || (bestCand.targetHand !== null
           && (bestCand.targetEstimate ?? estimateTargetHandScore(valid, bestCand.targetHand)) >= scoreRemaining)
+      || (chosen.scoreKind === 'exact' && (hasTerminalConditionalUpside || maxReachableTargetScore > chosen.score))
     );
   const shouldDiscard = bestCand !== null
     && bestCand.drawnCount > 0

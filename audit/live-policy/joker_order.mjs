@@ -107,10 +107,10 @@ function baseBucket(joker, { protectDagger, hasBaseball }) {
   );
 
   // Buckets 0..4 simultaneously satisfy:
-  // - Card-trigger phase (on-scored & on-held): +Mult (1 / 2 / 2.4) strictly LEFT of xMult (2.6 / 4).
-  // - Joker-slot closing phase: pure +Mult/Holo (2) -> card-+Mult Poly/Baseball (2.4) -> card-xMult base/Holo (2.6) -> slot-+Mult Poly/Baseball (3) -> pure xMult/Poly/Baseball (4).
-  if (isSlotXMult) return 4;
-  if (isCardXMult) return hasPhase3XMult ? 4 : 2.6;
+  // - Card-trigger phase (on-scored & on-held): +Mult (1 / 2 / 2.4) strictly LEFT of xMult (2.6 / 3.5 / 4).
+  // - Joker-slot closing phase: pure +Mult/Holo (2) -> card-+Mult Poly/Baseball (2.4) -> card-xMult base/Holo (2.6) -> slot-+Mult Poly/Baseball (3) -> slot-xMult Holo (3.5) -> pure xMult/Poly/Baseball (4).
+  if (isSlotXMult) return ed === 'holographic' ? 3.5 : 4;
+  if (isCardXMult) return hasPhase3XMult ? (ed === 'holographic' ? 3.5 : 4) : 2.6;
   if (isSlotPlusMult) return hasPhase3XMult ? 3 : 2;
   if (isCardPlusMult) {
     if (hasPhase3XMult) return 2.4;

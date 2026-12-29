@@ -38,6 +38,7 @@ export interface PartialScoreProxyEstimate {
  logScoreToBoss:number;
  deckAssumed:'observed'|'unknown_conservative';
  composition:ProxyCompositionSummary;
+ xmultByHand?:Readonly<Partial<Record<HandId,number>>>|undefined;
 }
 
 export interface PartialScoreProxyOptions {
@@ -916,6 +917,11 @@ export function estimatePartialRunScore(
  const econCount=jokers.filter(j=>inSet2B(j.catalogId,ECON_JOKERS)||inSet2B(j.catalogId,UNMODELED_ACTIVE_ECON_JOKERS)).length;
  const decayingCount=jokers.filter(j=>DECAYING_IDS.has(j.catalogId)).length;
 
+ const xmultByHand:Partial<Record<HandId,number>>={};
+ for(const e of rawEvals){
+  xmultByHand[e.hand]=Number(e.xmult.toFixed(4));
+ }
+
  return {
   bestHand:chosen.hand,
   perHandScore:chosen.perHand,
@@ -926,6 +932,7 @@ export function estimatePartialRunScore(
   logScoreToNextBlind:Number(Math.log10(Math.max(1,chosen.roundScore)/Math.max(1,nextBlindTarget)).toFixed(4)),
   logScoreToBoss:Number(Math.log10(Math.max(1,bossRoundScore)/Math.max(1,bossTarget)).toFixed(4)),
   deckAssumed:deckSummary?'observed':'unknown_conservative',
+  xmultByHand,
   composition:{
    activeChips:chosen.activeChips,
    activeFlatMult:chosen.activeFlatMult,

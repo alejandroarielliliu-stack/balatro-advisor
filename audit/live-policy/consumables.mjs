@@ -658,10 +658,23 @@ const SUIT_SYNERGY_JOKERS = new Set([
 ]);
 
 function hasVisibleSuitOrFlushSynergy(visible) {
-  const flush = visible?.hands?.Flush;
-  if ((flush?.level ?? 1) >= 2 || (flush?.played ?? 0) >= 4) return true;
   const jokers = visible?.jokers?.cards ?? [];
-  return jokers.some(j => !isHidden(j) && SUIT_SYNERGY_JOKERS.has(j?.key));
+  if (jokers.some(j => !isHidden(j) && !isDebuffed(j) && SUIT_SYNERGY_JOKERS.has(j?.key))) {
+    return true;
+  }
+  const hands = visible?.hands ?? {};
+  const flush = hands.Flush;
+  const flushLevel = flush?.level ?? 1;
+  const flushPlayed = flush?.played ?? 0;
+  let maxLevel = 1;
+  let maxPlayed = 0;
+  for (const h of Object.values(hands)) {
+    if ((h?.level ?? 1) > maxLevel) maxLevel = h.level;
+    if ((h?.played ?? 0) > maxPlayed) maxPlayed = h.played;
+  }
+  if (flushPlayed >= 4 && flushPlayed * 3 >= maxPlayed) return true;
+  if (flushLevel >= 2 && flushPlayed >= 2 && flushLevel >= maxLevel) return true;
+  return false;
 }
 
 function evaluateTargetConsumableNetBenefit(visible, targetOffer, options = {}) {

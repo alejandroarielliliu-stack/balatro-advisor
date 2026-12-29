@@ -163,10 +163,11 @@ function canonicalJokerBucket(
     || (canon === 'ceremonial' && !protectDagger)
     || (!isSlotXMult && mult > 0 && !ORDER_CARD_TRIGGER_PLUS_MULT.has(canon));
 
-  if (isSlotXMult) return 4;
+  const isHolo = ed === 'holographic' || ed === 'holo';
+  if (isSlotXMult) return isHolo ? 3.5 : 4;
   if (isSlotPlusMult) return ed === 'polychrome' ? 3 : 2;
   if (ed === 'polychrome') return 4;
-  if (ed === 'holographic' || ed === 'holo') return 2;
+  if (isHolo) return 2;
 
   const rarity = ALL_JOKER_FACTS[canon]?.rarity ?? 1;
   if (hasBaseball && rarity === 2) return 4;

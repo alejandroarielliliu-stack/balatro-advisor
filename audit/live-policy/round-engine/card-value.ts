@@ -23,6 +23,8 @@ export interface CardMarginalValue {
   readonly bestByCategory: Readonly<Partial<Record<HandId, number>>>;
   /** Active held multiplier/bonus verified by current jokers/enhancements (not debuffed). */
   readonly heldTriggerActive: boolean;
+  /** Pure-economy held trigger (e.g. Reserved Parking face card): protected on plays/farming, never blocks behind-pace survival discards. */
+  readonly heldEconTrigger: boolean;
   /** Active per-card scoring synergy verified by current jokers/card modifiers (not debuffed). */
   readonly scoringSynergyActive: boolean;
   /** Matching joker indices that directly credit this card's active scoring/held role. */
@@ -114,7 +116,6 @@ function cardActiveHeldJokers(
     if (
       (k === 'baron' && card.rank === 'K')
       || (k === 'shoot_the_moon' && card.rank === 'Q')
-      || (k === 'reserved_parking' && face)
       || (k === 'mime' && (card.enhancement === 'steel' || card.enhancement === 'gold' || card.seal === 'blue'))
     ) {
       active = true;
@@ -330,6 +331,7 @@ export function computeStageBCardValues(
 
     const activeSteel = !hc.debuffed && card.enhancement === 'steel';
     const heldTriggerActive = activeSteel || heldMatch.active;
+    const heldEconTrigger = !hc.debuffed && isFaceCard(card, hasPareidolia) && active.has('reserved_parking');
     const hasCardScoringBoost = !hc.debuffed && (
       card.enhancement === 'glass' || card.enhancement === 'mult' || card.enhancement === 'bonus'
       || card.enhancement === 'lucky' || card.enhancement === 'wild'
@@ -371,6 +373,7 @@ export function computeStageBCardValues(
       bestScoringRowIndex: bestScoringWitness.get(i) ?? null,
       bestByCategory: bestByCatPerCard.get(i) ?? {},
       heldTriggerActive,
+      heldEconTrigger,
       scoringSynergyActive,
       creditedScoringJokers,
       creditedHeldJokers,
