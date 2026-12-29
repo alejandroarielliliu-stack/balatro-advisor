@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "patchVersion": "1.5.2-advisor.1",
+  "patchVersion": "1.5.2-advisor.2",
   "upstream": {
     "repo": "coder/BalatroBot",
     "tag": "v1.5.2"
@@ -9,8 +9,8 @@
     {
       "path": "src/lua/endpoints/buy.lua",
       "upstreamSha256": "892c962b42e6ed981f1e36e8179f23ce84c7384cf0ebadc5b431f63fe28c9038",
-      "patchedSha256": "32040ca732d68df6e1fe168ea976c67032da37b49144c14eaa567be44019b0a3",
-      "summary": "BUG-02: add buy({ card, use: true }) vanilla Buy & Use without requiring a free consumable slot; allow buying NEGATIVE jokers/consumables when slots are full."
+      "patchedSha256": "924f88ec8b9a94727155ccbc83c6e3340fe0ab7ebb04b7f85840cbee38a7bd97",
+      "summary": "BUG-02 + Celestial Black Hole fix: add buy({ card, use: true }) vanilla Buy & Use, allow NEGATIVE when full, and gate needs_hand by booster_key (^p_arcana/^p_spectral) instead of cards[1].ability.set (prevents deadlock when Celestial Pack rolls Black Hole in slot 1)."
     },
     {
       "path": "src/lua/endpoints/sell.lua",
