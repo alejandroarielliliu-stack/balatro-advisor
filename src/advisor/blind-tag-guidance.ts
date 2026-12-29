@@ -125,7 +125,7 @@ export function decideConfiguredSkipTag(state:GameStateV02,blind:BlindInfo|null,
    if(!blind)return play(timingUnknown);
    if(blind.ante>2)return play('El Cupón se reserva para los antes 1 y 2. Juega para conservar esta tienda.');
    if(blind.ante===1&&blind.kind==='small')return skip('El Cupón hace gratis las cartas y los sobres iniciales de la próxima tienda.');
-   const boss=assessBossScore(state,evaluate);
+   const boss=assessBossScore(state,evaluate,blind.kind==='big'?{minWinRate:0.80}:undefined);
    if(boss.status==='sufficient'){
     return {
      ...skip(blind.kind==='big'
@@ -198,7 +198,7 @@ export function decideConfiguredSkipTag(state:GameStateV02,blind:BlindInfo|null,
   case 'tag_voucher': {
    // POL-05: On Big Blind (last shop before Boss), never skip for a random Voucher if score is already known insufficient for the Boss.
    if(blind?.kind==='big'){
-    const boss=assessBossScore(state,evaluate);
+    const boss=assessBossScore(state,evaluate,{minWinRate:0.80});
     if(boss.status==='insufficient'){
      return {
       ...play('Te falta puntuación para el jefe; conserva esta tienda pre-jefe en lugar de saltar por un vale.'),

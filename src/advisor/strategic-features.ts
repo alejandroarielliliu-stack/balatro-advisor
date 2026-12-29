@@ -588,7 +588,16 @@ export function computeTacticalCashReserve(
    if(options.mcRegime&&sim!==undefined&&Number.isFinite(sim.baseWinRate)){
     const p=effectiveSimBaseWinRate(sim)??sim.baseWinRate;
     const s=computeSurvivalMix(state,baseProxy,p,true).survival;
-    const rCrit=10+5*clip01((p-0.30)/0.20);
+    // F-34: At d = 0 (or lethal immediate Small/Big), smoothly relax the $10 rCrit floor toward $0
+    // as immediate win probability drops below 25% so doomed runs can spend instead of dying with cash.
+    const pImmediate=dist?.distance===0
+     ?p
+     :(sim.nextBlindBaseWinRate!==undefined&&Number.isFinite(sim.nextBlindBaseWinRate))
+      ?sim.nextBlindBaseWinRate
+      :(sim.scenario?.blindKind!==undefined&&sim.scenario.blindKind!=='boss'&&sim.scenario.blindKind!=='unknown')
+       ?p
+       :1;
+    const rCrit=10*clip01(pImmediate/0.25)+5*clip01((p-0.30)/0.20);
     reserve=(1-s)*baseReserve+s*Math.min(baseReserve,rCrit);
    } else if(regime==='survival'){
     reserve=baseProxy.logScoreToNextBlind<0.05?Math.min(baseReserve,10):Math.min(baseReserve,15);
@@ -1179,7 +1188,8 @@ export function extractStrategicFeatures(
    const effReserve=Math.max(0,reserve-tolerance);
    const effSurplusBefore=Math.max(0,moneyBefore-effReserve);
    const effMoneyAfter=moneyAfter-effReserve;
-   if(effSurplusBefore>0&&effMoneyAfter>=0){
+   const unbuyableLowReserveReroll=effReserve<minFinalShopBuy&&!ownsFlashCard&&spendableAfterReroll<minFinalShopBuy;
+   if(effSurplusBefore>0&&effMoneyAfter>=0&&!unbuyableLowReserveReroll){
     const costScale=rerollCost>=6?0.85:1.0;
     if(moneyAfter>=reserve){
      rerollOverCapValue=clamp((0.45+(moneyAfter-reserve)/10)*costScale,0.45,1.6);
@@ -1191,6 +1201,27 @@ export function extractStrategicFeatures(
     }
    } else {
     rerollOverCapValue=0;
+   }
+  }
+ }
+ // B-01: Allow Bull/Bootstraps builds facing MC-confirmed survival risk to search via rerolls instead of
+ // freezing at rerollOverCapValue=0 with $23-$205 unspent cash against Violet Vessel / The Needle.
+ // Safe/growth Bull runs and non-MC proxy fallbacks remain strictly frozen (POL-02).
+ if(conditionalScalingCheck&&mcRegime&&holdWinRateForReroll!==undefined&&candidate.action.kind==='reroll'&&ownsCashScaler){
+  if(isFinalBossShop(state)){
+   const bullFinalCrisis=holdWinRateForReroll<0.85;
+   if(bullFinalCrisis&&spendableAfterReroll>=fullFinalShopBuy&&rerollsTakenThisShop<6){
+    const deficitScale=clip01((0.85-holdWinRateForReroll)/0.50);
+    const streakScale=rerollsTakenThisShop>=4?0.65:1.0;
+    rerollOverCapValue=Number(clamp(finalBossRerollValue*Math.max(0.85,deficitScale)*streakScale,0.75,1.35).toFixed(3));
+   }
+  } else {
+   const bullSurvivalCrisis=holdWinRateForReroll<0.55;
+   if(bullSurvivalCrisis&&moneyAfter>=reserve+fullFinalShopBuy&&rerollsTakenThisShop<4){
+    const deficitScale=clip01((0.65-holdWinRateForReroll)/0.45);
+    const costScale=rerollCost>=7?0.80:1.0;
+    const streakScale=rerollsTakenThisShop===3?0.5:1.0;
+    rerollOverCapValue=Number(clamp((0.85+(moneyAfter-reserve-fullFinalShopBuy)/25)*costScale*Math.max(0.85,deficitScale)*streakScale,0.75,1.45).toFixed(3));
    }
   }
  }

@@ -116,8 +116,12 @@ export type EvaluateBlindSurvival=(state:GameStateV02,context:'boss'|'next_blind
 
 let recentBossScore:{key:string;result:BossScoreAssessment}|undefined;
 
+export interface BossScoreOptions {
+ minWinRate?:number;
+}
+
 /** Score the registered boss with the current build, without assuming purchases or the tag payout. */
-export function assessBossScore(state:GameStateV02,evaluate?:EvaluateBlindSurvival):BossScoreAssessment{
+export function assessBossScore(state:GameStateV02,evaluate?:EvaluateBlindSurvival,options?:BossScoreOptions):BossScoreAssessment{
  const context=currentBoss(state),deckId=value(state.observed.deckId);
  if(!context||state.phase!=='blind_select')return {status:'unknown',reason:'Registra el jefe de este ante para calcular la puntuación.'};
  if(deckId===undefined)return {status:'unknown',reason:'Registra tu baraja para calcular la puntuación contra el jefe.'};
@@ -128,7 +132,7 @@ export function assessBossScore(state:GameStateV02,evaluate?:EvaluateBlindSurviv
   const reason=`La estimación de puntuación aún no incluye el efecto de ${boss.name}.`;
   return {status:'unknown',reason,estimate:{status:'unavailable',reason}};
  }
- const key=evaluate?null:JSON.stringify(state);
+ const key=evaluate?null:`${options?.minWinRate??''}|${JSON.stringify(state)}`;
  if(key!==null&&recentBossScore?.key===key)return structuredClone(recentBossScore.result);
  const projected=selectionScenarioState(state);
  projected.observed.nextBlind=valueFact({
@@ -138,7 +142,13 @@ export function assessBossScore(state:GameStateV02,evaluate?:EvaluateBlindSurviv
  const estimate=evaluate?evaluate(projected,'boss'):estimateBlindSurvival(projected);
  let result:BossScoreAssessment;
  if(estimate.status==='unavailable')result={status:'unknown',reason:estimate.reason,estimate};
- else if(estimate.estimatedPoints>=estimate.target)result={status:'sufficient',reason:`La puntuación media estimada alcanza la meta de ${boss.name}.`,estimate};
+ else if(estimate.estimatedPoints>=estimate.target){
+  const minWinRate=options?.minWinRate;
+  const winRate=estimate.sampleCount>0?estimate.reachedCount/estimate.sampleCount:1;
+  const safeSurvival=minWinRate===undefined||estimate.sampleCount<=0||winRate>=minWinRate;
+  if(safeSurvival)result={status:'sufficient',reason:`La puntuación media estimada alcanza la meta de ${boss.name}.`,estimate};
+  else result={status:'insufficient',reason:`La media alcanza la meta de ${boss.name}, pero la supervivencia simulada es insuficiente (${Math.round(winRate*100)}%, p10 ${Math.round(estimate.p10Points)}).`,estimate};
+ }
  else result={status:'insufficient',reason:`La puntuación media estimada queda por debajo de la meta de ${boss.name}.`,estimate};
  if(key!==null)recentBossScore={key,result:structuredClone(result)};
  return result;
