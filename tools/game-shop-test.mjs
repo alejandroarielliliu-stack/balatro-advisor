@@ -480,7 +480,7 @@ try{
  assert.deepEqual((await record(fn)).state.observed.shop.value.ignoredOtherOffers,[],'Filling all visible shelves marks the shop offers complete');
  await shopAdviceReady(fn);
  assert.notEqual(await fn.locator('.blind-speech strong').innerText(),'Completa las ofertas','A full shop never asks to complete offers');
- assert.match(await fn.locator('.blind-speech strong').innerText(),/^(Ahorra|Falta consistencia antes de pasar)$/);
+ assert.match(await fn.locator('.blind-speech strong').innerText(),/^(Compra Blueprint|Ahorra|Falta consistencia antes de pasar)$/);
  await fullNatural.context.close();
  pass('natural-full-shop-clears-pending-offers-and-advises-without-false-prompt');
 

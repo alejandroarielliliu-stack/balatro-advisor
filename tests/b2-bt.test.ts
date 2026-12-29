@@ -8,6 +8,7 @@ import { UTILITY_MODEL_V2_1_BT } from '../src/advisor/models/utility-v2.1-bt.js'
 import {
   ACTIVE_SHOP_POLICY_PROFILE,
   B2_DEV_SHOP_POLICY_PROFILE,
+  V2_1_MC_SHOP_POLICY_PROFILE,
   buildSelectiveSimOptionsForProfile,
   resolveModelForShopPolicyProfile,
   resolveShopPolicyProfile,
@@ -69,16 +70,17 @@ test('PR B2.6 modelo utility-b2-bt: invariantes estructurales, signos causales, 
   }
 });
 
-test('PR B2.6 cableado aislado en utility-b2-dev: utility-2.1-mc intacto, pass1Model congelado y manifiesto SHA-256', async () => {
-  assert.equal(ACTIVE_SHOP_POLICY_PROFILE.id, 'utility-2.1-mc');
-  assert.equal(ACTIVE_SHOP_POLICY_PROFILE.b2Flags.btRecalibrated, false);
-  assert.equal(ACTIVE_SHOP_POLICY_PROFILE.b2Flags.revealContinuation, false);
-  assert.equal(resolveModelForShopPolicyProfile(ACTIVE_SHOP_POLICY_PROFILE), UTILITY_MODEL_V2_1_BT);
+test('PR B2.6 cableado promovido en utility-b2-dev: utility-2.1-mc congelado, pass1Model congelado y manifiesto SHA-256', async () => {
+  assert.equal(V2_1_MC_SHOP_POLICY_PROFILE.id, 'utility-2.1-mc');
+  assert.equal(V2_1_MC_SHOP_POLICY_PROFILE.b2Flags.btRecalibrated, false);
+  assert.equal(V2_1_MC_SHOP_POLICY_PROFILE.b2Flags.revealContinuation, false);
+  assert.equal(resolveModelForShopPolicyProfile(V2_1_MC_SHOP_POLICY_PROFILE), UTILITY_MODEL_V2_1_BT);
 
-  const mcOpts = buildSelectiveSimOptionsForProfile(ACTIVE_SHOP_POLICY_PROFILE);
+  const mcOpts = buildSelectiveSimOptionsForProfile(V2_1_MC_SHOP_POLICY_PROFILE);
   assert.equal(mcOpts.model, UTILITY_MODEL_V2_1_BT);
   assert.equal(mcOpts.pass1Model, undefined);
 
+  assert.equal(ACTIVE_SHOP_POLICY_PROFILE, B2_DEV_SHOP_POLICY_PROFILE);
   assert.equal(B2_DEV_SHOP_POLICY_PROFILE.id, 'utility-b2-dev');
   assert.equal(B2_DEV_SHOP_POLICY_PROFILE.extractorVersion, 'features-b2-5');
   assert.equal(B2_DEV_SHOP_POLICY_PROFILE.b2Flags.btRecalibrated, true);
@@ -101,7 +103,7 @@ test('PR B2.6 cableado aislado en utility-b2-dev: utility-2.1-mc intacto, pass1M
     versionManifest: (cfg?: unknown) => { workerHashes: Record<string, string>; configHash?: string };
   };
   assert.ok(sweepMod.MANIFEST_DEPENDENCY_PATHS.includes('dist/src/advisor/models/utility-b2-bt.js'));
-  const mCtrl = sweepMod.versionManifest({ policy: 'utility-2.1-mc', b2Flags: ACTIVE_SHOP_POLICY_PROFILE.b2Flags });
+  const mCtrl = sweepMod.versionManifest({ policy: 'utility-2.1-mc', b2Flags: V2_1_MC_SHOP_POLICY_PROFILE.b2Flags });
   const mDev = sweepMod.versionManifest({ policy: 'utility-b2-dev', b2Flags: B2_DEV_SHOP_POLICY_PROFILE.b2Flags });
   assert.ok(typeof mDev.workerHashes['dist/src/advisor/models/utility-b2-bt.js'] === 'string');
   assert.equal(mDev.workerHashes['dist/src/advisor/models/utility-b2-bt.js']!.length, 64);

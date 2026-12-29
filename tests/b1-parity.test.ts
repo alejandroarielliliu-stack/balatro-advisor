@@ -94,7 +94,8 @@ function makeTracker(ante = 4, knownDeck = true) {
 
 test('PR B1.2 paridad: perfil activo compartido (A2-2b) e igualdad de acción y señales entre run-diagnosis.ts y advice.mjs', async () => {
   // 1) Profile registry: active is A2-2b with shop2B + strictObservedCounters + calibrated + mcRegime; historical profiles stay isolated.
-  assert.equal(ACTIVE_SHOP_POLICY_PROFILE.id, 'utility-2.1-mc');
+  assert.equal(ACTIVE_SHOP_POLICY_PROFILE.id, 'utility-b2-dev');
+  assert.equal(ACTIVE_SHOP_POLICY_PROFILE.b2Flags.btRecalibrated, true);
   assert.equal(ACTIVE_SHOP_POLICY_PROFILE.phaseA.arm, 'A2-2b');
   assert.equal(ACTIVE_SHOP_POLICY_PROFILE.shop2B, true);
   assert.equal(ACTIVE_SHOP_POLICY_PROFILE.strictObservedCounters, true);

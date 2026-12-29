@@ -50,9 +50,10 @@ export type {ShopRecommendation} from './shop-fallback.js';
 
 export const RUN_DIAGNOSIS_POLICY='run-diagnosis-1.9';
 export const LEGACY_UTILITY_SHOP_POLICY_VERSION='utility-2.1-bt';
-export type ShopDiagnosisEngine='utility-2.1-mc'|'utility-b2-dev'|'utility-2.1-bt'|'legacy-1.9';
-export const ACTIVE_SHOP_ENGINE:ShopDiagnosisEngine='utility-2.1-mc';
-export const ACTIVE_SHOP_POLICY_VERSION='utility-2.1-mc';
+export const LEGACY_MC_SHOP_POLICY_VERSION='utility-2.1-mc';
+export type ShopDiagnosisEngine='utility-b2-dev'|'utility-2.1-mc'|'utility-2.1-bt'|'legacy-1.9';
+export const ACTIVE_SHOP_ENGINE:ShopDiagnosisEngine='utility-b2-dev';
+export const ACTIVE_SHOP_POLICY_VERSION='utility-b2-dev';
 export type RunPriority='survival'|'consistency'|'economy'|'scaling'|'optimization';
 type Samples=32|64|128;
 type CacheSamples=8|16|32|64|128;
@@ -994,10 +995,11 @@ function proxyPriority(state:GameStateV02,baseProxy:PartialScoreProxyEstimate,re
  return {priority:'optimization',reason:'Tu mesa actual mantiene margen estimado frente a la próxima ciega.'};
 }
 
-/** Active browser shop engine dispatcher. Defaults to the shared active `utility-2.1-mc`
- * (`A2-2b`) profile via `shop-policy-profile.ts` while preserving `utility-2.1-bt` and
- * `run-diagnosis-1.9` as explicit reproducible rollbacks and honoring intentional browser
- * bounds (time budget, manual objectives, and unknown-deck fallback). Strictly read-only (H1/H2). */
+/** Active browser shop engine dispatcher. Defaults to the shared active `utility-b2-dev`
+ * (`UTILITY_MODEL_B2_BT` + `features-b2-5` + `A2-2b`) profile via `shop-policy-profile.ts` while
+ * preserving `utility-2.1-mc`, `utility-2.1-bt`, and `run-diagnosis-1.9` as explicit reproducible
+ * rollbacks and honoring intentional browser bounds (time budget, manual objectives, and
+ * unknown-deck fallback). Strictly read-only (H1/H2). */
 export function assessRunWithActiveShopPolicy(
  state:GameState,
  estimate:EstimateRound=estimateBlindSurvival,
@@ -1046,11 +1048,11 @@ export function assessRunWithActiveShopPolicy(
  const limitations:string[]=[
   isMc
    ?(shadow.selectiveSim.simByActionId
-    ?`Modelo estratégico utility-2.1-mc (${profile.phaseA.arm}) con simulación selectiva fast-mc (${shadow.selectiveSim.simulatedActionIds.length} opciones en ${shadow.selectiveSim.elapsedMs} ms).`
-    :`Modelo estratégico utility-2.1-mc (${profile.phaseA.arm}, evaluación analítica calibrada H1/H2).`)
+    ?`Modelo estratégico ${profile.policyVersion} (${profile.phaseA.arm}) con simulación selectiva fast-mc (${shadow.selectiveSim.simulatedActionIds.length} opciones en ${shadow.selectiveSim.elapsedMs} ms).`
+    :`Modelo estratégico ${profile.policyVersion} (${profile.phaseA.arm}, evaluación analítica calibrada H1/H2).`)
    :(shadow.selectiveSim.simByActionId
-    ?`Modelo estratégico utility-2.1-bt con simulación selectiva (${shadow.selectiveSim.simulatedActionIds.length} opciones en ${shadow.selectiveSim.elapsedMs} ms).`
-    :'Modelo estratégico utility-2.1-bt (evaluación analítica H1/H2).'),
+    ?`Modelo estratégico ${profile.policyVersion} con simulación selectiva (${shadow.selectiveSim.simulatedActionIds.length} opciones en ${shadow.selectiveSim.elapsedMs} ms).`
+    :`Modelo estratégico ${profile.policyVersion} (evaluación analítica H1/H2).`),
  ];
  if(shadow.shop.kind==='pack'&&shadow.shop.basis==='pool_ev'){
   limitations.push('El contenido del sobre cerrado sigue siendo desconocido; la sugerencia se basa en probabilidades del catálogo base 1.0.1o.');

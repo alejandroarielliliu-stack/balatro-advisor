@@ -20,6 +20,7 @@ import { projectEconomicHorizonBreakdown } from '../src/advisor/shop-fallback.js
 import {
   ACTIVE_SHOP_POLICY_PROFILE,
   B2_DEV_SHOP_POLICY_PROFILE,
+  V2_1_MC_SHOP_POLICY_PROFILE,
   buildSelectiveSimOptionsForProfile,
   resolveShopPolicyProfile,
 } from '../src/advisor/shop-policy-profile.js';
@@ -580,8 +581,9 @@ test('PR B2.5 evFallback sin mezclar escalas, supervivencia s ∈ [0,1], trazabi
   assert.equal(hit2?.backoffLevel, 2);
 
   // 5) Control profile (utility-2.1-mc, flags off) 100% zero regression
-  assert.equal(ACTIVE_SHOP_POLICY_PROFILE.b2Flags.cashOnce, false);
-  assert.equal(ACTIVE_SHOP_POLICY_PROFILE.b2Flags.revealContinuation, false);
+  assert.equal(V2_1_MC_SHOP_POLICY_PROFILE.b2Flags.cashOnce, false);
+  assert.equal(V2_1_MC_SHOP_POLICY_PROFILE.b2Flags.revealContinuation, false);
+  assert.equal(ACTIVE_SHOP_POLICY_PROFILE, B2_DEV_SHOP_POLICY_PROFILE);
   assert.equal(B2_DEV_SHOP_POLICY_PROFILE.b2Flags.cashOnce, true);
   const pCtrl = resolveShopPolicyProfile({ policy: 'utility-2.1-mc', consumer: 'sweep' });
   const pDevOff = resolveShopPolicyProfile({

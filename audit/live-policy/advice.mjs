@@ -7,6 +7,7 @@ import { BOSS_CATALOG } from '../../dist/src/catalog/bosses.js';
 import { validateCurrentState } from '../../dist/src/state/validation.js';
 import { resolvePhaseAConfig } from '../../dist/src/advisor/shadow22/contract.js';
 import {
+  ACTIVE_SHOP_POLICY_PROFILE,
   buildSelectiveSimOptionsForProfile,
   compactSelectiveSimTelemetry,
   resolveModelForShopPolicyProfile,
@@ -330,7 +331,7 @@ function pickEpsilonCandidate(shadow, state, epsilon, stepSalt) {
 }
 
 async function workerLoop() {
-  const { ACTIVE_SHOP_POLICY_VERSION,assessRunWithShopPlans,cachedRunEstimator,LEGACY_UTILITY_SHOP_POLICY_VERSION,RUN_DIAGNOSIS_POLICY } = await import('../../dist/src/advisor/run-diagnosis.js');
+  const { assessRunWithShopPlans,cachedRunEstimator,LEGACY_MC_SHOP_POLICY_VERSION,LEGACY_UTILITY_SHOP_POLICY_VERSION,RUN_DIAGNOSIS_POLICY } = await import('../../dist/src/advisor/run-diagnosis.js');
   const {
     assessShopWithSelectiveSim,
     buildDecisionAuditTrace,
@@ -537,7 +538,7 @@ async function workerLoop() {
                 boughtCatalogId: chosenEntry?.candidate?.boughtJokerCatalogId,
               })
             : null;
-          const baseTag = is22 ? 'shadow-utility-2.2' : isB2Dev ? 'utility-b2-dev' : is21Mc ? ACTIVE_SHOP_POLICY_VERSION : is21 ? LEGACY_UTILITY_SHOP_POLICY_VERSION : SHADOW_POLICY_VERSION;
+          const baseTag = is22 ? 'shadow-utility-2.2' : isB2Dev ? 'utility-b2-dev' : is21Mc ? LEGACY_MC_SHOP_POLICY_VERSION : is21 ? LEGACY_UTILITY_SHOP_POLICY_VERSION : SHADOW_POLICY_VERSION;
           const policyTag = (is21 || is22) && resolvedExploreMode === 'targeted'
             ? `${baseTag}-expT`
             : (is21 || is22) && Number(epsilon) > 0
@@ -605,7 +606,7 @@ async function workerLoop() {
 
 /** One session, sequential requests. A stalled Advisor never advances the game. */
 export function createLiveAdvisor(options = {}) {
-  const policyMode = options.policy ?? 'utility-2.1-mc';
+  const policyMode = options.policy ?? ACTIVE_SHOP_POLICY_PROFILE.id;
   const epsilon = Number(options.epsilon) || 0;
   const exploreMode = resolveExploreMode(options.exploreMode);
   if (exploreMode !== 'none' && epsilon > 0) {
@@ -619,8 +620,8 @@ export function createLiveAdvisor(options = {}) {
     || options.shopCal2B !== undefined
     || options.shop2B !== undefined,
   );
-  // Active utility-2.1-mc shares the promoted A2-2b profile with browser (`shop-policy-profile.ts`);
-  // explicit phaseA arms and historical profiles remain strictly isolated.
+  // Active utility-b2-dev shares the promoted A2-2b profile with browser (`shop-policy-profile.ts`);
+  // explicit phaseA arms and historical rollback profiles remain strictly isolated.
   const b2Flags = options.b2Flags ?? undefined;
   const detailedTelemetryDefault = Boolean(options.detailedTelemetry);
   const policyProfile = policyMode === SHADOW22_DP_POLICY_VERSION

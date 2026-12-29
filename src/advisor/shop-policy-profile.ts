@@ -109,13 +109,11 @@ const NO_SIM_DEFAULTS:ShopPolicySelectiveSimDefaults=Object.freeze({
  budgetMs:0,
 });
 
-/** Single shared active shop policy profile consumed by both browser (`assessRunWithActiveShopPolicy`)
- * and sweep (`createLiveAdvisor`). Combines `utility-2.1-mc` + `A2-2b` (`shop2B`, strict observed counters,
- * calibrated proxy, MC regime, and bounded `fast-mc` selective simulation). */
-export const ACTIVE_SHOP_POLICY_PROFILE:ShopPolicyProfile=Object.freeze({
+/** Frozen `utility-2.1-mc` (`A2-2b`) rollback / control profile kept strictly on `UTILITY_MODEL_V2_1_BT` with all B2 flags disabled. */
+export const V2_1_MC_SHOP_POLICY_PROFILE:ShopPolicyProfile=Object.freeze({
  id:'utility-2.1-mc',
  policyVersion:'utility-2.1-mc',
- historical:false,
+ historical:true,
  extractorVersion:FEATURE_SCHEMA_VERSION,
  b2Flags:DEFAULT_B2_FEATURE_FLAGS,
  phaseA:resolvePhaseAConfig('A2-2b'),
@@ -128,8 +126,10 @@ export const ACTIVE_SHOP_POLICY_PROFILE:ShopPolicyProfile=Object.freeze({
  selectiveSimDefaults:FAST_MC_DEFAULTS,
 });
 
-/** Explicit opt-in Bloque 2 development profile (never auto-promoted; enables verified B2.1 + B2.2 + B2.3 + B2.4 + B2.5 + B2.6 flags). */
-export const B2_DEV_SHOP_POLICY_PROFILE:ShopPolicyProfile=Object.freeze({
+/** Single shared active shop policy profile consumed by both browser (`assessRunWithActiveShopPolicy`)
+ * and sweep (`createLiveAdvisor`). Promotes `utility-b2-dev` (`UTILITY_MODEL_B2_BT` + `features-b2-5` +
+ * `A2-2b` + `shop2B` + strict observed counters + calibrated proxy + MC regime + bounded `fast-mc`). */
+export const ACTIVE_SHOP_POLICY_PROFILE:ShopPolicyProfile=Object.freeze({
  id:'utility-b2-dev',
  policyVersion:'utility-b2-dev',
  historical:false,
@@ -144,6 +144,9 @@ export const B2_DEV_SHOP_POLICY_PROFILE:ShopPolicyProfile=Object.freeze({
  selectiveSimEngine:'fast-mc',
  selectiveSimDefaults:FAST_MC_DEFAULTS,
 });
+
+/** Alias for the promoted Bloque 2 profile (`ACTIVE_SHOP_POLICY_PROFILE`). */
+export const B2_DEV_SHOP_POLICY_PROFILE:ShopPolicyProfile=ACTIVE_SHOP_POLICY_PROFILE;
 
 /** Explicit historical / rollback profiles kept strictly isolated from the active profile. */
 export const HISTORICAL_SHOP_POLICY_PROFILES:Readonly<Record<Exclude<ShopPolicyProfileId,'utility-2.1-mc'|'utility-b2-dev'>,ShopPolicyProfile>>=Object.freeze({
@@ -235,15 +238,15 @@ export interface ResolveShopPolicyProfileOptions {
 }
 
 /** Resolve the effective shop policy profile for either browser or sweep.
- * Defaults to `ACTIVE_SHOP_POLICY_PROFILE` (`utility-2.1-mc` + `A2-2b`) when no historical
- * profile or explicit `phaseA` override is requested. */
+ * Defaults to `ACTIVE_SHOP_POLICY_PROFILE` (`utility-b2-dev` + `A2-2b`) when no historical
+ * rollback profile or explicit `phaseA` override is requested. */
 export function resolveShopPolicyProfile(options:ResolveShopPolicyProfileOptions={}):ShopPolicyProfile {
- const rawPolicy=(options.policy??'utility-2.1-mc').trim();
+ const rawPolicy=(options.policy??ACTIVE_SHOP_POLICY_PROFILE.id).trim();
  let base:ShopPolicyProfile;
- if(rawPolicy==='utility-2.1-mc'){
+ if(rawPolicy==='utility-b2-dev'){
   base=ACTIVE_SHOP_POLICY_PROFILE;
- } else if(rawPolicy==='utility-b2-dev'){
-  base=B2_DEV_SHOP_POLICY_PROFILE;
+ } else if(rawPolicy==='utility-2.1-mc'){
+  base=V2_1_MC_SHOP_POLICY_PROFILE;
  } else if(Object.hasOwn(HISTORICAL_SHOP_POLICY_PROFILES,rawPolicy)){
   base=HISTORICAL_SHOP_POLICY_PROFILES[rawPolicy as keyof typeof HISTORICAL_SHOP_POLICY_PROFILES];
  } else {

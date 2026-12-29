@@ -231,11 +231,11 @@ test('Fase 2.0: Hermit +$17, Hologram + naipe $1, Astronomer con sobre gratis y 
   assert.notEqual(scalerRes.selectedAction.sellInstanceId, 'j-2');
 });
 
-test('Promoción 2.1-mc: assessRunWithActiveShopPolicy usa utility-2.1-mc por defecto, preserva rollbacks utility-2.1-bt y legacy-1.9, y respeta H1/save/pack-tie', () => {
-  assert.equal(ACTIVE_SHOP_ENGINE, 'utility-2.1-mc');
-  assert.equal(ACTIVE_SHOP_POLICY_VERSION, 'utility-2.1-mc');
+test('Promoción utility-b2-dev: assessRunWithActiveShopPolicy usa utility-b2-dev por defecto, preserva rollbacks utility-2.1-mc, utility-2.1-bt y legacy-1.9, y respeta H1/save/pack-tie', () => {
+  assert.equal(ACTIVE_SHOP_ENGINE, 'utility-b2-dev');
+  assert.equal(ACTIVE_SHOP_POLICY_VERSION, 'utility-b2-dev');
 
-  // 1. Default browser shop path uses promoted utility-2.1-mc (calibrated proxy + fast-mc when deck is known).
+  // 1. Default browser shop path uses promoted utility-b2-dev (calibrated proxy + fast-mc when deck is known).
   const state = makeShopState({
     ante: 2,
     money: 28,
@@ -254,12 +254,17 @@ test('Promoción 2.1-mc: assessRunWithActiveShopPolicy usa utility-2.1-mc por de
   const promoted = assessRunWithActiveShopPolicy(state);
   assert.equal(promoted.diagnosis.priority, 'survival');
   assert.equal(promoted.shop?.kind, 'buy');
-  assert.ok(promoted.diagnosis.limitations.some(line => line.includes('utility-2.1-mc')));
+  assert.ok(promoted.diagnosis.limitations.some(line => line.includes('utility-b2-dev')));
   if (promoted.shop?.kind === 'buy') {
     assert.equal(promoted.shop.offerId, 'o-abstract');
     assert.ok(!promoted.shop.reason.includes('Quedan $'), 'El copy de compra no debe duplicar el saldo que añade la vista.');
   }
   assert.deepEqual(state, before, 'Nunca debe mutar el estado observado.');
+
+  // 2. Explicit rollback engine='utility-2.1-mc' reports utility-2.1-mc and stays isolated on frozen profile.
+  const mcRollback = assessRunWithActiveShopPolicy(state, undefined, 10_000, undefined, 'utility-2.1-mc');
+  assert.equal(mcRollback.policyProfile?.id, 'utility-2.1-mc');
+  assert.ok(mcRollback.diagnosis.limitations.some(line => line.includes('utility-2.1-mc')));
 
   // 2a. Explicit rollback engine='utility-2.1-bt' matches direct uncalibrated utility-2.1-bt bit-for-bit.
   const btRollback = assessRunWithActiveShopPolicy(state, undefined, 10_000, undefined, 'utility-2.1-bt');
@@ -277,10 +282,10 @@ test('Promoción 2.1-mc: assessRunWithActiveShopPolicy usa utility-2.1-mc por de
   knownDeckShop.observed.deck = known({ cards: standardDeck() });
   const promotedKnown = assessRunWithActiveShopPolicy(knownDeckShop);
   assert.ok(promotedKnown.diagnosis.limitations.some(line => line.includes('fast-mc')),
-    'Con mazo conocido, utility-2.1-mc por defecto debe activar fast-mc.');
+    'Con mazo conocido, utility-b2-dev por defecto debe activar fast-mc.');
   const promotedUnknown = assessRunWithActiveShopPolicy(state);
   assert.ok(promotedUnknown.diagnosis.limitations.some(line => line.includes('evaluación analítica calibrada H1/H2')),
-    'Con mazo desconocido, utility-2.1-mc por defecto debe caer al proxy calibrado sin simular.');
+    'Con mazo desconocido, utility-b2-dev por defecto debe caer al proxy calibrado sin simular.');
 
   // 3. H1 honesty: unknown offer price/edition returns missing-input compare prompt instead of guessing.
   const incompleteState = structuredClone(state);
@@ -526,7 +531,7 @@ test('Parche 1 (shadow-2.1-cal): (a) utility-2.1-bt sin flag es idéntico bit a 
   assert.deepEqual(stripTiming(shadowDefault), stripTiming(shadowFalse));
 
   // Explicit rollback engine='utility-2.1-bt' stays bit-for-bit identical on the uncalibrated path.
-  assert.equal(ACTIVE_SHOP_ENGINE, 'utility-2.1-mc');
+  assert.equal(ACTIVE_SHOP_ENGINE, 'utility-b2-dev');
   const rollback = assessRunWithActiveShopPolicy(state, undefined, 10_000, undefined, 'utility-2.1-bt');
   assert.deepEqual(rollback.shop, shadowDefault.shop);
 });
@@ -754,7 +759,7 @@ test('Paso A + Paso B (shadow-2.1-mc): (a) identidad bit a bit de utility-2.1-bt
   assert.deepEqual(swapState, before, 'Nunca debe mutar el estado observado.');
 
   // Explicit rollback engine='utility-2.1-bt' remains bit-for-bit unchanged when flags are omitted or false.
-  assert.equal(ACTIVE_SHOP_ENGINE, 'utility-2.1-mc');
+  assert.equal(ACTIVE_SHOP_ENGINE, 'utility-b2-dev');
   const prodDefault = assessShopShadow(swapState, { model: UTILITY_MODEL_V2_1_BT });
   const prodExplicitFalse = assessShopShadow(swapState, { model: UTILITY_MODEL_V2_1_BT, calibrated: false, mcRegime: false });
   const stripTiming = (r: ReturnType<typeof assessShopShadow>) => ({ ...r, elapsedMs: 0 });

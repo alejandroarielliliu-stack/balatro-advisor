@@ -9,6 +9,7 @@ import { assessShopWithSelectiveSim, buildDecisionAuditTrace } from '../src/advi
 import {
   ACTIVE_SHOP_POLICY_PROFILE,
   B2_DEV_SHOP_POLICY_PROFILE,
+  V2_1_MC_SHOP_POLICY_PROFILE,
   buildSelectiveSimOptionsForProfile,
   resolveShopPolicyProfile,
 } from '../src/advisor/shop-policy-profile.js';
@@ -375,8 +376,9 @@ test('PR B2.3 ordenación 0/32 en assessShopShadow, planeta fuera de intención 
 
   // 3) Audit trace exposes continuous regimeMix, interpolated holdThreshold, and deficitLoss/deficitRelief
   const pB2 = resolveShopPolicyProfile({ policy: 'utility-b2-dev', consumer: 'sweep' });
+  assert.equal(ACTIVE_SHOP_POLICY_PROFILE, B2_DEV_SHOP_POLICY_PROFILE);
   assert.equal(B2_DEV_SHOP_POLICY_PROFILE.b2Flags.continuousDeficit, true);
-  assert.equal(ACTIVE_SHOP_POLICY_PROFILE.b2Flags.continuousDeficit, false);
+  assert.equal(V2_1_MC_SHOP_POLICY_PROFILE.b2Flags.continuousDeficit, false);
   const fullB2 = assessShopWithSelectiveSim(state, buildSelectiveSimOptionsForProfile(pB2));
   const trace = buildDecisionAuditTrace(state, fullB2, {
     model: UTILITY_MODEL_V2_1_BT,

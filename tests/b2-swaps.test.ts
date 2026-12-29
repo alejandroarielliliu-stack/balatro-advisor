@@ -20,6 +20,7 @@ import {
 import {
   ACTIVE_SHOP_POLICY_PROFILE,
   B2_DEV_SHOP_POLICY_PROFILE,
+  V2_1_MC_SHOP_POLICY_PROFILE,
   buildSelectiveSimOptionsForProfile,
   resolveShopPolicyProfile,
 } from '../src/advisor/shop-policy-profile.js';
@@ -527,7 +528,8 @@ test('PR B2.4 5/5 decisiones: +Mult indispensable vs ×1 dormido, ×Mult activo,
     },
     consumer: 'sweep',
   });
-  assert.equal(ACTIVE_SHOP_POLICY_PROFILE.b2Flags.swapOpportunityCost, false);
+  assert.equal(V2_1_MC_SHOP_POLICY_PROFILE.b2Flags.swapOpportunityCost, false);
+  assert.equal(ACTIVE_SHOP_POLICY_PROFILE, B2_DEV_SHOP_POLICY_PROFILE);
   assert.equal(B2_DEV_SHOP_POLICY_PROFILE.b2Flags.swapOpportunityCost, true);
   const resCtrl = assessShopWithSelectiveSim(starvingState, buildSelectiveSimOptionsForProfile(pControl, { now: () => 0 }));
   const resOff = assessShopWithSelectiveSim(starvingState, buildSelectiveSimOptionsForProfile(pDevOff, { now: () => 0 }));

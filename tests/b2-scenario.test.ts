@@ -13,6 +13,7 @@ import {
 import {
   ACTIVE_SHOP_POLICY_PROFILE,
   B2_DEV_SHOP_POLICY_PROFILE,
+  V2_1_MC_SHOP_POLICY_PROFILE,
   buildSelectiveSimOptionsForProfile,
   resolveModelForShopPolicyProfile,
   resolveShopPolicyProfile,
@@ -692,15 +693,16 @@ test('PR B2.2 reserva táctica (Big segura vs Big peligrosa, Bull/Bootstraps, re
   assert.equal(retryB2.selectedAction.actionId, freshB2.selectedAction.actionId);
 
   // 7) Browser vs Worker parity on utility-b2-dev (with nextBlindScenario=true) and config/flag isolation on utility-2.1-mc
-  assert.equal(ACTIVE_SHOP_POLICY_PROFILE.b2Flags.nextBlindScenario, false);
+  assert.equal(V2_1_MC_SHOP_POLICY_PROFILE.b2Flags.nextBlindScenario, false);
+  assert.equal(ACTIVE_SHOP_POLICY_PROFILE, B2_DEV_SHOP_POLICY_PROFILE);
   assert.equal(B2_DEV_SHOP_POLICY_PROFILE.b2Flags.nextBlindScenario, true);
   const sweepMod = await import(pathToFileURL(resolve('audit/live-policy/sweep.mjs')).href) as {
     versionManifest: (cfg: unknown) => { schemaVersion: string; configHash: string };
   };
   const mMc = sweepMod.versionManifest({
-    policy: ACTIVE_SHOP_POLICY_PROFILE.id,
-    extractorVersion: ACTIVE_SHOP_POLICY_PROFILE.extractorVersion,
-    b2Flags: ACTIVE_SHOP_POLICY_PROFILE.b2Flags,
+    policy: V2_1_MC_SHOP_POLICY_PROFILE.id,
+    extractorVersion: V2_1_MC_SHOP_POLICY_PROFILE.extractorVersion,
+    b2Flags: V2_1_MC_SHOP_POLICY_PROFILE.b2Flags,
   });
   const mB2 = sweepMod.versionManifest({
     policy: B2_DEV_SHOP_POLICY_PROFILE.id,

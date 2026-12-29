@@ -13,6 +13,7 @@ import {
 import {
   ACTIVE_SHOP_POLICY_PROFILE,
   B2_DEV_SHOP_POLICY_PROFILE,
+  V2_1_MC_SHOP_POLICY_PROFILE,
   buildSelectiveSimOptionsForProfile,
   resolveShopPolicyProfile,
 } from '../src/advisor/shop-policy-profile.js';
@@ -102,14 +103,15 @@ function makeTracker(ante = 4, knownDeck = true) {
 }
 
 test('PR B2.1 contrato: flags apagados preservan paridad exacta (utility-2.1-mc vs utility-b2-dev) y sin mutación H2', async () => {
-  assert.equal(ACTIVE_SHOP_POLICY_PROFILE.id, 'utility-2.1-mc');
-  assert.equal(ACTIVE_SHOP_POLICY_PROFILE.b2Flags.traceV2, false);
-  assert.equal(ACTIVE_SHOP_POLICY_PROFILE.b2Flags.nextBlindScenario, false);
-  assert.equal(ACTIVE_SHOP_POLICY_PROFILE.b2Flags.continuousDeficit, false);
-  assert.equal(ACTIVE_SHOP_POLICY_PROFILE.b2Flags.swapOpportunityCost, false);
-  assert.equal(ACTIVE_SHOP_POLICY_PROFILE.b2Flags.cashOnce, false);
-  assert.equal(ACTIVE_SHOP_POLICY_PROFILE.b2Flags.revealContinuation, false);
-  assert.equal(ACTIVE_SHOP_POLICY_PROFILE.b2Flags.btRecalibrated, false);
+  assert.equal(V2_1_MC_SHOP_POLICY_PROFILE.id, 'utility-2.1-mc');
+  assert.equal(V2_1_MC_SHOP_POLICY_PROFILE.b2Flags.traceV2, false);
+  assert.equal(V2_1_MC_SHOP_POLICY_PROFILE.b2Flags.nextBlindScenario, false);
+  assert.equal(V2_1_MC_SHOP_POLICY_PROFILE.b2Flags.continuousDeficit, false);
+  assert.equal(V2_1_MC_SHOP_POLICY_PROFILE.b2Flags.swapOpportunityCost, false);
+  assert.equal(V2_1_MC_SHOP_POLICY_PROFILE.b2Flags.cashOnce, false);
+  assert.equal(V2_1_MC_SHOP_POLICY_PROFILE.b2Flags.revealContinuation, false);
+  assert.equal(V2_1_MC_SHOP_POLICY_PROFILE.b2Flags.btRecalibrated, false);
+  assert.equal(ACTIVE_SHOP_POLICY_PROFILE, B2_DEV_SHOP_POLICY_PROFILE);
   assert.equal(B2_DEV_SHOP_POLICY_PROFILE.id, 'utility-b2-dev');
   assert.equal(B2_DEV_SHOP_POLICY_PROFILE.extractorVersion, 'features-b2-5');
   assert.equal(B2_DEV_SHOP_POLICY_PROFILE.b2Flags.traceV2, true);
