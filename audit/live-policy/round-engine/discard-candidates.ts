@@ -10,8 +10,8 @@ import {
   matchesSuit,
   maxSelectionSize,
 } from './legal-actions.ts';
-import { createRoundScorer, estimateMouthOpeningHandScore, estimateTargetHandScore } from './scorer.ts';
-import type { ScoredPlayRow } from './scorer.ts';
+import { createRoundScorer, estimateMouthOpeningHandScore, estimateProjectTargetScore, estimateTargetHandScore } from './scorer.ts';
+import type { ProjectTargetCardInput, ScoredPlayRow } from './scorer.ts';
 import { projectDiscardTransition } from './transitions.ts';
 import type { DiscardResourceDelta } from './transitions.ts';
 
@@ -25,6 +25,16 @@ export type DiscardFamily =
   | 'flush_project'
   | 'straight_project';
 
+interface ProjectEvSpec {
+  readonly targetHand: HandId;
+  readonly missingToComplete: number;
+  readonly knownOuts: number | null;
+  readonly keptCoreIndices: readonly number[];
+  readonly hint?: string | undefined;
+  readonly flushSuit?: Suit | undefined;
+  readonly targetRanks?: readonly Rank[] | undefined;
+}
+
 interface RawDiscardCandidate {
   readonly indices: readonly number[];
   readonly key: string;
@@ -35,6 +45,7 @@ interface RawDiscardCandidate {
   readonly keptCoreIndices: readonly number[];
   readonly hint: string;
   readonly targetEstimate?: number | undefined;
+  projectSpec?: ProjectEvSpec | undefined;
 }
 
 export interface StageCDiscardOptions {
@@ -199,6 +210,98 @@ function checkStraightProjectFeasibility(
   return { feasible: true, knownOuts: db.kind === 'exact' ? totalOuts : null };
 }
 
+function probMissAll(N: number, K: number, draws: number): number {
+  if (K <= 0 || draws <= 0 || N <= 0) return 1;
+  if (K >= N || draws > N - K) return 0;
+  let p = 1;
+  for (let j = 0; j < draws; j++) {
+    p *= (N - K - j) / (N - j);
+  }
+  return Math.max(0, Math.min(1, p));
+}
+
+function probExactOne(N: number, K: number, draws: number): number {
+  if (K <= 0 || draws <= 0 || N <= 0 || draws - 1 > N - K) return 0;
+  let p = draws * (K / N);
+  for (let j = 0; j < draws - 1; j++) {
+    p *= (N - K - j) / (N - 1 - j);
+  }
+  return Math.max(0, Math.min(1, p));
+}
+
+function estimateProjectOutsAndPool(
+  input: RoundInput,
+  spec: ProjectEvSpec,
+  drawnCount: number,
+  hasSmeared: boolean,
+): { readonly N: number; readonly K: number } {
+  const db = input.drawBelief;
+  if (db.kind === 'exact') {
+    return { N: Math.max(drawnCount, db.drawCount), K: Math.max(0, spec.knownOuts ?? 0) };
+  }
+  const N = Math.max(drawnCount, db.drawCount ?? Math.max(drawnCount, 52 - input.hand.length));
+  if (spec.knownOuts !== null) {
+    return { N, K: Math.max(0, spec.knownOuts) };
+  }
+  if (spec.targetHand === 'flush' && spec.flushSuit) {
+    let heldSuit = 0;
+    for (let i = 0; i < input.hand.length; i++) {
+      const vc = visibleCard(input, i);
+      if (vc && matchesSuit(vc.card, spec.flushSuit, hasSmeared)) heldSuit++;
+    }
+    const suitCap = hasSmeared ? 26 : 13;
+    return { N, K: Math.max(0, suitCap - heldSuit) };
+  }
+  if (spec.targetRanks && spec.targetRanks.length > 0) {
+    let K = 0;
+    for (const rank of spec.targetRanks) {
+      let heldRank = 0;
+      for (let i = 0; i < input.hand.length; i++) {
+        const vc = visibleCard(input, i);
+        if (vc && vc.card.enhancement !== 'stone' && vc.card.rank === rank) heldRank++;
+      }
+      K += Math.max(0, 4 - heldRank);
+    }
+    return { N, K };
+  }
+  return { N, K: 0 };
+}
+
+/** Exact deterministic H1 hypergeometric completion probability over effective discard horizon `D_eff`.
+ * - Restricts `D_eff = 1` whenever discarding incurs permanent or round resource loss (Ramen/Green/Banner/Blue/Delayed Grat).
+ * - Uses `D_eff = min(D, 2)` on normal turns and `min(D, 3)` on terminal `H === 1` hands (e.g. The Needle). */
+function computeProjectHitProb(
+  input: RoundInput,
+  spec: ProjectEvSpec,
+  drawnCount: number,
+  hasDiscardLoss: boolean,
+  hasSmeared: boolean,
+): number {
+  if (spec.missingToComplete <= 0) return 1;
+  if (drawnCount <= 0) return 0;
+  const { N, K } = estimateProjectOutsAndPool(input, spec, drawnCount, hasSmeared);
+  if (K < spec.missingToComplete || N <= 0) return 0;
+  const dEff = hasDiscardLoss
+    ? 1
+    : input.handsLeft <= 1
+      ? Math.min(Math.max(1, input.discardsLeft), 3)
+      : Math.min(Math.max(1, input.discardsLeft), 2);
+  if (spec.missingToComplete === 1) {
+    const totalDraws = Math.min(N, drawnCount * dEff);
+    return Math.max(0, Math.min(1, 1 - probMissAll(N, K, totalDraws)));
+  }
+  if (spec.missingToComplete === 2 && spec.targetHand === 'flush') {
+    const p0 = probMissAll(N, K, drawnCount);
+    const p1 = probExactOne(N, K, drawnCount);
+    const pHit2Step1 = Math.max(0, 1 - p0 - p1);
+    if (dEff <= 1 || N - drawnCount <= 0 || K - 1 <= 0) return pHit2Step1;
+    const followDraws = Math.min(N - drawnCount, Math.max(1, drawnCount - 1) * (dEff - 1));
+    const pFollow = Math.max(0, 1 - probMissAll(N - drawnCount, K - 1, followDraws));
+    return Math.max(0, Math.min(1, pHit2Step1 + p1 * pFollow));
+  }
+  return 0;
+}
+
 /** Generate up to 15 unique legal discard candidates with family reservation and draw-belief filtering. */
 export function generateDiscardCandidates(
   input: RoundInput,
@@ -227,7 +330,7 @@ export function generateDiscardCandidates(
   }
 
   const byFamily = new Map<DiscardFamily, RawDiscardCandidate[]>();
-  const globalSeen = new Set<string>();
+  const seenByKey = new Map<string, RawDiscardCandidate>();
 
   const register = (
     rawDiscards: readonly number[],
@@ -238,6 +341,7 @@ export function generateDiscardCandidates(
     keptCoreIndices: readonly number[],
     hint: string,
     targetEstimate?: number,
+    projectSpec?: ProjectEvSpec,
   ): void => {
     const merged = new Set<number>(forced);
     for (const idx of rawDiscards) {
@@ -247,10 +351,18 @@ export function generateDiscardCandidates(
     if (merged.size === 0 || merged.size > limit) return;
     const sorted = [...merged].sort((a, b) => a - b);
     const key = sorted.join(',');
-    if (globalSeen.has(key)) return;
-    globalSeen.add(key);
-    const list = byFamily.get(family) ?? [];
-    list.push({
+    const existing = seenByKey.get(key);
+    if (existing) {
+      // Preserve explicit project EV metadata when an identical discard key was registered earlier as core_prefix/alt_core.
+      if (projectSpec && (!existing.projectSpec
+        || projectSpec.missingToComplete < existing.projectSpec.missingToComplete
+        || (projectSpec.missingToComplete === existing.projectSpec.missingToComplete
+          && (projectSpec.knownOuts ?? -1) > (existing.projectSpec.knownOuts ?? -1)))) {
+        existing.projectSpec = projectSpec;
+      }
+      return;
+    }
+    const cand: RawDiscardCandidate = {
       indices: sorted,
       key,
       family,
@@ -260,7 +372,11 @@ export function generateDiscardCandidates(
       keptCoreIndices: [...new Set(keptCoreIndices)].sort((a, b) => a - b),
       hint,
       ...(targetEstimate !== undefined ? { targetEstimate } : {}),
-    });
+      ...(projectSpec !== undefined ? { projectSpec } : {}),
+    };
+    seenByKey.set(key, cand);
+    const list = byFamily.get(family) ?? [];
+    list.push(cand);
     byFamily.set(family, list);
   };
 
@@ -564,25 +680,46 @@ export function generateDiscardCandidates(
     const g0 = rankGroups[0]!;
     const g1 = rankGroups[1];
     const rankHeldProtect = eyeLockBlocked ? mouthProjectHeldProtect : activeHeldProtect;
-    if (g0[1].length === 2 && g1 && g1[1].length === 2 && !isEyeBanned('full_house') && (eyeLockBlocked || fullHouseEst > bestScore)) {
-      const keepCore = [...g0[1], ...g1[1]];
-      let disc = makeDiscardsKeeping([...keepCore, ...rankHeldProtect]);
-      if (eyeLockBlocked && disc.length < Math.min(limit, visibleIndices.length - keepCore.length)) {
-        const relaxed = makeDiscardsKeeping(keepCore);
-        if (relaxed.length > disc.length) disc = relaxed;
+    const cardsOfIndices = (idxs: readonly number[]): ProjectTargetCardInput[] => {
+      const out: ProjectTargetCardInput[] = [];
+      for (const idx of idxs) {
+        const vc = visibleCard(input, idx);
+        if (vc) out.push({ card: vc.card, debuffed: vc.debuffed });
       }
-      if (disc.length > 0) {
-        const feas = checkRankProjectFeasibility(input, [g0[0], g1[0]], 1, effectiveDrawCount(input, disc.length));
-        if (feas.feasible) {
-          register(
-            disc,
-            'rank_project',
-            'full_house',
-            1,
-            feas.knownOuts,
-            keepCore,
-            'Conserva la doble pareja para buscar Full sin romper la mano base.',
-          );
+      return out;
+    };
+    if (g0[1].length === 2 && g1 && g1[1].length === 2 && !isEyeBanned('full_house')) {
+      const keepCore = [...g0[1], ...g1[1]];
+      const fhCandEst = estimateProjectTargetScore(input, 'full_house', { keptCards: cardsOfIndices(keepCore) });
+      if (eyeLockBlocked || fhCandEst > bestScore) {
+        let disc = makeDiscardsKeeping([...keepCore, ...rankHeldProtect]);
+        if (eyeLockBlocked && disc.length < Math.min(limit, visibleIndices.length - keepCore.length)) {
+          const relaxed = makeDiscardsKeeping(keepCore);
+          if (relaxed.length > disc.length) disc = relaxed;
+        }
+        if (disc.length > 0) {
+          const targetRanks: Rank[] = [g0[0], g1[0]];
+          const feas = checkRankProjectFeasibility(input, targetRanks, 1, effectiveDrawCount(input, disc.length));
+          if (feas.feasible) {
+            register(
+              disc,
+              'rank_project',
+              'full_house',
+              1,
+              feas.knownOuts,
+              keepCore,
+              'Conserva la doble pareja para buscar Full sin romper la mano base.',
+              undefined,
+              {
+                targetHand: 'full_house',
+                missingToComplete: 1,
+                knownOuts: feas.knownOuts,
+                keptCoreIndices: keepCore,
+                hint: 'Conserva la doble pareja para buscar Full sin romper la mano base.',
+                targetRanks,
+              },
+            );
+          }
         }
       }
     }
@@ -590,15 +727,18 @@ export function generateDiscardCandidates(
       const desiredRankTarget: HandId | null = g0[1].length === 2
         ? (!isEyeBanned('two_pair') ? 'two_pair' : !isEyeBanned('three_kind') ? 'three_kind' : !isEyeBanned('full_house') ? 'full_house' : null)
         : (!isEyeBanned('full_house') ? 'full_house' : !isEyeBanned('four_kind') ? 'four_kind' : null);
+      const keepCore = g0[1];
+      const keepCards = cardsOfIndices(keepCore);
+      const threeKindCandEst = estimateProjectTargetScore(input, 'three_kind', { keptCards: keepCards });
+      const fourKindCandEst = estimateProjectTargetScore(input, 'four_kind', { keptCards: keepCards });
       const targetViable = desiredRankTarget !== null && (
         eyeLockBlocked
-        || (desiredRankTarget === 'two_pair' && (twoPairEst > bestScore || fullHouseEst > bestScore))
+        || (desiredRankTarget === 'two_pair' && (twoPairEst > bestScore || threeKindCandEst > bestScore || fullHouseEst > bestScore))
         || (desiredRankTarget === 'full_house' && fullHouseEst > bestScore)
-        || (desiredRankTarget === 'three_kind' && estimateTargetHandScore(input, 'three_kind') > bestScore)
-        || (desiredRankTarget === 'four_kind' && estimateTargetHandScore(input, 'four_kind') > bestScore)
+        || (desiredRankTarget === 'three_kind' && threeKindCandEst > bestScore)
+        || (desiredRankTarget === 'four_kind' && fourKindCandEst > bestScore)
       );
       if (targetViable && desiredRankTarget) {
-        const keepCore = g0[1];
         let disc = makeDiscardsKeeping([...keepCore, ...rankHeldProtect]);
         if (eyeLockBlocked && disc.length < Math.min(limit, visibleIndices.length - keepCore.length)) {
           const relaxed = makeDiscardsKeeping(keepCore);
@@ -608,6 +748,22 @@ export function generateDiscardCandidates(
           const needed = desiredRankTarget === 'full_house' && g0[1].length === 2 ? 2 : 1;
           const feas = checkRankProjectFeasibility(input, [g0[0]], needed, effectiveDrawCount(input, disc.length));
           if (feas.feasible) {
+            // Exact single-rank outs for Pair -> Three of a Kind (2 outs) or Trips -> Four of a Kind (1 out).
+            const exactRankHand: HandId | null = g0[1].length === 2 && !isEyeBanned('three_kind')
+              ? 'three_kind'
+              : g0[1].length === 3 && !isEyeBanned('four_kind')
+                ? 'four_kind'
+                : null;
+            const rankSpec: ProjectEvSpec | undefined = exactRankHand !== null && needed === 1
+              ? {
+                  targetHand: exactRankHand,
+                  missingToComplete: 1,
+                  knownOuts: feas.knownOuts,
+                  keptCoreIndices: keepCore,
+                  hint: 'Conserva el grupo de rango principal y cambia las cartas sobrantes.',
+                  targetRanks: [g0[0]],
+                }
+              : undefined;
             register(
               disc,
               'rank_project',
@@ -616,6 +772,8 @@ export function generateDiscardCandidates(
               feas.knownOuts,
               keepCore,
               'Conserva el grupo de rango principal y cambia las cartas sobrantes.',
+              undefined,
+              rankSpec,
             );
           }
         }
@@ -653,20 +811,34 @@ export function generateDiscardCandidates(
     || active.has('greedy_joker') || active.has('wrathful_joker') || active.has('arrowhead')
     || active.has('onyx_agate') || active.has('bloodstone') || active.has('droll') || active.has('crafty') || active.has('tribe');
 
-  if (!isEyeBanned('flush') && (chaseFlush || (boss !== 'the_mouth' && (eyeLockBlocked || flushEst > bestScore || hasSuitJoker)))) {
+  if (!isEyeBanned('flush') && (chaseFlush || boss !== 'the_mouth')) {
     const suitsToCheck: readonly Suit[] = hasSmeared ? ['H', 'S'] : ALL_SUITS;
     for (const suit of suitsToCheck) {
-      const suitMouthEst = mouthFragile ? estimateMouthOpeningHandScore(input, 'flush', suit) : flushEst;
-      if (mouthFragile && (suitMouthEst < pace || suitMouthEst <= bestScore)) continue;
       const matching = visibleIndices.filter(i => {
         const vc = visibleCard(input, i);
         return vc !== null && matchesSuit(vc.card, suit, hasSmeared);
       });
       const minKeep = mouthLock !== null ? 2 : Math.max(2, flushLen - 2);
       if (matching.length < minKeep || matching.length >= flushLen) continue;
+      const suitMouthEst = mouthFragile ? estimateMouthOpeningHandScore(input, 'flush', suit) : flushEst;
+      if (mouthFragile && (suitMouthEst < pace || suitMouthEst <= bestScore)) continue;
+      if (!chaseFlush && !eyeLockBlocked && !hasSuitJoker) {
+        const keptCards: ProjectTargetCardInput[] = [];
+        for (const idx of matching) {
+          const vc = visibleCard(input, idx);
+          if (vc) keptCards.push({ card: vc.card, debuffed: vc.debuffed });
+        }
+        const suitCandEst = estimateProjectTargetScore(input, 'flush', { keptCards, flushSuit: suit });
+        if (suitCandEst <= bestScore) continue;
+      }
       const needed = flushLen - matching.length;
       const keep = [...matching, ...mouthHeldProtect];
       let disc = makeDiscardsKeeping(keep);
+      if (disc.length < needed && !mouthLockBlocked && !eyeLockBlocked) {
+        // Whole-hand holdMarginal (e.g. Blackboard) must not shrink a viable Flush draw below `needed`.
+        const relaxedHeld = makeDiscardsKeeping([...matching, ...mouthProjectHeldProtect]);
+        if (relaxedHeld.length > disc.length) disc = relaxedHeld;
+      }
       if ((mouthLockBlocked && disc.length < needed) || (eyeLockBlocked && disc.length < Math.min(limit, visibleIndices.length - matching.length))) {
         const relaxed = makeDiscardsKeeping(matching);
         if (relaxed.length > disc.length) disc = relaxed;
@@ -687,16 +859,28 @@ export function generateDiscardCandidates(
           ? `Evita fijar Carta alta frágil en La Boca: conserva ${matching.length} cartas del mismo palo para Color (${needed} faltante${needed === 1 ? '' : 's'}).`
           : `Conserva ${matching.length} cartas del mismo palo y busca Color (${needed} faltante${needed === 1 ? '' : 's'}).`,
         mouthFragile ? suitMouthEst : undefined,
+        {
+          targetHand: 'flush',
+          missingToComplete: needed,
+          knownOuts: feas.knownOuts,
+          keptCoreIndices: matching,
+          hint: mouthFragile
+            ? `Evita fijar Carta alta frágil en La Boca: conserva ${matching.length} cartas del mismo palo para Color (${needed} faltante${needed === 1 ? '' : 's'}).`
+            : `Conserva ${matching.length} cartas del mismo palo y busca Color (${needed} faltante${needed === 1 ? '' : 's'}).`,
+          flushSuit: suit,
+        },
       );
     }
   }
 
   // 6. Straight projects (Ace-low, standard, Four Fingers, Shortcut, Mouth opening/lock).
+  // Group 1-card-missing windows sharing the exact same kept core so open-ended (8 outs)
+  // and double-gutshot draws sum all completing ranks instead of dropping the 2nd window.
   const straightLen = hasFourFingers ? 4 : 5;
   const effectiveStraightEst = mouthFragile ? estimateMouthOpeningHandScore(input, 'straight') : straightEst;
   const chaseStraight = mouthLock === 'straight' || mouthLock === 'straight_flush'
     || (mouthOpening && effectiveStraightEst >= pace && effectiveStraightEst > bestScore);
-  if (!isEyeBanned('straight') && (chaseStraight || (boss !== 'the_mouth' && (eyeLockBlocked || straightEst > bestScore)))) {
+  if (!isEyeBanned('straight') && (chaseStraight || boss !== 'the_mouth')) {
     const rankedVisible = visibleIndices.filter(i => {
       const vc = visibleCard(input, i);
       return vc !== null && vc.card.enhancement !== 'stone';
@@ -722,6 +906,16 @@ export function generateDiscardCandidates(
     const orderedWindows = chaseStraight ? [...windows].reverse() : windows;
     const minMatched = mouthLock !== null ? 2 : chaseStraight ? Math.max(2, straightLen - 2) : straightLen - 1;
 
+    interface GroupedStraightProject {
+      readonly keep: number[];
+      readonly matchedCount: number;
+      readonly needed: number;
+      readonly missingRanks: Rank[];
+      readonly missingSet: Set<Rank>;
+    }
+    const groupedStraights: GroupedStraightProject[] = [];
+    const singleMissingByKeep = new Map<string, GroupedStraightProject>();
+
     for (const win of orderedWindows) {
       const matched = win.filter(r => presentSet.has(r));
       const missing = win.filter(r => !presentSet.has(r));
@@ -745,29 +939,103 @@ export function generateDiscardCandidates(
           })[0];
         if (bestIdx !== undefined) keep.push(bestIdx);
       }
-      let disc = makeDiscardsKeeping([...keep, ...mouthHeldProtect]);
-      if ((mouthLockBlocked && disc.length < needed) || (eyeLockBlocked && disc.length < Math.min(limit, visibleIndices.length - keep.length))) {
-        const relaxed = makeDiscardsKeeping(keep);
+      const sortedKeep = [...new Set(keep)].sort((a, b) => a - b);
+      if (needed === 1 && missing.length === 1) {
+        const kKey = sortedKeep.join(',');
+        const prev = singleMissingByKeep.get(kKey);
+        if (prev) {
+          for (const mr of missing) {
+            if (!prev.missingSet.has(mr)) {
+              prev.missingSet.add(mr);
+              prev.missingRanks.push(mr);
+            }
+          }
+          continue;
+        }
+        const entry: GroupedStraightProject = {
+          keep: sortedKeep,
+          matchedCount: matched.length,
+          needed: 1,
+          missingRanks: [...missing],
+          missingSet: new Set(missing),
+        };
+        singleMissingByKeep.set(kKey, entry);
+        groupedStraights.push(entry);
+      } else {
+        groupedStraights.push({
+          keep: sortedKeep,
+          matchedCount: matched.length,
+          needed,
+          missingRanks: [...missing],
+          missingSet: new Set(missing),
+        });
+      }
+    }
+
+    for (const grp of groupedStraights) {
+      if (!chaseStraight && !eyeLockBlocked) {
+        const keptCards: ProjectTargetCardInput[] = [];
+        for (const idx of grp.keep) {
+          const vc = visibleCard(input, idx);
+          if (vc) keptCards.push({ card: vc.card, debuffed: vc.debuffed });
+        }
+        const straightCandEst = estimateProjectTargetScore(input, 'straight', { keptCards });
+        if (straightCandEst <= bestScore) continue;
+      }
+      let disc = makeDiscardsKeeping([...grp.keep, ...mouthHeldProtect]);
+      if (disc.length < grp.needed && !mouthLockBlocked && !eyeLockBlocked) {
+        const relaxedHeld = makeDiscardsKeeping([...grp.keep, ...mouthProjectHeldProtect]);
+        if (relaxedHeld.length > disc.length) disc = relaxedHeld;
+      }
+      if ((mouthLockBlocked && disc.length < grp.needed) || (eyeLockBlocked && disc.length < Math.min(limit, visibleIndices.length - grp.keep.length))) {
+        const relaxed = makeDiscardsKeeping(grp.keep);
         if (relaxed.length > disc.length) disc = relaxed;
       }
       if (disc.length === 0) continue;
       const drawn = effectiveDrawCount(input, disc.length);
-      const feas = checkStraightProjectFeasibility(input, missing, needed, drawn);
+      const feas = checkStraightProjectFeasibility(input, grp.missingRanks, grp.needed, drawn);
       if (!feas.feasible) continue;
       const isMouthViable = mouthLock !== null || (mouthOpening && chaseStraight && bestScore < pace);
       register(
         disc,
         isMouthViable ? 'mouth_project' : 'straight_project',
         'straight',
-        needed,
+        grp.needed,
         feas.knownOuts,
-        keep,
+        grp.keep,
         mouthFragile
-          ? `Evita fijar Carta alta frágil en La Boca: conserva ${matched.length} rangos de Escalera sostenible.`
-          : `Conserva ${matched.length} rangos de Escalera y renueva las cartas sobrantes.`,
+          ? `Evita fijar Carta alta frágil en La Boca: conserva ${grp.matchedCount} rangos de Escalera sostenible.`
+          : `Conserva ${grp.matchedCount} rangos de Escalera y renueva las cartas sobrantes.`,
         mouthFragile ? effectiveStraightEst : undefined,
+        grp.needed === 1
+          ? {
+              targetHand: 'straight',
+              missingToComplete: 1,
+              knownOuts: feas.knownOuts,
+              keptCoreIndices: grp.keep,
+              hint: mouthFragile
+                ? `Evita fijar Carta alta frágil en La Boca: conserva ${grp.matchedCount} rangos de Escalera sostenible.`
+                : `Conserva ${grp.matchedCount} rangos de Escalera y renueva las cartas sobrantes.`,
+              targetRanks: grp.missingRanks,
+            }
+          : undefined,
       );
     }
+  }
+
+  // Sort project families by closest completion -> most known/standard outs -> largest draw before top-15 reservation
+  // so 4-card Flushes and 8-out open-ended Straights never get truncated out by 3-card Flushes or 4-out gutshots.
+  for (const fam of ['flush_project', 'straight_project', 'rank_project'] as const) {
+    const list = byFamily.get(fam);
+    if (!list || list.length <= 1) continue;
+    list.sort((a, b) => {
+      if (a.missingToComplete !== b.missingToComplete) return a.missingToComplete - b.missingToComplete;
+      const oa = a.knownOuts ?? (a.projectSpec ? estimateProjectOutsAndPool(input, a.projectSpec, a.indices.length, hasSmeared).K : -1);
+      const ob = b.knownOuts ?? (b.projectSpec ? estimateProjectOutsAndPool(input, b.projectSpec, b.indices.length, hasSmeared).K : -1);
+      if (ob !== oa) return ob - oa;
+      if (b.indices.length !== a.indices.length) return b.indices.length - a.indices.length;
+      return compareIndexArrays(a.indices, b.indices);
+    });
   }
 
   // Reserve slots per viable family first before truncating at MAX_DISCARD_CANDIDATES (15).
@@ -831,6 +1099,16 @@ export function evaluateDiscardCandidates(
   const pace = scoreRemaining / input.handsLeft;
   const G = Math.max(0, pace - S);
   const allowedRows = rows.filter(r => r.allowed);
+  const activeEval = activeJokerSet(input);
+  const hasSmeared = activeEval.has('smeared');
+  const hasSuitFlushEngine = activeEval.has('ancient') || activeEval.has('gluttenous_joker') || activeEval.has('lusty_joker')
+    || activeEval.has('greedy_joker') || activeEval.has('wrathful_joker') || activeEval.has('arrowhead')
+    || activeEval.has('onyx_agate') || activeEval.has('bloodstone') || activeEval.has('droll')
+    || activeEval.has('crafty') || activeEval.has('tribe') || input.hands.flush.level >= 3;
+  const hasStraightEngine = activeEval.has('crazy') || activeEval.has('devious') || activeEval.has('order')
+    || activeEval.has('runner') || activeEval.has('shortcut') || activeEval.has('four_fingers')
+    || activeEval.has('superposition') || input.hands.straight.level >= 2;
+  const terminalLethal = input.handsLeft === 1 && S < scoreRemaining;
 
   const bestScoringSet = new Set<number>(bestPlay?.scoringIndices ?? []);
   const bestHeldSet = new Set<number>(bestPlay?.heldVisibleIndices ?? []);
@@ -950,7 +1228,72 @@ export function evaluateDiscardCandidates(
     const moneyBonus = (!fragileRejected && transition.delta.moneyGain > 0 && transition.delta.permanentLossRank === 0)
       ? Math.min(pace * 0.12, transition.delta.moneyGain * Math.max(1, pace * 0.02))
       : 0;
-    const priority = fragileRejected ? -1 : (G * k) / L + moneyBonus - effectiveLoss - effectiveUnaccounted;
+    const cyclePriority = (G * k) / L - effectiveLoss - effectiveUnaccounted;
+    let projectPriority = -Infinity;
+    let resolvedTargetEstimate = raw.targetEstimate;
+    let resolvedHint = raw.hint;
+    if (!fragileRejected && raw.projectSpec && k > 0) {
+      const spec = raw.projectSpec;
+      const keptCoreSet = new Set<number>(spec.keptCoreIndices);
+      const keptCards: ProjectTargetCardInput[] = [];
+      const retainedHeldCards: ProjectTargetCardInput[] = [];
+      for (let idx = 0; idx < input.hand.length; idx++) {
+        const vc = visibleCard(input, idx);
+        if (!vc) continue;
+        if (keptCoreSet.has(idx)) {
+          keptCards.push({ card: vc.card, debuffed: vc.debuffed });
+        } else if (!discardSet.has(idx)) {
+          retainedHeldCards.push({ card: vc.card, debuffed: vc.debuffed });
+        }
+      }
+      const targetScore = estimateProjectTargetScore(transition.nextInput, spec.targetHand, {
+        keptCards,
+        retainedHeldCards,
+        flushSuit: spec.flushSuit,
+      });
+      if (resolvedTargetEstimate === undefined) resolvedTargetEstimate = targetScore;
+      const hasDiscardLoss = transition.delta.permanentLossRank > 0 || transition.delta.roundLossRank > 0;
+      const { N: estPool, K: estOuts } = estimateProjectOutsAndPool(input, spec, k, hasSmeared);
+      const hasProjectEngine =
+        (spec.targetHand === 'flush' && (hasSuitFlushEngine || input.hands.flush.level >= 2))
+        || (spec.targetHand === 'straight' && hasStraightEngine)
+        || (spec.targetHand === 'full_house' && input.hands.full_house.level >= 2);
+      const pHit = computeProjectHitProb(input, spec, k, hasDiscardLoss, hasSmeared);
+      if (pHit > 0) {
+        if (terminalLethal) {
+          // On a lethal final hand (H === 1, S < scoreRemaining), any score < scoreRemaining loses 100%;
+          // maximize exact win-probability-weighted score for projects that can actually clear the blind.
+          if (targetScore >= scoreRemaining) {
+            projectPriority = pHit * scoreRemaining - effectiveUnaccounted;
+          }
+        } else if (targetScore > S) {
+          // Without a dedicated build engine, do not chase low-probability 1-card draws (<=4 outs or <40% single-discard
+          // hit rate, e.g. off-build gutshot Straights, depleted Flushes, or k<=2 small-hand draws).
+          // Straight/Flush engine builds, 6-9 out draws with k>=3, Two Pair->Full House floor (core_prefix), and lethal H=1 are unaffected.
+          const p1Single = spec.missingToComplete === 1 ? 1 - probMissAll(estPool, estOuts, k) : 0;
+          const lowOddsOffBuild = spec.missingToComplete === 1 && !hasProjectEngine && (estOuts <= 4 || p1Single < 0.40);
+          // A 2-card draw (3-card Flush) requires >=2 discards AND either a Flush/suit engine or zero preserved-score loss
+          // (keeping 3 suited cards from High Card while still drawing k=5 is free; breaking a made Pair without a Flush engine is not).
+          const allowSpeculativeTwoCard = spec.missingToComplete <= 1
+            || (input.discardsLeft >= 2 && (hasSuitFlushEngine || effectiveLoss === 0));
+          if (!lowOddsOffBuild && allowSpeculativeTwoCard) {
+            // Full credit up to `pace`, with concave excess weight above `pace` (0.65 for 1-card draws, 0.25 for 2-card draws).
+            const excessWeight = spec.missingToComplete <= 1 ? 0.65 : 0.25;
+            const cappedTarget = Math.min(targetScore, scoreRemaining);
+            const effectiveTarget = cappedTarget <= pace
+              ? cappedTarget
+              : pace + excessWeight * (cappedTarget - pace);
+            const expectedGain = pHit * Math.max(0, effectiveTarget - preservedScore);
+            projectPriority = expectedGain - effectiveLoss - effectiveUnaccounted;
+          }
+        }
+      }
+      if (projectPriority > cyclePriority && spec.hint) {
+        resolvedHint = spec.hint;
+      }
+    }
+    const basePriority = Math.max(cyclePriority, projectPriority);
+    const priority = fragileRejected ? -1 : basePriority + moneyBonus;
 
     evaluated.push({
       indices: raw.indices,
@@ -968,8 +1311,8 @@ export function evaluateDiscardCandidates(
       delta: transition.delta,
       limitedCoverage,
       keptCoreIndices: raw.keptCoreIndices,
-      hint: raw.hint,
-      ...(raw.targetEstimate !== undefined ? { targetEstimate: raw.targetEstimate } : {}),
+      hint: resolvedHint,
+      ...(resolvedTargetEstimate !== undefined ? { targetEstimate: resolvedTargetEstimate } : {}),
     });
   }
 
@@ -1084,6 +1427,9 @@ export function evaluateDiscardCandidates(
     const outsA = a.knownOuts ?? -1;
     const outsB = b.knownOuts ?? -1;
     if (outsB !== outsA) return outsB - outsA;
+    if ((b.targetEstimate ?? 0) !== (a.targetEstimate ?? 0)) {
+      return (b.targetEstimate ?? 0) - (a.targetEstimate ?? 0);
+    }
     if (a.discardedBestScoreSum !== b.discardedBestScoreSum) {
       return a.discardedBestScoreSum - b.discardedBestScoreSum;
     }
