@@ -871,6 +871,18 @@ export function extractStrategicFeatures(
    const skips=value(ctx?.blindsSkipped)??0;
    return skips===0&&ante>=6?0.15:base;
   }
+  if(norm==='ceremonial'){
+   const ownedDagger=roster.find(j=>normalizeCanonicalJokerId(j.catalogId)==='ceremonial');
+   const multFact=ownedDagger?.counters.mult;
+   if(multFact?.status==='unknown')return base;
+   const daggerMult=multFact?.status==='known'?multFact.value:0;
+   if(daggerMult>=12)return base;
+   const hasFeeder=roster.some(j=>{
+    const id=normalizeCanonicalJokerId(j.catalogId);
+    return id==='riff_raff'||id==='egg'||id==='gift';
+   });
+   return hasFeeder?base:0.15;
+  }
   return base;
  };
  const RAMP_FROM_ZERO_SCALERS=new Set<string>([
