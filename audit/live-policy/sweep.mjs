@@ -27,7 +27,7 @@ import {
   planTrayRelease,
 } from './consumables.mjs';
 import { planJokerOrder, planPreBlindJokerOrder } from './joker_order.mjs';
-import { openPrivateGame, parsePort, resetToMenu } from './private_game.mjs';
+import { openPrivateGame, parseBackend, parsePort, resetToMenu } from './private_game.mjs';
 import { syncDeckFromBetweenRoundMultiset } from './deck-tracker.mjs';
 import { chooseHandWithExternalTiming } from './round-adapter.mjs';
 import { createRoundBeliefTracker } from './round-belief.mjs';
@@ -1418,7 +1418,7 @@ export function renderSweepReport(batch) {
   return lines.join('\n') + '\n';
 }
 
-async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stake, outDir, maxActions, port }) {
+export async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stake, outDir, maxActions, port, backend = 'balatrobot', fastRpc = false, unlockProfile = 'initially_unlocked' }) {
   const startedAt = Date.now();
   const runDir = resolve(outDir, runId);
   mkdirSync(runDir, { recursive: true });
@@ -1430,15 +1430,23 @@ async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stake, outD
 
   let cur = visibleState(await rpc('gamestate'));
   if (cur.state !== 'MENU') {
-    resetToMenu(port);
-    cur = visibleState(await rpc('gamestate'));
+    if (backend === 'jackdaw') {
+      cur = visibleState(await rpc('menu'));
+    } else {
+      resetToMenu(port);
+      cur = visibleState(await rpc('gamestate'));
+    }
   }
   assert.equal(cur.state, 'MENU', 'No se pudo volver a MENU para sweep.');
 
   const profile = { deck, stake, ...(seed ? { seed } : {}) };
+  const startParams = backend === 'jackdaw' ? { ...profile, unlock_profile: unlockProfile } : profile;
   const effectiveConfig = {
     deck,
     stake,
+    backend,
+    fastRpc,
+    ...(backend === 'jackdaw' ? { unlockProfile } : {}),
     policy: advisor.policy ?? null,
     phaseA: advisor.phaseA ?? null,
     ...(advisor.policyProfile ? {
@@ -1449,8 +1457,8 @@ async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stake, outD
     exploreMode: advisor.exploreMode ?? 'none',
     maxActions,
   };
-  writeRow({ type: 'session', runId, port, profile, mode: 'tier0-advisor-sweep', actualModsPresent: true, version: versionManifest(effectiveConfig) });
-  let vis = visibleState(await rpc('start', profile));
+  writeRow({ type: 'session', runId, port, backend, profile, mode: 'tier0-advisor-sweep', actualModsPresent: backend !== 'jackdaw', version: versionManifest(effectiveConfig) });
+  let vis = visibleState(await rpc('start', startParams));
   let tracker = initialTracker(runId);
   syncDeckFromBetweenRoundMultiset(tracker, vis);
   const roundBelief = createRoundBeliefTracker();
@@ -1512,9 +1520,9 @@ async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stake, outD
         throw err;
       }
     }
-    const needsSettle = ['buy', 'sell', 'pack', 'select', 'play', 'discard', 'use', 'cash_out', 'skip'].includes(decision.method);
+    const needsSettle = !fastRpc && ['buy', 'sell', 'pack', 'select', 'play', 'discard', 'use', 'cash_out', 'skip'].includes(decision.method);
     const settled = needsSettle
-      ? await settleVisibleWithMeta(rpc, raw, { expectBossChangeFrom: bossTagFrom })
+      ? await settleVisibleWithMeta(rpc, raw, { expectBossChangeFrom: bossTagFrom, fast: fastRpc })
       : { visible: visibleState(raw), bossRerollTimedOut: false };
     const after = settled.visible;
     if (settled.bossRerollTimedOut) {
@@ -1948,6 +1956,11 @@ export function parseSweepArgs(args = process.argv.slice(2)) {
       deck: { type: 'string' },
       stake: { type: 'string' },
       port: { type: 'string' },
+      backend: { type: 'string' },
+      'fast-rpc': { type: 'boolean' },
+      'unlock-profile': { type: 'string' },
+      'jackdaw-python': { type: 'string' },
+      workers: { type: 'string' },
       policy: { type: 'string' },
       epsilon: { type: 'string' },
       'explore-mode': { type: 'string' },
@@ -2002,7 +2015,30 @@ export function parseSweepArgs(args = process.argv.slice(2)) {
           : undefined,
         consumer: 'sweep',
       }).phaseA;
-  return { ...values, port: parsePort(values.port), policy, dpMarginTau, dpStochasticM, epsilon, exploreMode, phaseA };
+  const backend = parseBackend(values.backend ?? 'balatrobot');
+  const fastRpc = values['fast-rpc'] === true || backend === 'jackdaw';
+  const unlockProfile = values['unlock-profile'] ?? 'initially_unlocked';
+  if (!['initially_unlocked', 'full_collection'].includes(unlockProfile)) {
+    throw new Error('--unlock-profile debe ser initially_unlocked o full_collection.');
+  }
+  const workers = values.workers !== undefined ? Number(values.workers) : 1;
+  if (!Number.isSafeInteger(workers) || workers < 1 || workers > 32) {
+    throw new Error('--workers debe ser un entero entre 1 y 32.');
+  }
+  return {
+    ...values,
+    port: parsePort(values.port),
+    backend,
+    fastRpc,
+    unlockProfile,
+    workers,
+    policy,
+    dpMarginTau,
+    dpStochasticM,
+    epsilon,
+    exploreMode,
+    phaseA,
+  };
 }
 
 async function main() {
@@ -2029,7 +2065,11 @@ async function main() {
     ? null
     : resolveShopPolicyProfile({ policy: values.policy, phaseA: values.phaseA, consumer: 'sweep' });
   const effectiveConfig = {
-    deck, stake, policy: values.policy,
+    deck, stake,
+    backend: values.backend,
+    fastRpc: values.fastRpc,
+    ...(values.backend === 'jackdaw' ? { unlockProfile: values.unlockProfile } : {}),
+    policy: values.policy,
     ...(batchProfile ? {
       extractorVersion: batchProfile.extractorVersion,
       b2Flags: batchProfile.b2Flags,
@@ -2053,16 +2093,20 @@ async function main() {
     writeFileSync(cfgPath, JSON.stringify(batchConfig, null, 2) + '\n', { flag: 'wx' });
   }
 
-  const game = openPrivateGame({ readOnly: false, port });
+  const game = openPrivateGame({ readOnly: false, port, backend: values.backend });
   // A fully resumed sweep or a journal collision must not reset an untouched game.
   let needsReset = false;
   const rpc = (...args) => {
     needsReset = true;
     return game(...args);
   };
-  const cleanup = () => {
+  const cleanup = async () => {
     if (!needsReset) return;
-    try { resetToMenu(port); needsReset = false; } catch { /* best effort */ }
+    try {
+      if (values.backend === 'jackdaw') await rpc('menu');
+      else resetToMenu(port);
+      needsReset = false;
+    } catch { /* best effort */ }
   };
   const advisor = createLiveAdvisor({
     policy: values.policy,
@@ -2082,7 +2126,10 @@ async function main() {
       }
       let res;
       try {
-        res = await runSingleSweepSeed({ rpc, advisor, ...spec, deck, stake, outDir, maxActions, port });
+        res = await runSingleSweepSeed({
+          rpc, advisor, ...spec, deck, stake, outDir, maxActions, port,
+          backend: values.backend, fastRpc: values.fastRpc, unlockProfile: values.unlockProfile,
+        });
       } catch (err) {
         console.error(`SWEEP ERROR ${spec.runId} (${spec.seed}):`, err?.message ?? err);
         const errKind = err?.code === 'BOSS_ENTRY_DESYNC' ? 'boss_entry_desync' : 'rpc_error';
@@ -2093,13 +2140,13 @@ async function main() {
           anomalies: [{ kind: errKind, step: 0, ante: err?.desync?.ante ?? 0, money: 0, detail: String(err?.message ?? err) }],
           elapsedSec: 0,
         });
-        cleanup();
+        await cleanup();
       }
       summaries.push(res);
       console.log(`SWEEP ${res.runId} (${res.seed}): ${res.outcome} Ante=${res.finalAnte} $${res.finalMoney} anomalies=${res.anomalies.length} (${res.elapsedSec}s)`);
     }
   } finally {
-    try { await advisor.close(); } finally { cleanup(); }
+    try { await advisor.close(); } finally { await cleanup(); }
   }
 
   const batch = { startedAt: batchConfig.startedAt, deck, stake, port, version: batchConfig.version, runs: summaries };

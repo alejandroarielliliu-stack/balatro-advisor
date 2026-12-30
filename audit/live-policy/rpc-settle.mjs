@@ -50,6 +50,23 @@ export function bossTagRerollExpectedFrom(beforeVisible, decision) {
  * `BLIND_SELECT` still displays the pre-reroll boss name, waiting up to `bossRerollTimeoutMs`
  * before falling through cleanly with `bossRerollTimedOut: true`. */
 export async function settleVisibleWithMeta(rpc, initialRaw, options = {}) {
+  if (options.fast === true) {
+    const vis = visibleState(initialRaw);
+    const bossBefore = typeof options.expectBossChangeFrom === 'string' && options.expectBossChangeFrom.trim().length > 0
+      ? options.expectBossChangeFrom.trim()
+      : null;
+    const bossAfter = normalizedBossName(vis);
+    return {
+      visible: vis,
+      bossRerollExpected: bossBefore !== null,
+      bossRerollObserved: bossBefore !== null && bossAfter !== null && bossAfter !== bossBefore,
+      bossRerollTimedOut: false,
+      bossBefore,
+      bossAfter,
+      polls: 0,
+      elapsedMs: 0,
+    };
+  }
   const pollIntervalMs = Number.isFinite(options.pollIntervalMs) && options.pollIntervalMs >= 0
     ? options.pollIntervalMs
     : DEFAULT_POLL_INTERVAL_MS;
