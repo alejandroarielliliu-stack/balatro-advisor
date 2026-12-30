@@ -86,9 +86,19 @@ try{
  const sizes=[{width:1440,height:900},{width:390,height:844},{width:360,height:640},{width:844,height:390},{width:320,height:568}];
  for(const size of sizes){
   await p.setViewportSize(size);await p.mouse.move(0,0);await p.waitForTimeout(180);
-  const geometry=await p.evaluate(()=>{const rect=element=>{const r=element.getBoundingClientRect();return {left:r.left,top:r.top,right:r.right,bottom:r.bottom,width:r.width,height:r.height};};return {width:innerWidth,height:innerHeight,scrollWidth:document.documentElement.scrollWidth,nav:rect(document.querySelector('.menu-actions')),controls:[...document.querySelectorAll('.menu-actions>a,.menu-actions>button')].map(element=>({id:element.id,...rect(element),hit:element.contains(document.elementFromPoint(element.getBoundingClientRect().x+element.getBoundingClientRect().width/2,element.getBoundingClientRect().y+element.getBoundingClientRect().height/2))}))};});
+  const geometry=await p.evaluate(()=>{const rect=element=>{const r=element.getBoundingClientRect();return {left:r.left,top:r.top,right:r.right,bottom:r.bottom,width:r.width,height:r.height};};const kofi=document.querySelector('#menu-kofi');const kr=kofi?rect(kofi):null;return {width:innerWidth,height:innerHeight,scrollWidth:document.documentElement.scrollWidth,nav:rect(document.querySelector('.menu-actions')),version:rect(document.querySelector('.menu-version')),kofi:kofi?{href:kofi.getAttribute('href'),target:kofi.getAttribute('target'),rel:kofi.getAttribute('rel')||'',...kr,hit:kofi.contains(document.elementFromPoint(kr.left+kr.width/2,kr.top+kr.height/2))}:null,controls:[...document.querySelectorAll('.menu-actions>a,.menu-actions>button')].map(element=>({id:element.id,...rect(element),hit:element.contains(document.elementFromPoint(element.getBoundingClientRect().x+element.getBoundingClientRect().width/2,element.getBoundingClientRect().y+element.getBoundingClientRect().height/2))}))};});
   assert.ok(geometry.scrollWidth<=geometry.width+1,`No horizontal overflow at ${size.width}`);const [logicalNav]=await p.locator('.menu-actions').evaluateAll(logicalBounds);const logicalWidth=await p.locator('#app-viewport').evaluate(frame=>frame.clientWidth);assert.ok(Math.abs((logicalNav.left+logicalNav.right)/2-logicalWidth/2)<=1,'Navigation is centered in the horizontal layout');
   for(const control of geometry.controls){assert.ok(control.left>=0&&control.top>=0&&control.right<=geometry.width+1&&control.bottom<=geometry.height+1,'Visible unclipped control: '+JSON.stringify({size,control}));assert.ok(control.width>=44&&control.height>=44,'Touch target is at least 44px');assert.equal(control.hit,true,'Control center remains clickable');}
+  const overlaps=(a,b)=>a.left<b.right&&a.right>b.left&&a.top<b.bottom&&a.bottom>b.top;
+  assert.ok(geometry.kofi,'Ko-fi button is present on menu');
+  assert.equal(geometry.kofi.href,'https://ko-fi.com/orstedp5','Ko-fi link points to expected profile');
+  assert.equal(geometry.kofi.target,'_blank','Ko-fi link opens in new tab');
+  assert.ok(geometry.kofi.rel.includes('noopener')&&geometry.kofi.rel.includes('noreferrer'),'Ko-fi link uses noopener noreferrer');
+  assert.ok(geometry.kofi.left>=0&&geometry.kofi.top>=0&&geometry.kofi.right<=geometry.width+1&&geometry.kofi.bottom<=geometry.height+1,'Ko-fi button unclipped: '+JSON.stringify({size,kofi:geometry.kofi}));
+  assert.ok(geometry.kofi.width>=44&&geometry.kofi.height>=44,'Ko-fi touch target is at least 44px');
+  assert.equal(geometry.kofi.hit,true,'Ko-fi button center remains clickable');
+  assert.equal(overlaps(geometry.kofi,geometry.version),false,'Ko-fi button does not overlap version badge');
+  assert.equal(overlaps(geometry.kofi,geometry.nav),false,'Ko-fi button does not overlap main menu actions');
   await screenshots(p,`menu-${size.width}x${size.height}`);
  }
  await openOptions(p);await p.locator('#menu-settings-close').scrollIntoViewIfNeeded();assert.equal(await p.locator('#menu-settings-close').isVisible(),true);await screenshots(p,'options-320');await p.keyboard.press('Escape');await unchanged(p,null);
