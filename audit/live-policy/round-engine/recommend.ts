@@ -792,6 +792,21 @@ function selectSafeFarmingDiscard(
   const oxTargetHand = resolveOxTargetHand(valid);
   const oxGuardActive = oxTargetHand !== null
     && (valid.money >= 15 || (hasCashScaler && valid.money >= 5));
+  const oxHighBankroll = oxGuardActive
+    && valid.handsLeft >= 2
+    && (valid.money >= 25 || (hasCashScaler && valid.money >= 15));
+  const reachableNonOxPace = oxGuardActive && oxTargetHand !== null
+    ? (['high_card', 'pair', 'two_pair', 'three_kind', 'straight', 'flush', 'full_house', 'four_kind'] as const)
+        .some(h => h !== oxTargetHand && estimateTargetHandScore(valid, h) >= pace)
+    : false;
+  const hasSafeNonOxPlayOnPace = oxHighBankroll && allowedRows.some(r =>
+    r.handId !== oxTargetHand
+    && r.score * valid.handsLeft >= scoreRemaining
+    && (!hasRideTheBus || !r.triggersFace)
+    && (!obeliskGuard || !obeliskMostPlayed.has(r.handId)),
+  );
+  const canSafelyDeferOxFinish = oxHighBankroll
+    && (hasSafeNonOxPlayOnPace || (canDiscard(valid) && valid.discardsLeft >= 2 && reachableNonOxPace));
 
   const guaranteedFinishes = allowedRows
     .filter(r => (r.scoreKind === 'exact' || r.scoreKind === 'floor') && r.score >= scoreRemaining)
@@ -823,7 +838,7 @@ function selectSafeFarmingDiscard(
     });
 
   const guaranteed = guaranteedFinishes[0] ?? null;
-  if (guaranteed) {
+  if (guaranteed && !(guaranteed.handId === oxTargetHand && canSafelyDeferOxFinish)) {
     // POL-01: Take strictly safe, non-destructive farming discard (Trading Card / Mail / Purple Seal / Castle)
     // before closing out the blind when our guaranteed finish remains 100% preserved.
     const farmDiscard = selectSafeFarmingDiscard(valid, guaranteed, stageB, active, scoreRemaining, hiddenIndices, limit);
@@ -1005,7 +1020,10 @@ function selectSafeFarmingDiscard(
       return compareIndexArrays(a.indices, b.indices);
     });
 
-  const estimatedFinish = estimatedFinishes[0] ?? null;
+  const rawEstimatedFinish = estimatedFinishes[0] ?? null;
+  const estimatedFinish = (rawEstimatedFinish && rawEstimatedFinish.handId === oxTargetHand && canSafelyDeferOxFinish)
+    ? null
+    : rawEstimatedFinish;
   const isFragileMouthHighCardRow = (row: ScoredPlayRow): boolean => {
     if (row.handId !== 'high_card' || row.score >= scoreRemaining) return false;
     const rep = scoreMouthHighCardRepeatable(valid, row.indices);
@@ -1080,17 +1098,11 @@ function selectSafeFarmingDiscard(
   const isFragileMouthHighCard = mouthHighCardRepeatable !== null
     && (chosen.score + (valid.handsLeft - 1) * mouthHighCardRepeatable < scoreRemaining);
   const onPace = chosen.score * valid.handsLeft >= scoreRemaining && !isFragileMouthHighCard;
-  const reachableNonOxPace = oxGuardActive && oxTargetHand !== null
-    ? (['high_card', 'pair', 'two_pair', 'three_kind', 'straight', 'flush', 'full_house', 'four_kind'] as const)
-        .some(h => h !== oxTargetHand && estimateTargetHandScore(valid, h) >= pace)
-    : false;
-  const oxDiscardProtect = oxGuardActive
+  const oxDiscardProtect = oxHighBankroll
     && onPace
     && !estimatedFinish
     && chosen.handId === oxTargetHand
     && canDiscard(valid)
-    && valid.handsLeft >= 2
-    && (valid.money >= 25 || (hasCashScaler && valid.money >= 15))
     && reachableNonOxPace;
   const bestNonOxPlay = oxDiscardProtect
     ? (mouthPool.find(r => r.handId !== oxTargetHand) ?? null)

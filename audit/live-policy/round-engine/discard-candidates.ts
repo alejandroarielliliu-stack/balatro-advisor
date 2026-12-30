@@ -613,11 +613,19 @@ export function generateDiscardCandidates(
 
   if (mouthFragile && rankGroups.length > 0) {
     const g0 = rankGroups[0]!;
+    const rawBestScoreForMouth = bestPlay?.score ?? 0;
+    const mouthOpeningDeadHighCard = bestPlay?.handId === 'high_card'
+      && rawBestScoreForMouth < pace * 0.25
+      && input.discardsLeft >= 2;
+    const mouthTargetViable = (est: number): boolean =>
+      est > bestScore
+      && est > rawBestScoreForMouth
+      && (est >= pace || (mouthOpeningDeadHighCard && est >= pace * 0.50 && est >= rawBestScoreForMouth * 2.5));
     const mouthPairEst = estimateMouthOpeningHandScore(input, 'pair');
     const mouthTwoPairEst = estimateMouthOpeningHandScore(input, 'two_pair');
     const mouthThreeEst = estimateMouthOpeningHandScore(input, 'three_kind');
 
-    if (g0[1].length >= 2 && mouthThreeEst >= pace && mouthThreeEst > bestScore) {
+    if (g0[1].length >= 2 && mouthTargetViable(mouthThreeEst)) {
       const keep = [...g0[1], ...mouthProjectHeldProtect];
       const disc = makeDiscardsKeeping(keep);
       if (disc.length > 0) {
@@ -636,7 +644,7 @@ export function generateDiscardCandidates(
         }
       }
     }
-    if (g0[1].length >= 2 && mouthTwoPairEst >= pace && mouthTwoPairEst > bestScore) {
+    if (g0[1].length >= 2 && mouthTargetViable(mouthTwoPairEst)) {
       const keep = [...g0[1], ...mouthProjectHeldProtect];
       const disc = makeDiscardsKeeping(keep);
       if (disc.length > 0) {
@@ -655,7 +663,7 @@ export function generateDiscardCandidates(
         }
       }
     }
-    if (g0[1].length === 1 && mouthPairEst >= pace && mouthPairEst > bestScore) {
+    if (g0[1].length === 1 && mouthTargetViable(mouthPairEst)) {
       const keepGroups = rankGroups.slice(0, Math.min(3, rankGroups.length));
       const keepIndices = keepGroups.flatMap(g => g[1]);
       const targetRanks = keepGroups.map(g => g[0]);

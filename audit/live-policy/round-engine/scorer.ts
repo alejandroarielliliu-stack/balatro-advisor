@@ -2090,6 +2090,7 @@ export function estimateMouthOpeningHandScore(
       else if (k === 'half_joker' && (handId === 'high_card' || handId === 'pair' || handId === 'three_kind')) mult += 20;
       else if (k === 'supernova') mult += stat.playedRun + 1;
       else if (k === 'banner') chips += 30 * input.discardsLeft;
+      else if (k === 'card_sharp' && input.handsLeft >= 2) mult *= (1 + 3 * (input.handsLeft - 1)) / input.handsLeft;
       else if (k === 'abstract_joker') mult += 3 * input.jokers.length;
       else if (k === 'stencil') mult *= Math.max(1, emptyJokerSlots + stencilCount);
       else if (k === 'drivers_license') {

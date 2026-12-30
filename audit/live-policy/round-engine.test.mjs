@@ -1607,3 +1607,156 @@ test('Exp 6A Lote 1 (EXP6A-BUG-01 + EXP6A-BUG-02): descarte desesperado H:1 exac
   const chH2 = chooseHand(visH2, null);
   assert.equal(chH2.method, 'play', 'H:2 con Ramen y brecha controlada no debe verse afectado por EXP6A-BUG-01.');
 });
+
+test('Exp 6A Lote 3 (EXP6A-LOG-01 + EXP6A-LOG-02): aplaza cierre Ox con banca alta y evita bloquear The Mouth en Carta alta muerta', () => {
+  // 1) #02 FR26CXUS #218: The Ox ($52, H:2 D:4, Pair = most played 22x, guaranteed finish 24,761 >= 19,728)
+  //    MUST defer closing with Pair to avoid wiping $52 -> $0.
+  const fr26cxus218 = mkVisState({
+    boss: 'The Ox',
+    ante: 7,
+    target: 70000,
+    chips: 50272,
+    money: 52,
+    handsLeft: 2,
+    handsPlayed: 2,
+    discardsLeft: 4,
+    hands: makeAllHands({
+      pair: { level: 6, played: 22, chips: 85, mult: 7 },
+      two_pair: { level: 6, played: 12, chips: 120, mult: 7 },
+      straight: { level: 2, played: 11, chips: 60, mult: 7 },
+      full_house: { level: 5, played: 2, chips: 140, mult: 12 },
+      flush: { level: 3, played: 1, chips: 65, mult: 8 },
+      three_kind: { level: 3, played: 0, chips: 70, mult: 7 },
+      high_card: { level: 2, played: 14, chips: 15, mult: 2 },
+    }),
+    jokers: [
+      { id: 87, key: 'j_runner', value: { effect: 'Gains +15 Chips if played hand contains a Straight (Currently +120 Chips)' }, modifier: {}, state: {}, cost: { sell: 2 } },
+      { id: 245, key: 'j_baseball', value: { effect: 'Baseball Card' }, modifier: {}, state: {}, cost: { sell: 3 } },
+      { id: 65, key: 'j_abstract', value: { effect: '+3 Mult for each Joker card (Currently +15 Mult)' }, modifier: {}, state: {}, cost: { sell: 1 } },
+      { id: 152, key: 'j_fortune_teller', value: { effect: '+1 Mult per Tarot card used this run (Currently +9)' }, modifier: {}, state: {}, cost: { sell: 2 } },
+      { id: 88, key: 'j_constellation', value: { effect: 'This Joker gains X0.1 Mult every time a Planet card is used (Currently X2.5 Mult)' }, modifier: {}, state: {}, cost: { sell: 3 } },
+    ],
+    hand: [
+      mkVisCard('Q', 'C', { id: 1 }), mkVisCard('J', 'C', { id: 2 }), mkVisCard('10', 'C', { id: 3 }),
+      mkVisCard('7', 'H', { id: 4 }), mkVisCard('5', 'H', { id: 5 }), mkVisCard('4', 'S', { id: 6 }),
+      mkVisCard('4', 'D', { id: 7 }), mkVisCard('3', 'S', { id: 8 }),
+    ],
+  });
+  const chOx218 = chooseHand(fr26cxus218, null);
+  assert.ok(!(chOx218.method === 'play' && chOx218.best?.hand === 'pair'), 'FR26CXUS #218 no debe cerrar con Pair (Ox) borrando $52 con H:2 D:4.');
+
+  // 2) #30 H226W6VB #194: The Ox ($66, H:2 D:3, Two Pair = most played 19x, under pace 12,996 < 13,828,
+  //    NO non-Ox hand estimated on pace: est(flush)=5,779 < 13,828) -> MUST NOT blindly throw away Two Pair.
+  const h226w6vb194 = mkVisState({
+    boss: 'The Ox',
+    ante: 7,
+    target: 70000,
+    chips: 42344,
+    money: 66,
+    handsLeft: 2,
+    handsPlayed: 3,
+    discardsLeft: 3,
+    hands: makeAllHands({
+      two_pair: { level: 7, played: 19, chips: 140, mult: 8 },
+      high_card: { level: 2, played: 15, chips: 15, mult: 2 },
+      pair: { level: 1, played: 6, chips: 10, mult: 2 },
+      straight: { level: 1, played: 4, chips: 30, mult: 4 },
+      flush: { level: 5, played: 3, chips: 95, mult: 12 },
+      full_house: { level: 3, played: 3, chips: 90, mult: 8 },
+      three_kind: { level: 2, played: 1, chips: 50, mult: 5 },
+    }),
+    jokers: [
+      { id: 174, key: 'j_selzer', value: { effect: 'Retrigger all cards played for the next 4 hands' }, modifier: {}, state: {}, cost: { sell: 3 } },
+      { id: 73, key: 'j_smiley', value: { effect: 'Smiley Face' }, modifier: {}, state: {}, cost: { sell: 2 } },
+      { id: 121, key: 'j_supernova', value: { effect: 'Supernova' }, modifier: { edition: 'HOLO' }, state: {}, cost: { sell: 4 } },
+      { id: 78, key: 'j_photograph', value: { effect: 'Photograph' }, modifier: {}, state: {}, cost: { sell: 2 } },
+      { id: 112, key: 'j_ramen', value: { effect: 'X1.71 Mult, loses X0.01 Mult per card discarded' }, modifier: {}, state: {}, cost: { sell: 3 } },
+    ],
+    hand: [
+      mkVisCard('A', 'C', { id: 1 }), mkVisCard('A', 'D', { id: 2 }), mkVisCard('K', 'H', { id: 3 }),
+      mkVisCard('10', 'S', { id: 4 }), mkVisCard('9', 'D', { id: 5 }), mkVisCard('6', 'S', { id: 6 }),
+      mkVisCard('4', 'S', { id: 7 }), mkVisCard('4', 'C', { id: 8 }),
+    ],
+  });
+  const chOx194 = chooseHand(h226w6vb194, null);
+  assert.equal(chOx194.method, 'play', 'H226W6VB #194 sin ninguna mano no-Ox en cuota no debe descartar a ciegas.');
+
+  // 2b) Anti-regresión RQYJFAT8 #144: The Ox ($143, j_bull +286, RTB +34, High Card = Ox bajo cuota 4.088 < 12.595)
+  //     NO debe activar oxDiscardProtect bajo cuota ni descartar AC (índice 0) rompiendo Ride the Bus.
+  const rqyjfat8_144 = mkVisState({
+    boss: 'The Ox',
+    ante: 7,
+    target: 70000,
+    chips: 32214, // pace = 12,595
+    money: 143,
+    handsLeft: 3,
+    handsPlayed: 2,
+    discardsLeft: 3,
+    hands: makeAllHands({
+      high_card: { level: 5, played: 24, chips: 45, mult: 5 },
+      pair: { level: 2, played: 5, chips: 25, mult: 3 },
+      two_pair: { level: 2, played: 7, chips: 40, mult: 3 },
+      three_kind: { level: 1, played: 1, chips: 30, mult: 3 },
+      straight: { level: 1, played: 1, chips: 30, mult: 4 },
+      full_house: { level: 2, played: 1, chips: 65, mult: 6 },
+    }),
+    jokers: [
+      { id: 1, key: 'j_bull', value: { effect: '+2 Chips for each $1 you have (Currently +286 Chips)' }, modifier: {}, state: {}, cost: { sell: 3 } },
+      { id: 2, key: 'j_clever', value: { effect: 'Clever Joker' }, modifier: {}, state: {}, cost: { sell: 2 } },
+      { id: 3, key: 'j_fibonacci', value: { effect: 'Fibonacci' }, modifier: {}, state: {}, cost: { sell: 4 } },
+      { id: 4, key: 'j_ride_the_bus', value: { effect: 'This Joker gains +1 Mult per consecutive hand played without a scoring face card (Currently +34 Mult)' }, modifier: {}, state: {}, cost: { sell: 3 } },
+      { id: 5, key: 'j_supernova', value: { effect: 'Supernova' }, modifier: {}, state: {}, cost: { sell: 2 } },
+    ],
+    hand: [
+      mkVisCard('A', 'C', { id: 1 }), mkVisCard('K', 'S', { id: 2 }), mkVisCard('K', 'H', { id: 3 }),
+      mkVisCard('K', 'D', { id: 4 }), mkVisCard('Q', 'H', { id: 5 }), mkVisCard('Q', 'D', { id: 6 }),
+      mkVisCard('J', 'S', { id: 7 }), mkVisCard('9', 'S', { id: 8 }), mkVisCard('5', 'D', { id: 9 }),
+    ],
+  });
+  const chRqy = chooseHand(rqyjfat8_144, null);
+  assert.equal(chRqy.method, 'discard');
+  assert.ok(!chRqy.params.cards.includes(0), 'RQYJFAT8 #144 no debe descartar AC (índice 0) para perseguir Doble pareja de figuras.');
+
+  // 3) #12 FJ54AWCB #97: The Mouth opening (H:5 D:3, pace=2000, HC=292 < 500) -> discards to find Pair!
+  const fj54awcb97 = mkVisState({
+    boss: 'The Mouth',
+    ante: 4,
+    target: 10000,
+    chips: 0,
+    money: 35,
+    handsLeft: 5,
+    handsPlayed: 0,
+    discardsLeft: 3,
+    hands: makeAllHands({
+      pair: { level: 1, played: 13, chips: 10, mult: 2 },
+      two_pair: { level: 3, played: 5, chips: 60, mult: 4 },
+      three_kind: { level: 3, played: 4, chips: 70, mult: 7 },
+      flush: { level: 2, played: 2, chips: 50, mult: 6 },
+      straight: { level: 1, played: 1, chips: 30, mult: 4 },
+      high_card: { level: 1, played: 0, chips: 5, mult: 1 },
+    }),
+    jokers: [
+      { id: 114, key: 'j_sly', value: { effect: 'Sly Joker' }, modifier: { edition: 'FOIL' }, state: {}, cost: { sell: 2 } },
+      { id: 53, key: 'j_jolly', value: { effect: 'Jolly Joker' }, modifier: {}, state: {}, cost: { sell: 1 } },
+      { id: 66, key: 'j_ride_the_bus', value: { effect: 'This Joker gains +1 Mult per consecutive hand played without a scoring face card (Currently +2 Mult)' }, modifier: {}, state: {}, cost: { sell: 3 } },
+      { id: 70, key: 'j_photograph', value: { effect: 'Photograph' }, modifier: {}, state: {}, cost: { sell: 2 } },
+      { id: 58, key: 'j_card_sharp', value: { effect: 'Card Sharp' }, modifier: {}, state: {}, cost: { sell: 3 } },
+    ],
+    hand: [
+      mkVisCard('Q', 'D', { id: 1 }), mkVisCard('J', 'S', { id: 2 }), mkVisCard('10', 'D', { id: 3 }),
+      mkVisCard('8', 'C', { id: 4 }), mkVisCard('7', 'H', { id: 5 }), mkVisCard('5', 'S', { id: 6 }),
+      mkVisCard('4', 'D', { id: 7 }), mkVisCard('3', 'S', { id: 8, enh: 'STEEL' }),
+    ],
+  });
+  const chMouth97 = chooseHand(fj54awcb97, null);
+  assert.equal(chMouth97.method, 'discard', 'FJ54AWCB #97 debe descartar buscando Pareja en vez de bloquear The Mouth en Carta alta (292).');
+
+  // 4) Negative anti-regression: H:1 D:0 on The Ox with $66 and guaranteed finish -> STILL plays Ox GUARANTEED_FINISH!
+  const oxLastHand = {
+    ...h226w6vb194,
+    round: { ...h226w6vb194.round, hands_left: 1, discards_left: 0, chips: 60000 },
+  };
+  const chOxLast = chooseHand(oxLastHand, null);
+  assert.equal(chOxLast.method, 'play');
+  assert.equal(chOxLast.decision.primaryReason.reasonCode, 'GUARANTEED_FINISH');
+});
