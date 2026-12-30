@@ -124,6 +124,7 @@ export interface SimulationSignal {
  winCount?:number|undefined;
  relativeDeficit?:number|undefined;
  quantiles?:SimulationQuantiles|undefined;
+ baseQuantiles?:SimulationQuantiles|undefined;
  handsPerRound?:number|undefined;
  provenance?:SimulationProvenance|undefined;
  legalIntervention?:LegalSimIntervention|undefined;
@@ -965,7 +966,12 @@ export function extractStrategicFeatures(
  let isStandaloneSellVal=candidate.action.kind==='sell_joker'?1:0;
  if(shop2B&&ownsStencil&&candidate.action.kind==='sell_joker'&&!!soldId&&soldId!=='stencil'&&!soldHasUnknownCounter){
   const soldNorm=normalizeCanonicalJokerId(soldId);
-  const simSafe=!sim||sim.candidateWinRate>=sim.baseWinRate-0.02;
+  const simBaseP50=sim?.provenance==='simulated'?sim.baseQuantiles?.p50:undefined;
+  const simCandP50=sim?.provenance==='simulated'?sim.quantiles?.p50:undefined;
+  const simP50Drops=simBaseP50!==undefined&&simBaseP50>0&&simCandP50!==undefined
+   &&simCandP50<simBaseP50*0.90
+   &&sim!.candidateWinRate<=sim!.baseWinRate+0.02;
+  const simSafe=(!sim||sim.candidateWinRate>=sim.baseWinRate-0.02)&&!simP50Drops;
   const stencilNetGain=deltaLogNext>0.03&&deltaLogBoss>=0&&simSafe;
   if(stencilNetGain){
    isStandaloneSellVal=0;

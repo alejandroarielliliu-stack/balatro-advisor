@@ -640,9 +640,10 @@ export function generateShopCandidates(
   }
 
   // Instant usable Tarots (Hermit, Temperance, Emperor, High Priestess, Judgement, Wheel).
+  const ownsStencil=owned.some(j=>j.catalogId==='stencil');
   if(INSTANT_TAROTS.has(offer.catalogId)){
    if((offer.catalogId==='c_emperor'||offer.catalogId==='c_high_priestess')&&!hasConsRoom)continue;
-   if(offer.catalogId==='c_judgement'&&!hasSlot)continue;
+   if(offer.catalogId==='c_judgement'&&(!hasSlot||(ownsStencil&&owned.length>=2)))continue;
    if(offer.catalogId==='c_wheel_of_fortune'&&owned.length===0)continue;
    let netCashGain=-price;
    if(offer.catalogId==='c_hermit'){

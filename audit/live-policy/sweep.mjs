@@ -1158,9 +1158,36 @@ export function pickDeterministicPack(visible, options = {}) {
     const curJokers = Math.max(visible.jokers?.count ?? 0, ownedJokers.length);
     const limit = visible.jokers?.limit ?? 5;
     const hasFreeSlot = curJokers < limit;
+    const ownsStencil = hasActiveVisibleJoker(visible, 'j_stencil', 'stencil');
+    const STENCIL_BUFFOON_KEEP_KEYS = new Set([
+      'j_stencil', 'j_blueprint', 'j_brainstorm', 'j_triboulet', 'j_yorick', 'j_canio', 'j_caino',
+      'j_cavendish', 'j_card_sharp', 'j_blackboard', 'j_ramen', 'j_drivers_license',
+      'j_duo', 'j_trio', 'j_family', 'j_order', 'j_tribe',
+      'j_photograph', 'j_hanging_chad', 'j_acrobat',
+    ]);
+    const STENCIL_SOLO_EARLY_KEYS = new Set([
+      'j_gros_michel', 'j_abstract', 'j_half', 'j_mystic_summit', 'j_misprint', 'j_popcorn',
+    ]);
+    const filterStencilBuffoon = list => {
+      if (!ownsStencil || !hasFreeSlot) return list;
+      return list.filter(({ c }) => {
+        if (isNegativeJoker(c) || c.key === 'j_stencil') return true;
+        const ed = String(c.modifier?.edition ?? 'NONE').toUpperCase();
+        if (curJokers >= 2) {
+          if (STENCIL_BUFFOON_KEEP_KEYS.has(c.key)) return true;
+          if (curJokers === 2 && ed === 'POLYCHROME') return true;
+          if (c.key === 'j_baseball' && countOwnedUncommons(visible) >= 2) return true;
+          return false;
+        }
+        return STENCIL_BUFFOON_KEEP_KEYS.has(c.key)
+          || BUFFOON_TOP_XMULT_KEYS.has(c.key)
+          || BUFFOON_SCALING_KEYS.has(c.key)
+          || ed === 'POLYCHROME' || ed === 'HOLO' || ed === 'HOLOGRAPHIC'
+          || STENCIL_SOLO_EARLY_KEYS.has(c.key);
+      });
+    };
     const filterRedCardBuffoon = list => {
       if (!hasRedCard) return list;
-      const ownsStencil = hasActiveVisibleJoker(visible, 'j_stencil', 'stencil');
       const ante = Number(visible.ante_num ?? 1);
       return list.filter(({ c }) => {
         const ed = String(c.modifier?.edition ?? 'NONE').toUpperCase();
@@ -1182,6 +1209,18 @@ export function pickDeterministicPack(visible, options = {}) {
     let eligible = packCards.map((c, idx) => ({ c, idx }))
       .filter(({ c }) => hasFreeSlot || (bridgeSupportsBoosterSell && isNegativeJoker(c)));
     if (eligible.length) {
+      if (ownsStencil && hasFreeSlot) {
+        eligible = filterStencilBuffoon(eligible);
+        if (!eligible.length) {
+          return {
+            method: 'pack',
+            params: { skip: true },
+            reason: hasRedCard
+              ? 'Sweep Buffoon (Red Card): sin comodín que supere +3 Mult permanente, omitir.'
+              : 'Sweep Buffoon (Stencil): sin comodín que compense perder ranura de Stencil, omitir.',
+          };
+        }
+      }
       eligible = filterRedCardBuffoon(eligible);
       if (!eligible.length) {
         return { method: 'pack', params: { skip: true }, reason: 'Sweep Buffoon (Red Card): sin comodín que supere +3 Mult permanente, omitir.' };
@@ -1297,10 +1336,10 @@ export function pickDeterministicPack(visible, options = {}) {
       return bestPair;
     };
 
+    const ownsStencil = hasActiveVisibleJoker(visible, 'j_stencil', 'stencil');
     if (hasRedCard) {
       const moneyNow = visible.money ?? 10;
       const sellSum = (visible.jokers?.cards ?? []).reduce((s, j) => s + Number(j?.cost?.sell ?? 4), 0);
-      const ownsStencil = hasActiveVisibleJoker(visible, 'j_stencil', 'stencil');
       const anteNow = Number(visible.ante_num ?? 1);
       const ownsCoreXMult = (visible.jokers?.cards ?? []).some(j =>
         j && !j.state?.hidden && !j.state?.debuff && BUFFOON_TOP_XMULT_KEYS.has(String(j.key ?? '')));
@@ -1354,7 +1393,7 @@ export function pickDeterministicPack(visible, options = {}) {
     if ((idx = findKey('c_immolate')) >= 0 && hand.length >= 1) return { method: 'pack', params: { card: idx }, reason: 'Sweep Spectral: Immolate (+$20, adelgaza).' };
     if ((idx = findKey('c_hermit')) >= 0 && (visible.money ?? 0) >= 8) return { method: 'pack', params: { card: idx }, reason: 'Sweep Arcana: The Hermit.' };
     if ((idx = findKey('c_temperance')) >= 0 && jokersCount >= 2) return { method: 'pack', params: { card: idx }, reason: 'Sweep Arcana: Temperance.' };
-    if ((idx = findKey('c_judgement')) >= 0 && jokersCount < jokerLimit) return { method: 'pack', params: { card: idx }, reason: 'Sweep Arcana: Judgement.' };
+    if ((idx = findKey('c_judgement')) >= 0 && jokersCount < jokerLimit && (!ownsStencil || jokersCount <= 1)) return { method: 'pack', params: { card: idx }, reason: 'Sweep Arcana: Judgement.' };
     if ((idx = findKey('c_trance')) >= 0 && lowPlain.length >= 1) return { method: 'pack', params: { card: idx, targets: [lowPlain[0].idx] }, reason: 'Sweep Spectral: Blue Seal.' };
     if ((idx = findKey('c_deja_vu')) >= 0 && highPlain.length >= 1) return { method: 'pack', params: { card: idx, targets: [highPlain[0].idx] }, reason: 'Sweep Spectral: Red Seal.' };
     if ((idx = findKey('c_medium')) >= 0 && lowPlain.length >= 1) return { method: 'pack', params: { card: idx, targets: [lowPlain[0].idx] }, reason: 'Sweep Spectral: Purple Seal.' };

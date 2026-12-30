@@ -6,6 +6,8 @@ import type { HandId } from '../src/catalog/initial.js';
 import { parseState } from '../src/state/validation.js';
 import { UTILITY_MODEL_V2_1_BT } from '../src/advisor/models/utility-v2.1-bt.js';
 import { resolvePhaseAConfig } from '../src/advisor/shadow22/contract.js';
+import { generateShopCandidates } from '../src/advisor/candidate-generator.js';
+import { extractStrategicFeatures } from '../src/advisor/strategic-features.js';
 import { assessShopShadow } from '../src/advisor/utility-policy.js';
 import type { CurrentShopOffer, Fact, GameStateV02, JokerInstance } from '../src/state/model.js';
 
@@ -279,4 +281,106 @@ test('Bloque 2B (reroll suave): en A6 con $54 y tope $50 (Seed Money) no colapsa
   });
   const rerollEarly = resA2Early.ranked.find(r => r.candidate.action.kind === 'reroll')!;
   assert.equal(rerollEarly.features.values.rerollOverCapValue, 0, 'En A2 con $24 bajo tope $25 no debe abrir reroll.');
+});
+
+test('Exp 6A Lote 2 (EXP6A-BUG-03): bloquea venta standalone de Stencil si cae p50 >10% y excluye c_judgement con Stencil >=2', () => {
+  // (a) #13 E6242SB2 #240: simulated baseQuantiles.p50=71147 -> quantiles.p50=51700 (-27.3%) with flat winRate
+  //     MUST NOT grant the Bloque 2B Stencil standalone-sell exemption (isStandaloneSell stays 1).
+  const e6State = makeShopState({
+    ante: 8,
+    money: 43,
+    nextBlindTarget: 75000,
+    bossTarget: 100000,
+    jokers: [
+      makeJoker('bull', { instanceId: 'j-bull', sell: 3 }),
+      makeJoker('mystic_summit', { instanceId: 'j-mystic', sell: 2 }),
+      makeJoker('stencil', { instanceId: 'j-stencil', sell: 4 }),
+      makeJoker('card_sharp', { instanceId: 'j-cs', sell: 3 }),
+    ],
+    handLevels: { pair: 6 },
+    handCounts: { pair: 24 },
+  });
+  const sellMysticCand = generateShopCandidates(e6State).find(c => c.action.actionId === 'sell_joker:j-mystic');
+  assert.ok(sellMysticCand, 'Debe existir sell_joker:j-mystic');
+  const droppingSim = {
+    baseWinRate: 0.0313,
+    candidateWinRate: 0.0313,
+    candidateSpareHandRate: 0,
+    samples: 32,
+    winCount: 1,
+    quantiles: { p10: 32000, p50: 51700, p90: 61000 },
+    baseQuantiles: { p10: 46132, p50: 71147, p90: 79749 },
+    provenance: 'simulated' as const,
+  };
+  const featDropped = extractStrategicFeatures(e6State, sellMysticCand, {
+    simByActionId: new Map([[sellMysticCand.action.actionId, droppingSim]]),
+    shop2B: true,
+    strictObservedCounters: true,
+  });
+  assert.equal(featDropped.values.isStandaloneSell, 1, 'Si p50 cae -27.3% sin subir winRate, no debe eximir isStandaloneSell.');
+
+  // Contrast: if p50 improves or stays within 90% (no drop), Bloque 2B exemption still applies when deltaLogNext > 0.03.
+  const deadWeightState = makeShopState({
+    ante: 3,
+    money: 15,
+    nextBlindTarget: 2000,
+    bossTarget: 4000,
+    jokers: [
+      makeJoker('stencil', { instanceId: 'j-stencil' }),
+      makeJoker('devious', { instanceId: 'j-devious', sell: 2 }),
+      makeJoker('jolly', { instanceId: 'j-jolly', sell: 2 }),
+    ],
+    handLevels: { two_pair: 2 },
+    handCounts: { two_pair: 8 },
+  });
+  const sellDeviousCand = generateShopCandidates(deadWeightState).find(c => c.action.actionId === 'sell_joker:j-devious')!;
+  const safeSim = {
+    baseWinRate: 0.4,
+    candidateWinRate: 0.55,
+    candidateSpareHandRate: 0.1,
+    samples: 32,
+    winCount: 18,
+    quantiles: { p10: 1800, p50: 3200, p90: 4600 },
+    baseQuantiles: { p10: 1500, p50: 2500, p90: 3800 },
+    provenance: 'simulated' as const,
+  };
+  const featSafe = extractStrategicFeatures(deadWeightState, sellDeviousCand, {
+    simByActionId: new Map([[sellDeviousCand.action.actionId, safeSim]]),
+    shop2B: true,
+    strictObservedCounters: true,
+  });
+  assert.equal(featSafe.values.isStandaloneSell, 0, 'Con p50 seguro y ganancia real, la exención Stencil 2B sigue activa.');
+
+  // (b) Shop c_judgement excluded when ownsStencil && owned.length >= 2, allowed when solo Stencil or no Stencil.
+  const judgeOffer: CurrentShopOffer = {
+    offerId: 'o-judge', kind: 'unsupported', catalogId: 'c_judgement', label: 'Judgement',
+    price: known(3), edition: known('base'), stickers: known([]),
+  };
+  const stencil2Judge = makeShopState({
+    ante: 4, money: 20, cardOffers: [judgeOffer],
+    jokers: [makeJoker('stencil', { instanceId: 'j-s' }), makeJoker('abstract_joker', { instanceId: 'j-a' })],
+  });
+  assert.equal(
+    generateShopCandidates(stencil2Judge).some(c => c.action.actionId === 'buy_use_tarot:o-judge'),
+    false,
+    'Con Stencil y >=2 comodines, no debe ofrecer comprar c_judgement.',
+  );
+  const stencil1Judge = makeShopState({
+    ante: 2, money: 20, cardOffers: [judgeOffer],
+    jokers: [makeJoker('stencil', { instanceId: 'j-s' })],
+  });
+  assert.equal(
+    generateShopCandidates(stencil1Judge).some(c => c.action.actionId === 'buy_use_tarot:o-judge'),
+    true,
+    'Con Stencil solo (1/5), sí puede ofrecer comprar c_judgement.',
+  );
+  const noStencilJudge = makeShopState({
+    ante: 4, money: 20, cardOffers: [judgeOffer],
+    jokers: [makeJoker('joker', { instanceId: 'j-1' }), makeJoker('abstract_joker', { instanceId: 'j-2' })],
+  });
+  assert.equal(
+    generateShopCandidates(noStencilJudge).some(c => c.action.actionId === 'buy_use_tarot:o-judge'),
+    true,
+    'Sin Stencil, sí puede ofrecer comprar c_judgement.',
+  );
 });

@@ -132,6 +132,7 @@ export function planSafeConsumableUse(visible, options = {}) {
   if (!cons.length) return null;
 
   const jokers = visible.jokers?.cards ?? [];
+  const hasActiveStencil = jokers.some(j => !isHidden(j) && !isDebuffed(j) && j?.key === 'j_stencil');
   const hasPerkeo = visible.state === 'SHOP' && jokers.some(j => !isHidden(j) && !isDebuffed(j) && j?.key === 'j_perkeo');
   const hasObservatory = Boolean(visible.used_vouchers && Object.hasOwn(visible.used_vouchers, 'v_observatory'));
   const jokerCount = Math.max(visible.jokers?.count ?? 0, jokers.length);
@@ -181,7 +182,7 @@ export function planSafeConsumableUse(visible, options = {}) {
     }
 
     if (c.key === 'c_judgement') {
-      if (jokerCount < jokerLimit) {
+      if (jokerCount < jokerLimit && !(hasActiveStencil && jokerCount >= 2 && visible.state === 'SELECTING_HAND')) {
         return {
           method: 'use',
           params: { consumable: i },
@@ -216,7 +217,7 @@ export function planSafeConsumableUse(visible, options = {}) {
         || (lastTarotPlanet === 'c_hermit' && (visible.money ?? 0) >= 4)
         || (lastTarotPlanet === 'c_temperance' && jokers.length >= 1)
         || ((lastTarotPlanet === 'c_emperor' || lastTarotPlanet === 'c_high_priestess') && consCount < consLimit)
-        || (lastTarotPlanet === 'c_judgement' && jokerCount < jokerLimit)
+        || (lastTarotPlanet === 'c_judgement' && jokerCount < jokerLimit && !(hasActiveStencil && jokerCount >= 2 && visible.state === 'SELECTING_HAND'))
         || (lastTarotPlanet === 'c_wheel_of_fortune' && jokers.some(hasNoEdition));
       if (canCopySafely) {
         return {
