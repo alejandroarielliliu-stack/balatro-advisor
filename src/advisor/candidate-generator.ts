@@ -26,10 +26,11 @@ import {
 
 const value=<T>(fact:Fact<T>|undefined):T|undefined=>fact?.status==='known'?fact.value:undefined;
 const PLAYING_CARD_CODE=/^[SHDC]_(?:[2-9]|10|[JQKA]|T)$/;
-const INSTANT_TAROTS=new Set([
- 'c_fool','c_high_priestess','c_emperor','c_hermit',
+export const SHOP_INSTANT_TAROTS:ReadonlySet<string>=new Set([
+ 'c_high_priestess','c_emperor','c_hermit',
  'c_wheel_of_fortune','c_temperance','c_judgement',
 ]);
+const INSTANT_TAROTS=SHOP_INSTANT_TAROTS;
 const REVEAL_TAROTS=new Set(['c_emperor','c_high_priestess','c_judgement','c_wheel_of_fortune']);
 const ALLOWED_SHOP_EDITIONS=new Set(['base','foil','holographic','polychrome','negative']);
 const ALLOWED_SHOP_STICKERS=new Set(['eternal','perishable','rental']);
@@ -638,14 +639,9 @@ export function generateShopCandidates(
    continue;
   }
 
-  // Instant usable Tarots (Hermit, Temperance, Emperor, High Priestess, Judgement, Wheel, Fool).
+  // Instant usable Tarots (Hermit, Temperance, Emperor, High Priestess, Judgement, Wheel).
   if(INSTANT_TAROTS.has(offer.catalogId)){
    if((offer.catalogId==='c_emperor'||offer.catalogId==='c_high_priestess')&&!hasConsRoom)continue;
-   if(offer.catalogId==='c_fool'){
-    const priorTarots=value(ctx?.tarotsUsed)??0;
-    const priorPlanets=value(ctx?.planetsUsed)?.length??0;
-    if(!hasConsRoom||(priorTarots===0&&priorPlanets===0))continue;
-   }
    if(offer.catalogId==='c_judgement'&&!hasSlot)continue;
    if(offer.catalogId==='c_wheel_of_fortune'&&owned.length===0)continue;
    let netCashGain=-price;

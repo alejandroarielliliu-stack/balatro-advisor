@@ -34,7 +34,7 @@ export const initialTracker = runId => ({
   runId, revision: 0, lastCleared: null, activeBlind: null,
   knownDeckUnmodified: true, deckCards: null, deckTrackingMode: 'unmodified_standard', deckSeq: 0,
   skips: 0, pendingTags: [], handsPlayed: 0, unusedDiscards: 0,
-  tarotsUsed: 0, planetsUsed: [],
+  tarotsUsed: 0, planetsUsed: [], lastTarotPlanet: null,
 });
 
 function selectedItem(area, index) {
@@ -69,8 +69,13 @@ export function advanceTracker(previous, visible, decision) {
     : method === 'buy' && params.use === true ? selectedItem(visible.shop,params.card)
     : undefined;
   if (consumed) {
-    if (consumed.set === 'PLANET') next.planetsUsed.push(consumed.key);
-    else if (consumed.set === 'TAROT') next.tarotsUsed++;
+    if (consumed.set === 'PLANET') {
+      next.planetsUsed.push(consumed.key);
+      next.lastTarotPlanet = consumed.key;
+    } else if (consumed.set === 'TAROT') {
+      next.tarotsUsed++;
+      next.lastTarotPlanet = consumed.key;
+    }
   }
   advanceDeckState(next, visible, decision);
   return next;

@@ -1,5 +1,5 @@
 /** Deterministic, H1-strict consumable planner for Tier-0 live-policy sweeps.
- * Never inspects hidden cards/jokers and never auto-uses The Fool (`c_fool`). */
+ * Never inspects hidden cards/jokers and only uses The Fool (`c_fool`) when `lastTarotPlanet` is explicitly observed and safe. */
 
 const RANK_SCORE = {
   '2': 2, '3': 3, '4': 4, '5': 5, '6': 6, '7': 7, '8': 8, '9': 9,
@@ -57,11 +57,16 @@ function activeBossName(visible) {
   return active?.type === 'BOSS' ? String(active.name ?? '') : '';
 }
 
+const SAFE_FOOL_PLANET_KEYS = new Set([
+  'c_pluto', 'c_mercury', 'c_uranus', 'c_venus', 'c_saturn', 'c_jupiter',
+  'c_earth', 'c_mars', 'c_neptune', 'c_planet_x', 'c_ceres', 'c_eris',
+]);
+
 /** Plan a single risk-free non-targeted consumable use in SHOP or SELECTING_HAND.
  * Includes Planets, Hermit, Temperance, plus Wheel of Fortune (if a visible editionless joker exists),
- * Judgement (if a joker slot is free), and High Priestess / Emperor (if a consumable slot is free).
- * Explicitly excludes The Fool (`c_fool`). */
-export function planSafeConsumableUse(visible) {
+ * Judgement (if a joker slot is free), High Priestess / Emperor (if a consumable slot is free),
+ * and The Fool (`c_fool`) ONLY when `options.lastTarotPlanet` is explicitly observed and safe. */
+export function planSafeConsumableUse(visible, options = {}) {
   if (!['SHOP', 'SELECTING_HAND'].includes(visible?.state)) return null;
   const cons = visible.consumables?.cards ?? [];
   if (!cons.length) return null;
@@ -132,6 +137,32 @@ export function planSafeConsumableUse(visible) {
           method: 'use',
           params: { consumable: i },
           reason: `Uso seguro de ${c.label || c.key} (hueco de consumible libre: ${consCount}/${consLimit}).`,
+        };
+      }
+    }
+  }
+
+  // 3. The Fool (`c_fool`): strict H1 — only use when `options.lastTarotPlanet` was explicitly observed,
+  // is not `'c_fool'` (Balatro 1.0.1o rejects consecutive Fools), respects Perkeo, and copies a verified safe card.
+  // Note: using `c_fool` from the consumables tray replaces itself in-place, so it is legal even at 2/2 full tray.
+  const lastTarotPlanet = typeof options?.lastTarotPlanet === 'string' && options.lastTarotPlanet
+    ? options.lastTarotPlanet
+    : null;
+  if (lastTarotPlanet && lastTarotPlanet !== 'c_fool' && !keepForPerkeo) {
+    const foolIdx = cons.findIndex(c => c && !isHidden(c) && c.key === 'c_fool');
+    if (foolIdx >= 0) {
+      const canCopySafely =
+        SAFE_FOOL_PLANET_KEYS.has(lastTarotPlanet)
+        || (lastTarotPlanet === 'c_hermit' && (visible.money ?? 0) >= 4)
+        || (lastTarotPlanet === 'c_temperance' && jokers.length >= 1)
+        || ((lastTarotPlanet === 'c_emperor' || lastTarotPlanet === 'c_high_priestess') && consCount < consLimit)
+        || (lastTarotPlanet === 'c_judgement' && jokerCount < jokerLimit)
+        || (lastTarotPlanet === 'c_wheel_of_fortune' && jokers.some(hasNoEdition));
+      if (canCopySafely) {
+        return {
+          method: 'use',
+          params: { consumable: foolIdx },
+          reason: `Uso seguro de The Fool (copia ${lastTarotPlanet} observado).`,
         };
       }
     }

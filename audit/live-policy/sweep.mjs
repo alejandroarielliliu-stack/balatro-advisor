@@ -1614,7 +1614,7 @@ export async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stak
         roundConsUses = 0;
       }
       if (roundConsUses < 6) {
-        const safeUse = planSafeConsumableUse(vis);
+        const safeUse = planSafeConsumableUse(vis, { lastTarotPlanet: tracker.lastTarotPlanet });
         if (safeUse) {
           roundConsUses++;
           await execStep(safeUse, 'consumable_tool');
@@ -1679,7 +1679,7 @@ export async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stak
     if (vis.state === 'SHOP') {
       // First auto-use risk-free owned consumables (respecting Perkeo/Observatory) and clean stuck expendable tarots.
       if (shopConsUses < 8) {
-        const safeUse = planSafeConsumableUse(vis) ?? planShopConsumableCleanup(vis, { bridgeSupportsConsumableSell: true });
+        const safeUse = planSafeConsumableUse(vis, { lastTarotPlanet: tracker.lastTarotPlanet }) ?? planShopConsumableCleanup(vis, { bridgeSupportsConsumableSell: true });
         if (safeUse) {
           shopConsUses++;
           await execStep(safeUse, 'consumable_tool');
