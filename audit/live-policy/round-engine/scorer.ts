@@ -656,9 +656,24 @@ function computeVisibleFallbackStages(
   const duskCount = input.handsLeft === 1 ? countEffect('dusk') : 0;
   const mimeCount = countEffect('mime');
   const baseballCount = countEffect('baseball');
-  const hasVampire = countEffect('vampire') > 0;
 
-  // 1. Played scoring cards + per-card triggers (Vampire strips enhancements from non-debuffed scoring cards before scoring).
+  // 1. Played scoring cards + per-card triggers (Midas Mask & Vampire mutate non-debuffed scoring cards left-to-right before scoring).
+  const resolvePreScoringEnhancement = (rawCard: CardSpec): { enh: Enhancement; strippedCount: number } => {
+    let enh: Enhancement = rawCard.enhancement ?? 'none';
+    const face = isFaceCard(rawCard, hasPareidolia);
+    let strippedCount = 0;
+    for (const slot of effectiveSlots) {
+      if (slot.debuffed || !slot.effect) continue;
+      const k = slot.effect.catalogId;
+      if (k === 'midas_mask' && face) {
+        enh = 'gold';
+      } else if (k === 'vampire' && enh !== 'none') {
+        enh = 'none';
+        strippedCount++;
+      }
+    }
+    return { enh, strippedCount };
+  };
   let firstFaceIndex: number | null = null;
   let vampireStrippedCount = 0;
   let hasRandomScoring = [...activeIds].some(id => RANDOM_FLOOR_JOKER_IDS.has(id));
@@ -668,9 +683,9 @@ function computeVisibleFallbackStages(
     const hc = input.hand[idx];
     if (!hc || hc.visibility !== 'visible' || hc.debuffed) continue;
     const rawCard = hc.card;
-    const strippedByVampire = hasVampire && rawCard.enhancement !== null && rawCard.enhancement !== 'none';
-    if (strippedByVampire) vampireStrippedCount++;
-    const card: CardSpec = strippedByVampire ? { ...rawCard, enhancement: 'none' } : rawCard;
+    const { enh, strippedCount } = resolvePreScoringEnhancement(rawCard);
+    vampireStrippedCount += strippedCount;
+    const card: CardSpec = enh === (rawCard.enhancement ?? 'none') ? rawCard : { ...rawCard, enhancement: enh };
     if (card.enhancement === 'lucky') hasRandomScoring = true;
     const face = isFaceCard(card, hasPareidolia);
     if (face && firstFaceIndex === null) firstFaceIndex = idx;
@@ -764,8 +779,8 @@ function computeVisibleFallbackStages(
     const hc = input.hand[idx];
     if (!hc || hc.visibility !== 'visible' || hc.debuffed) continue;
     const rawCard = hc.card;
-    const strippedByVampire = hasVampire && rawCard.enhancement !== null && rawCard.enhancement !== 'none';
-    const card: CardSpec = strippedByVampire ? { ...rawCard, enhancement: 'none' } : rawCard;
+    const { enh } = resolvePreScoringEnhancement(rawCard);
+    const card: CardSpec = enh === (rawCard.enhancement ?? 'none') ? rawCard : { ...rawCard, enhancement: enh };
     if (isFaceCard(card, hasPareidolia)) scoringFaces = true;
     if (card.enhancement === 'stone') continue;
     if (card.enhancement === 'wild') hasWildScoring = true;
@@ -1125,6 +1140,28 @@ export function createRoundScorer(
   const hackCount = countRetrig('hack');
   const seltzerCount = countRetrig('selzer');
   const duskCount = input.handsLeft === 1 ? countRetrig('dusk') : 0;
+  const hasMidasMask = input.jokers.some(j => j !== null && !j.debuffed && j.catalogId === 'midas_mask');
+  const hasVampireInLineup = input.jokers.some(j => j !== null && !j.debuffed && j.catalogId === 'vampire');
+  // EXP6A-BUG-02: Midas Mask overwrites non-debuffed scoring face-card enhancements to Gold in `before` phase
+  // (removing Glass x2). Run AFTER compileCards() and BEFORE simulate(); bail to visible-fallback with Vampire.
+  const applyMidasMaskPreScoring = (tuples: number[][], origIndices: readonly number[], modelRef: EfhiiiHandRuntime): boolean => {
+    if (!hasMidasMask) return true;
+    for (let p = 0; p < tuples.length; p++) {
+      const tup = tuples[p];
+      const origIdx = origIndices[p];
+      if (!tup || origIdx === undefined) continue;
+      if (tup[3] !== EFHIII_ENHANCEMENTS.stone && !modelRef.involvedCards.includes(tup)) continue;
+      const hc = input.hand[origIdx];
+      if (!hc || hc.visibility !== 'visible' || hc.debuffed) continue;
+      const c = hc.card;
+      const enh = c.enhancement ?? 'none';
+      if (isFaceCard(c, hasPareidolia) && enh !== 'none' && enh !== 'gold') {
+        if (hasVampireInLineup) return false;
+        tup[3] = EFHIII_ENHANCEMENTS.gold;
+      }
+    }
+    return true;
+  };
 
   if (isFlint) {
     limitations.push('El Pedernal usa el evaluador visible por discrepancia conocida de redondeo en efhiii.');
@@ -1282,9 +1319,10 @@ export function createRoundScorer(
         model.cards = playedTuples;
         model.cardsInHand = heldTuples;
         model.compileCards();
+        const midasOk = applyMidasMaskPreScoring(playedTuples, indices, model);
 
         const cat = EFHIII_CATEGORIES[model.typeOfHand];
-        if (cat) {
+        if (cat && midasOk) {
           handId = cat;
           const sc: number[] = [];
           let goldSealMoney = 0;
@@ -1315,20 +1353,25 @@ export function createRoundScorer(
           const oxTriggered = oxTarget !== null && handId === oxTarget;
           const effectivePreDelta = oxTriggered ? -input.money : preDelta;
 
+          let adjMidasOk = true;
           if (cashSensitive && (effectivePreDelta !== preDelta || goldSealMoney > 0)) {
             const adj = getDeltaModel(effectivePreDelta + goldSealMoney);
             if (adj) {
               model = adj;
+              const adjPlayed = indices.map(i => preEncodedTuples[i]!.slice());
               model.actualCardsInHand = [];
-              model.cards = indices.map(i => preEncodedTuples[i]!.slice());
+              model.cards = adjPlayed;
               model.cardsInHand = heldVisibleIndices.map(i => preEncodedTuples[i]!.slice());
               model.compileCards();
+              adjMidasOk = applyMidasMaskPreScoring(adjPlayed, indices, model);
             }
           }
 
           allowed = isHandCategoryAllowed(input, handId)
             && !(input.blind.bossId === 'the_psychic' && indices.length !== 5);
-          if (!allowed) {
+          if (!adjMidasOk) {
+            // Fall through to visible-fallback below.
+          } else if (!allowed) {
             chips = 0;
             mult = 0;
             score = 0;

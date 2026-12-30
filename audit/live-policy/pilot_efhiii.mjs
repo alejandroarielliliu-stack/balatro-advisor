@@ -415,6 +415,27 @@ export function createPilotEfhiiiEvaluator(visible, { boss = '', mouthLock = nul
   })();
   const hasOops = activeKeys.has('j_oops');
   const hasPareidolia = activeKeys.has('j_pareidolia');
+  const hasMidasMask = activeKeys.has('j_midas_mask');
+  const hasVampire = activeKeys.has('j_vampire');
+  // EXP6A-BUG-02: In Balatro 1.0.1o-FULL, Midas Mask converts non-debuffed scoring face cards to Gold
+  // in the `before` phase (stripping prior enhancements like Glass x2). Run AFTER compileCards() so
+  // hand classification keeps original Wild/Stone identities, and BEFORE simulate(). Bail to scorer.ts
+  // when combined with Vampire so left-to-right joker order is resolved cleanly.
+  const applyMidasMaskPreScoring = (tuples, cards, modelRef) => {
+    if (!hasMidasMask) return true;
+    for (let i = 0; i < tuples.length; i++) {
+      const tuple = tuples[i];
+      if (tuple[3] !== ENHANCEMENTS.stone && !modelRef.involvedCards.includes(tuple)) continue;
+      const card = cards[i];
+      if (!card || card.debuff) continue;
+      const isFace = hasPareidolia || (card.enhancement !== 'stone' && (card.rank === 'J' || card.rank === 'Q' || card.rank === 'K'));
+      if (isFace && card.enhancement !== 'none' && card.enhancement !== 'gold') {
+        if (hasVampire) return false;
+        tuple[3] = ENHANCEMENTS.gold;
+      }
+    }
+    return true;
+  };
   const countActiveKey = (...keys) => rawJokers.filter(j => !isJokerDebuffed(j) && keys.includes(j.key)).length;
   const chadCount = countActiveKey('j_hanging_chad');
   const sockCount = countActiveKey('j_sock_and_buskin');
@@ -497,6 +518,7 @@ export function createPilotEfhiiiEvaluator(visible, { boss = '', mouthLock = nul
       model.cards = playedTuples;
       model.cardsInHand = heldTuples;
       model.compileCards();
+      if (!applyMidasMaskPreScoring(playedTuples, selected, model)) return null;
 
       const handId = CATEGORIES[model.typeOfHand];
       if (!handId) return null;
@@ -538,6 +560,7 @@ export function createPilotEfhiiiEvaluator(visible, { boss = '', mouthLock = nul
           model.cards = freshPlayed;
           model.cardsInHand = freshHeld;
           model.compileCards();
+          if (!applyMidasMaskPreScoring(freshPlayed, selected, model)) return null;
         }
       }
 

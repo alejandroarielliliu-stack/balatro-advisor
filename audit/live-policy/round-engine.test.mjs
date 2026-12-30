@@ -10,6 +10,7 @@ import { buildRoundInput } from './round-adapter.mjs';
 import { createRoundBeliefTracker } from './round-belief.mjs';
 import { recommendRoundAction, recommendRoundActionWithTelemetry } from './round-engine/recommend.ts';
 import { enumerateLegalVisibleSelections } from './round-engine/legal-actions.ts';
+import { createRoundScorer } from './round-engine/scorer.ts';
 import { validateRoundInput } from './round-engine/contract.ts';
 import { HAND_BASES } from '../../dist/src/catalog/initial.js';
 import { HAND_LEVEL_DELTAS } from '../../dist/src/rules/random-jokers.js';
@@ -1384,4 +1385,225 @@ test('Lote 4 (LOG-01 The Ox + LOG-02 Ride the Bus): preserva banca en FR26CXUS #
   const chGuar = chooseHand(visGuar, null);
   assert.equal(chGuar.method, 'play', 'Level 1 guaranteedFinish: debe cerrar la ciega.');
   assert.equal(chGuar.best?.hand, 'flush', 'Level 1 guaranteedFinish: debe preferir Flush (no-Ox) sobre Pair (Ox).');
+});
+
+test('Exp 6A Lote 1 (EXP6A-BUG-01 + EXP6A-BUG-02): descarte desesperado H:1 exact letal y Midas Mask pre-scoring Glass->Gold', () => {
+  // 1) #20 H226C9EB #175 — The Needle, H:1 D:3, Straight exact 19,949 < 20,000 (51 pts corto) con Ramen + Green Joker.
+  const visNeedle = mkVisState({
+    boss: 'The Needle',
+    ante: 6,
+    target: 20000,
+    chips: 0,
+    money: 39,
+    handsLeft: 1,
+    handsPlayed: 0,
+    discardsLeft: 3,
+    discardsUsed: 0,
+    hands: makeAllHands({
+      straight: { level: 3, played: 12, chips: 90, mult: 10 },
+      flush: { level: 2, played: 5, chips: 50, mult: 6 },
+      pair: { level: 2, played: 8, chips: 25, mult: 3 },
+      high_card: { level: 1, played: 4, chips: 5, mult: 1 },
+    }),
+    jokers: [
+      { id: 1, key: 'j_fibonacci', state: [], modifier: {}, cost: { sell: 4 }, value: { effect: 'Each played Ace, 2, 3, 5, or 8 gives +8 Mult when scored' } },
+      { id: 2, key: 'j_green_joker', state: [], modifier: {}, cost: { sell: 2 }, value: { effect: '+1 Mult per hand played, -1 Mult per discard (Currently +12 Mult)' } },
+      { id: 3, key: 'j_ramen', state: [], modifier: {}, cost: { sell: 3 }, value: { effect: 'X1.71 Mult, loses X0.01 Mult per card discarded' } },
+      { id: 4, key: 'j_hologram', state: [], modifier: {}, cost: { sell: 4 }, value: { effect: 'This Joker gains X0.25 Mult every time a playing card is added to your deck (Currently X1.5 Mult)' } },
+      { id: 5, key: 'j_card_sharp', state: [], modifier: {}, cost: { sell: 3 }, value: { effect: 'X3 Mult if played poker hand has already been played this round' } },
+    ],
+    hand: [
+      mkVisCard('A', 'H', { id: 10 }),
+      mkVisCard('K', 'S', { id: 11 }),
+      mkVisCard('K', 'C', { id: 12, enh: 'GLASS' }),
+      mkVisCard('10', 'C', { id: 13 }),
+      mkVisCard('5', 'C', { id: 14 }),
+      mkVisCard('4', 'D', { id: 15 }),
+      mkVisCard('3', 'S', { id: 16 }),
+      mkVisCard('2', 'D', { id: 17 }),
+    ],
+  });
+  const chNeedle = chooseHand(visNeedle, null);
+  assert.equal(chNeedle.method, 'discard', 'H226C9EB #175: con H:1, D:3 y exact < need, debe descartar en vez de aceptar GAME_OVER.');
+  assert.notEqual(chNeedle.decision.primaryReason.reasonCode, 'PRESERVE_DISCARD_RESOURCE');
+
+  // 2) #03 FR26DF9W #138 — The Plant, H:1 D:1, need=3,172, best exact < need con sello azul (permanentLossRank=5).
+  const visPlant = mkVisState({
+    boss: 'The Plant',
+    ante: 5,
+    target: 22000,
+    chips: 18828,
+    money: 6,
+    handsLeft: 1,
+    handsPlayed: 4,
+    discardsLeft: 1,
+    discardsUsed: 3,
+    hands: makeAllHands({
+      high_card: { level: 2, played: 10, chips: 15, mult: 2 },
+      pair: { level: 2, played: 8, chips: 25, mult: 3 },
+      flush: { level: 3, played: 6, chips: 65, mult: 8 },
+    }),
+    jokers: [
+      { id: 1, key: 'j_odd_todd', state: [], modifier: {}, cost: { sell: 2 }, value: { effect: 'Played cards with odd rank give +31 Chips when scored' } },
+      { id: 2, key: 'j_even_steven', state: [], modifier: {}, cost: { sell: 2 }, value: { effect: 'Played cards with even rank give +4 Mult when scored' } },
+      { id: 3, key: 'j_raised_fist', state: [], modifier: {}, cost: { sell: 2 }, value: { effect: 'Adds double the rank of lowest ranked card held in hand to Mult' } },
+      { id: 4, key: 'j_gluttenous_joker', state: [], modifier: {}, cost: { sell: 2 }, value: { effect: 'Played cards with Club suit give +3 Mult when scored' } },
+      { id: 5, key: 'j_ancient', state: [], modifier: {}, cost: { sell: 4 }, value: { effect: 'Each played card with Clubs gives X1.5 Mult when scored, suit changes at end of round' } },
+    ],
+    hand: [
+      mkVisCard('A', 'D', { id: 20 }),
+      { ...mkVisCard('K', 'H', { id: 21, enh: 'GOLD', seal: 'GOLD' }), state: { debuff: true } },
+      { ...mkVisCard('Q', 'H', { id: 22 }), state: { debuff: true } },
+      { ...mkVisCard('J', 'H', { id: 23 }), state: { debuff: true } },
+      mkVisCard('10', 'D', { id: 24 }),
+      mkVisCard('7', 'S', { id: 25 }),
+      mkVisCard('6', 'C', { id: 26 }),
+      mkVisCard('2', 'D', { id: 27, seal: 'BLUE' }),
+    ],
+  });
+  const chPlant = chooseHand(visPlant, null);
+  assert.equal(chPlant.method, 'discard', 'FR26DF9W #138: con H:1, D:1 y exact < need, debe descartar aunque haya 2D[BLUE].');
+  assert.notEqual(chPlant.decision.primaryReason.reasonCode, 'PRESERVE_DISCARD_RESOURCE');
+
+  // 3) #31 H2264XED #188 — The Eye, j_midas_mask[NEG] + S_J[GLASS] -> 233 * 66 = 15,378 (no 16,543).
+  const visMidas = mkVisState({
+    boss: 'The Eye',
+    ante: 7,
+    target: 70000,
+    chips: 0,
+    money: 18,
+    handsLeft: 6,
+    handsPlayed: 0,
+    discardsLeft: 3,
+    discardsUsed: 0,
+    deckCardsLeft: 44,
+    hands: makeAllHands({
+      high_card: { level: 5, played: 38, chips: 45, mult: 5 },
+    }),
+    jokers: [
+      { id: 1, key: 'j_blue_joker', state: [], modifier: {}, cost: { sell: 2 }, value: { effect: '+2 Chips for each remaining card in deck (Currently +88 Chips)' } },
+      { id: 2, key: 'j_midas_mask', state: [], modifier: { edition: 'NEGATIVE' }, cost: { sell: 6 }, value: { effect: 'Midas Mask' } },
+      { id: 3, key: 'j_banner', state: [], modifier: {}, cost: { sell: 2 }, value: { effect: '+30 Chips for each remaining discard' } },
+      { id: 4, key: 'j_green_joker', state: [], modifier: {}, cost: { sell: 2 }, value: { effect: '+1 Mult per hand played, -1 Mult per discard (Currently +21 Mult)' } },
+      { id: 5, key: 'j_supernova', state: [], modifier: {}, cost: { sell: 2 }, value: { effect: 'Adds the number of times poker hand has been played this run to Mult' } },
+      { id: 6, key: 'j_blackboard', state: [], modifier: {}, cost: { sell: 3 }, value: { effect: 'X3 Mult if all cards held in hand are Spades or Clubs' } },
+    ],
+    hand: [
+      mkVisCard('J', 'S', { id: 30, enh: 'GLASS' }),
+      mkVisCard('J', 'D', { id: 31, enh: 'GOLD' }),
+      mkVisCard('8', 'H', { id: 32 }),
+      mkVisCard('7', 'C', { id: 33 }),
+      mkVisCard('7', 'D', { id: 34, seal: 'PURPLE' }),
+      mkVisCard('6', 'D', { id: 35 }),
+      mkVisCard('5', 'H', { id: 36 }),
+      mkVisCard('2', 'H', { id: 37 }),
+    ],
+  });
+  const chMidas = chooseHand(visMidas, null);
+  const midasInput = buildRoundInput(visMidas, null);
+  const midasScorer = createRoundScorer(midasInput);
+  const jsRow = midasScorer.evaluateSelection([0]);
+  assert.equal(jsRow.score, 15378, 'H2264XED #188 (efhiii): Midas Mask debe convertir JS[GLASS] a GOLD antes de puntuar (233*66=15378).');
+  assert.equal(jsRow.engine, 'efhiii');
+  assert.equal(chMidas.method, 'play');
+
+  // 3b) Fallback scorer (The Flint fuerza visible-fallback): Midas+Glass quita Glass x2, y orden Midas->Vampire vs Vampire->Midas.
+  const makeFallbackMidasVamp = jokerOrder => {
+    const vis = mkVisState({
+      boss: 'The Flint',
+      ante: 4,
+      target: 10000,
+      handsLeft: 4,
+      discardsLeft: 3,
+      hands: makeAllHands({ high_card: { level: 1, played: 0, chips: 5, mult: 1 } }),
+      jokers: jokerOrder,
+      hand: [mkVisCard('J', 'S', { id: 40, enh: 'GLASS' })],
+    });
+    return createRoundScorer(buildRoundInput(vis, null)).evaluateSelection([0]);
+  };
+  const midasOnly = makeFallbackMidasVamp([
+    { id: 1, key: 'j_midas_mask', state: [], modifier: {}, cost: { sell: 3 }, value: { effect: 'Midas Mask' } },
+  ]);
+  const midasThenVamp = makeFallbackMidasVamp([
+    { id: 1, key: 'j_midas_mask', state: [], modifier: {}, cost: { sell: 3 }, value: { effect: 'Midas Mask' } },
+    { id: 2, key: 'j_vampire', state: [], modifier: {}, cost: { sell: 4 }, value: { effect: 'Currently X1 Mult' } },
+  ]);
+  const vampThenMidas = makeFallbackMidasVamp([
+    { id: 2, key: 'j_vampire', state: [], modifier: {}, cost: { sell: 4 }, value: { effect: 'Currently X1 Mult' } },
+    { id: 1, key: 'j_midas_mask', state: [], modifier: {}, cost: { sell: 3 }, value: { effect: 'Midas Mask' } },
+  ]);
+  assert.equal(midasOnly.engine, 'visible-fallback');
+  // The Flint halves High Card L1 (5->3 chips, 1->1 mult); JS=+10 chips -> 13 chips. Without Glass x2, mult=1 -> score=13 (not 26).
+  assert.equal(midasOnly.score, 13, 'Fallback Midas Mask debe quitar Glass x2 en JS[GLASS].');
+  // Midas->Vampire converts JS[GLASS]->GOLD then Vampire strips GOLD (+0.1x => 1.1x): floor(13 * 1.1) = 14.
+  assert.equal(midasThenVamp.score, 14, 'Fallback Midas->Vampire debe dar +0.1x al consumir GOLD.');
+  // Vampire->Midas strips GLASS (+0.1x => 1.1x) then Midas converts to GOLD: floor(13 * 1.1) = 14.
+  assert.equal(vampThenMidas.score, 14, 'Fallback Vampire->Midas debe dar +0.1x al consumir GLASS.');
+  // Verify pure plain Jack (no prior enhancement): Midas->Vampire gains +0.1x (14), Vampire->Midas gains 0 (13).
+  const plainMidasVamp = order => {
+    const vis = mkVisState({
+      boss: 'The Flint',
+      ante: 4,
+      target: 10000,
+      handsLeft: 4,
+      discardsLeft: 3,
+      hands: makeAllHands({ high_card: { level: 1, played: 0, chips: 5, mult: 1 } }),
+      jokers: order,
+      hand: [mkVisCard('J', 'S', { id: 41 })],
+    });
+    return createRoundScorer(buildRoundInput(vis, null)).evaluateSelection([0]).score;
+  };
+  assert.equal(plainMidasVamp([
+    { id: 1, key: 'j_midas_mask', state: [], modifier: {}, cost: { sell: 3 }, value: { effect: 'Midas Mask' } },
+    { id: 2, key: 'j_vampire', state: [], modifier: {}, cost: { sell: 4 }, value: { effect: 'Currently X1 Mult' } },
+  ]), 14, 'Fallback Midas->Vampire sobre JS plana debe convertir a GOLD y alimentar Vampire (+0.1x).');
+  assert.equal(plainMidasVamp([
+    { id: 2, key: 'j_vampire', state: [], modifier: {}, cost: { sell: 4 }, value: { effect: 'Currently X1 Mult' } },
+    { id: 1, key: 'j_midas_mask', state: [], modifier: {}, cost: { sell: 3 }, value: { effect: 'Midas Mask' } },
+  ]), 13, 'Fallback Vampire->Midas sobre JS plana no debe alimentar Vampire antes de Midas.');
+
+  // 4) Anti-regresion: H:1 exact >= scoreRemaining sigue cerrando inmediatamente como GUARANTEED_FINISH.
+  const visWin = mkVisState({
+    boss: 'The Needle',
+    ante: 2,
+    target: 500,
+    chips: 0,
+    handsLeft: 1,
+    discardsLeft: 3,
+    hands: makeAllHands({ pair: { level: 3, played: 5, chips: 40, mult: 4 } }),
+    jokers: [
+      { id: 1, key: 'j_ramen', state: [], modifier: {}, cost: { sell: 3 }, value: { effect: 'X2 Mult, loses X0.01 Mult per card discarded' } },
+      { id: 2, key: 'j_joker', state: [], modifier: {}, cost: { sell: 1 }, value: { effect: '+10 Mult' } },
+    ],
+    hand: [
+      mkVisCard('K', 'S', { id: 50 }),
+      mkVisCard('K', 'H', { id: 51 }),
+      mkVisCard('5', 'C', { id: 52 }),
+      mkVisCard('3', 'D', { id: 53 }),
+      mkVisCard('2', 'S', { id: 54 }),
+    ],
+  });
+  const chWin = chooseHand(visWin, null);
+  assert.equal(chWin.method, 'play');
+  assert.equal(chWin.decision.primaryReason.reasonCode, 'GUARANTEED_FINISH');
+
+  // 4b) Anti-regresion: H:2 con Ramen y brecha pequena bajo cuota sigue preservando descartes (no cambia turnos H>=2).
+  const visH2 = mkVisState({
+    target: 2200,
+    chips: 0,
+    handsLeft: 2, // pace = 1100 (Two Pair L5 = (100+28)*6*1.40 = 1075 -> tiny 25-pt gap, mirrors ramenTight)
+    discardsLeft: 2,
+    hands: makeAllHands({ two_pair: { level: 5 } }),
+    jokers: [
+      { id: 20, key: 'j_ramen', value: { effect: 'X1.40 Mult, loses X0.01 Mult per card discarded' }, modifier: {}, state: {}, cost: { sell: 3 } },
+    ],
+    hand: [
+      mkVisCard('8', 'S', { id: 60 }), mkVisCard('8', 'H', { id: 61 }),
+      mkVisCard('6', 'D', { id: 62 }), mkVisCard('6', 'C', { id: 63 }),
+      mkVisCard('4', 'S', { id: 64 }), mkVisCard('3', 'H', { id: 65 }),
+      mkVisCard('2', 'D', { id: 66 }), mkVisCard('2', 'C', { id: 67 }),
+    ],
+  });
+  const chH2 = chooseHand(visH2, null);
+  assert.equal(chH2.method, 'play', 'H:2 con Ramen y brecha controlada no debe verse afectado por EXP6A-BUG-01.');
 });

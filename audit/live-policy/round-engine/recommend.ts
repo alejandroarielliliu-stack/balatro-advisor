@@ -1272,6 +1272,11 @@ function selectSafeFarmingDiscard(
   const bestCand = stageC.bestCandidate;
 
   const isLastHand = valid.handsLeft === 1;
+  // EXP6A-BUG-01: On a confirmed `exact` losing last hand (`H === 1`, `score < scoreRemaining`),
+  // playing guarantees 100% GAME_OVER, so preserving permanent scalers (Ramen/Green/Blue) or
+  // special cards for a non-existent next round has zero value. Keep `estimate` hands guarded
+  // (e.g. Amber Acorn in BUG-05) so uncertain hands never trigger suicidal discards.
+  const exactLethalLoss = isLastHand && chosen.scoreKind === 'exact' && chosen.score < scoreRemaining;
   // BUG-05: Never discard to destroy permanent scalers (Ramen, Green Joker, Blue Joker) when
   // discarding drops preservedScore AND no reachable standard hand type can even beat `chosen.score`.
   const effectiveChosenScore = oxDiscardProtect ? (bestNonOxPlay?.score ?? 0) : chosen.score;
@@ -1282,7 +1287,8 @@ function selectSafeFarmingDiscard(
   const maxReachableTargetScore = bestCand
     ? Math.max(...reachableTargetHands.map(h => estimateTargetHandScore(valid, h)))
     : 0;
-  const destructiveDominatedDiscard = bestCand !== null
+  const destructiveDominatedDiscard = !exactLethalLoss
+    && bestCand !== null
     && bestCand.delta.permanentLossRank > 0
     && bestCand.preservedScore < effectiveChosenScore
     && maxReachableTargetScore <= effectiveChosenScore;
@@ -1293,7 +1299,8 @@ function selectSafeFarmingDiscard(
     && !isFragileMouthHighCard
     && !destructiveDominatedDiscard
     && (
-      bestCand.delta.permanentLossRank === 0
+      exactLethalLoss
+      || bestCand.delta.permanentLossRank === 0
       || maxReachableTargetScore >= scoreRemaining
       || (bestCand.targetHand !== null
           && (bestCand.targetEstimate ?? estimateTargetHandScore(valid, bestCand.targetHand)) >= scoreRemaining)
