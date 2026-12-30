@@ -19,6 +19,7 @@ export const MAX_DISCARD_CANDIDATES = 15;
 
 export type DiscardFamily =
   | 'core_prefix'
+  | 'blackboard_clear_red'
   | 'alt_core'
   | 'mouth_project'
   | 'rank_project'
@@ -51,6 +52,7 @@ interface RawDiscardCandidate {
 export interface StageCDiscardOptions {
   readonly effectiveBaselineScore?: number | undefined;
   readonly mouthFragileHighCardOpening?: boolean | undefined;
+  readonly mouthOpeningUnderPace?: boolean | undefined;
   readonly oxAvoidanceTarget?: HandId | null | undefined;
 }
 
@@ -490,6 +492,40 @@ export function generateDiscardCandidates(
     }
   }
 
+  // 1b. Blackboard red/non-black purge candidate (H3-LOG-02):
+  //     When Blackboard (X3 if all held cards are S/C or non-debuffed non-Stone Wild) is active,
+  //     bestPlay can be a red-dump High Card whose scoringIndices block core_prefix from discarding reds.
+  //     Offer an explicit candidate discarding incompatible red/Stone/debuffed cards while keeping black cards & pairs.
+  if (active.has('blackboard') && !mouthFragile && terminalLethal) {
+    const isBlackSafeIdx = (idx: number): boolean => {
+      const vc = visibleCard(input, idx);
+      if (!vc) return false;
+      return vc.card.enhancement !== 'stone'
+        && ((vc.card.enhancement === 'wild' && !vc.debuffed) || vc.card.suit === 'S' || vc.card.suit === 'C');
+    };
+    const breakingIndices = visibleIndices
+      .filter(i => !forcedSet.has(i) && !isBlackSafeIdx(i))
+      .sort((a, b) => expendabilityCompare(a, b, stageB, desperate));
+    const blackSafeIndices = visibleIndices.filter(i => isBlackSafeIdx(i));
+    if (breakingIndices.length > 0 && blackSafeIndices.length >= 1) {
+      const bbDisc = [...new Set([...forced, ...breakingIndices])].slice(0, limit).sort((a, b) => a - b);
+      const bbDiscSet = new Set<number>(bbDisc);
+      const keptRow = rows
+        .filter(r => r.allowed && r.indices.every(i => !bbDiscSet.has(i)))
+        .sort((a, b) => b.score - a.score || compareIndexArrays(a.indices, b.indices))[0] ?? null;
+      const keptCore = keptRow ? [...keptRow.scoringIndices] : blackSafeIndices;
+      register(
+        bbDisc,
+        'blackboard_clear_red',
+        keptRow?.handId ?? bestPlay?.handId ?? 'pair',
+        0,
+        null,
+        keptCore,
+        'Descarta cartas rojas/incompatibles para activar Blackboard (X3) conservando cartas negras.',
+      );
+    }
+  }
+
   // 2. Competitive alternative cores from other hand categories in Stage A.
   if (!mouthFragile) {
   const bestByCat = new Map<HandId, ScoredPlayRow>();
@@ -611,16 +647,15 @@ export function generateDiscardCandidates(
   const flushEst = estimateTargetHandScore(input, 'flush');
   const straightEst = estimateTargetHandScore(input, 'straight');
 
+  const mouthOpeningUnderPace = Boolean(options.mouthOpeningUnderPace)
+    || (mouthFragile && (bestPlay?.score ?? 0) < pace && input.discardsLeft >= 1);
   if (mouthFragile && rankGroups.length > 0) {
     const g0 = rankGroups[0]!;
     const rawBestScoreForMouth = bestPlay?.score ?? 0;
-    const mouthOpeningDeadHighCard = bestPlay?.handId === 'high_card'
-      && rawBestScoreForMouth < pace * 0.25
-      && input.discardsLeft >= 2;
     const mouthTargetViable = (est: number): boolean =>
       est > bestScore
       && est > rawBestScoreForMouth
-      && (est >= pace || (mouthOpeningDeadHighCard && est >= pace * 0.50 && est >= rawBestScoreForMouth * 2.5));
+      && (est >= pace || (mouthOpeningUnderPace && est >= Math.max(pace * 0.45, rawBestScoreForMouth * 1.35)));
     const mouthPairEst = estimateMouthOpeningHandScore(input, 'pair');
     const mouthTwoPairEst = estimateMouthOpeningHandScore(input, 'two_pair');
     const mouthThreeEst = estimateMouthOpeningHandScore(input, 'three_kind');
@@ -681,6 +716,54 @@ export function generateDiscardCandidates(
             keepIndices,
             'Evita fijar Carta alta frágil en La Boca: busca Pareja sostenible antes de cerrar el tipo.',
             mouthPairEst,
+          );
+        }
+      }
+    }
+  }
+
+  // 4b. Non-High-Card Mouth opening under projected pace (e.g. weak Pair L1): offer rank upgrades to other hand types.
+  if (boss === 'the_mouth' && input.handsUsed === 0 && mouthOpeningUnderPace && !mouthFragile && rankGroups.length > 0) {
+    const g0 = rankGroups[0]!;
+    const g1 = rankGroups[1];
+    const currentId = bestPlay?.handId ?? null;
+    if (g0[1].length >= 2 && g1 && g1[1].length >= 2 && currentId !== 'full_house') {
+      const keepCore = [...g0[1], ...g1[1]];
+      const disc = makeDiscardsKeeping([...keepCore, ...mouthProjectHeldProtect]);
+      if (disc.length > 0 && fullHouseEst > bestScore) {
+        const feas = checkRankProjectFeasibility(input, [g0[0], g1[0]], 1, effectiveDrawCount(input, disc.length));
+        if (feas.feasible) {
+          register(
+            disc,
+            'mouth_project',
+            'full_house',
+            1,
+            feas.knownOuts,
+            keepCore,
+            'Evita fijar una mano débil en La Boca: conserva la doble pareja y busca Full.',
+            fullHouseEst,
+          );
+        }
+      }
+    } else if (g0[1].length >= 2 && currentId !== 'three_kind') {
+      const keepCore = g0[1];
+      const disc = makeDiscardsKeeping([...keepCore, ...mouthProjectHeldProtect]);
+      const estThree = estimateMouthOpeningHandScore(input, 'three_kind');
+      const estTwoPair = estimateMouthOpeningHandScore(input, 'two_pair');
+      if (disc.length > 0 && Math.max(estThree, estTwoPair) > bestScore) {
+        const targetH: HandId = (estThree >= estTwoPair || currentId === 'two_pair') ? 'three_kind' : 'two_pair';
+        const targetE = targetH === 'three_kind' ? estThree : estTwoPair;
+        const feas = checkRankProjectFeasibility(input, [g0[0]], 1, effectiveDrawCount(input, disc.length));
+        if (feas.feasible) {
+          register(
+            disc,
+            'mouth_project',
+            targetH,
+            1,
+            feas.knownOuts,
+            keepCore,
+            `Evita fijar ${currentId ? HAND_LABEL_ES[currentId] : 'mano débil'} en La Boca: busca ${HAND_LABEL_ES[targetH]} más sólido.`,
+            targetE,
           );
         }
       }
@@ -832,7 +915,10 @@ export function generateDiscardCandidates(
       const minKeep = mouthLock !== null ? 2 : Math.max(2, flushLen - 2);
       if (matching.length < minKeep || matching.length >= flushLen) continue;
       const suitMouthEst = mouthFragile ? estimateMouthOpeningHandScore(input, 'flush', suit) : flushEst;
-      if (mouthFragile && (suitMouthEst < pace || suitMouthEst <= bestScore)) continue;
+      const flushMouthThreshold = mouthOpeningUnderPace
+        ? Math.max(pace * 0.45, (bestPlay?.score ?? 0) * 1.35)
+        : pace;
+      if (mouthFragile && (suitMouthEst < flushMouthThreshold || suitMouthEst <= bestScore)) continue;
       if (!chaseFlush && !eyeLockBlocked && !hasSuitJoker) {
         const keptCards: ProjectTargetCardInput[] = [];
         for (const idx of matching) {
@@ -889,8 +975,11 @@ export function generateDiscardCandidates(
   // and double-gutshot draws sum all completing ranks instead of dropping the 2nd window.
   const straightLen = hasFourFingers ? 4 : 5;
   const effectiveStraightEst = mouthFragile ? estimateMouthOpeningHandScore(input, 'straight') : straightEst;
+  const straightMouthThreshold = mouthOpeningUnderPace
+    ? Math.max(pace * 0.45, (bestPlay?.score ?? 0) * 1.35)
+    : pace;
   const chaseStraight = mouthLock === 'straight' || mouthLock === 'straight_flush'
-    || (mouthOpening && effectiveStraightEst >= pace && effectiveStraightEst > bestScore);
+    || (mouthOpening && effectiveStraightEst >= straightMouthThreshold && effectiveStraightEst > bestScore);
   if (!isEyeBanned('straight') && (chaseStraight || boss !== 'the_mouth')) {
     const rankedVisible = visibleIndices.filter(i => {
       const vc = visibleCard(input, i);
@@ -1052,6 +1141,7 @@ export function generateDiscardCandidates(
   // Reserve slots per viable family first before truncating at MAX_DISCARD_CANDIDATES (15).
   const familyOrder: readonly DiscardFamily[] = [
     'mouth_project',
+    'blackboard_clear_red',
     'core_prefix',
     'rank_project',
     'flush_project',
@@ -1105,6 +1195,7 @@ export function evaluateDiscardCandidates(
   }
 
   const mouthFragile = Boolean(options.mouthFragileHighCardOpening);
+  const mouthOpeningUnderPace = Boolean(options.mouthOpeningUnderPace);
   const oxAvoidTarget = options.oxAvoidanceTarget ?? null;
   const rawBestScore = bestPlay?.score ?? 0;
   const S = options.effectiveBaselineScore ?? rawBestScore;
@@ -1223,8 +1314,10 @@ export function evaluateDiscardCandidates(
     const k = transition.delta.drawnCount;
     const isMouthOpeningProject = input.blind.bossId === 'the_mouth'
       && input.handsUsed === 0
-      && raw.family === 'mouth_project'
-      && S < pace;
+      && (S < pace || mouthOpeningUnderPace)
+      && raw.targetHand !== null
+      && raw.targetHand !== bestPlay?.handId
+      && (raw.family === 'mouth_project' || raw.family === 'flush_project' || raw.family === 'straight_project' || raw.family === 'rank_project');
     // On The Mouth opening when current best hand is below pace (or fragile High Card below repeatable pace),
     // locking into that dead hand loses the round; do not penalize a viable Mouth-opening project for dropping it,
     // EXCEPT reject projects that exhaust Ramen or rely on a low-odds 2-card hail-Mary on the final discard.
@@ -1245,6 +1338,84 @@ export function evaluateDiscardCandidates(
     let projectPriority = -Infinity;
     let resolvedTargetEstimate = raw.targetEstimate;
     let resolvedHint = raw.hint;
+    if (!fragileRejected && raw.family === 'blackboard_clear_red' && k > 0 && survivingRow) {
+      // H3-LOG-02: Estimate exact probability that drawn cards can be kept/played without breaking Blackboard X3
+      // (strictly H1/H2: probability-weighted, never claimed guaranteed).
+      const playedAllKept = survivingRow.indices.every(idx => !discardSet.has(idx));
+      if (playedAllKept) {
+        const playedSet = new Set<number>(survivingRow.indices);
+        const heldBreakingAfterDiscard = input.hand.filter((hc, idx) => {
+          if (discardSet.has(idx) || playedSet.has(idx)) return false;
+          if (hc.visibility !== 'visible') return true;
+          return hc.card.enhancement === 'stone'
+            || !((hc.card.enhancement === 'wild' && !hc.debuffed) || hc.card.suit === 'S' || hc.card.suit === 'C');
+        }).length;
+        if (heldBreakingAfterDiscard === 0) {
+          // Estimate pool of black-safe cards from drawBelief (or standard 50/50 visible-minus-hand fallback).
+          let poolN = 0;
+          let blackK = 0;
+          if (input.drawBelief.kind === 'exact' || input.drawBelief.kind === 'exchangeable') {
+            for (const entry of input.drawBelief.pool) {
+              poolN += entry.count;
+              if (entry.card.enhancement !== 'stone'
+                && (entry.card.enhancement === 'wild' || entry.card.suit === 'S' || entry.card.suit === 'C')) {
+                blackK += entry.count;
+              }
+            }
+          } else {
+            const seenBlack = input.hand.filter(hc => hc.visibility === 'visible'
+              && hc.card.enhancement !== 'stone'
+              && ((hc.card.enhancement === 'wild' && !hc.debuffed) || hc.card.suit === 'S' || hc.card.suit === 'C')).length;
+            const seenTotal = input.hand.filter(hc => hc.visibility === 'visible').length;
+            poolN = Math.max(k, 52 - seenTotal);
+            blackK = Math.max(0, Math.min(poolN, 26 - seenBlack));
+          }
+          // On a terminal lethal hand (H === 1), unused play slots can dump drawn red cards alongside the kept play!
+          const maxDump = terminalLethal
+            ? Math.max(0, maxSelectionSize(input) - survivingRow.indices.length)
+            : 0;
+          const redK = Math.max(0, poolN - blackK);
+          const logChoose = (n: number, r: number): number => {
+            if (r < 0 || r > n) return -Infinity;
+            let acc = 0;
+            const rr = Math.min(r, n - r);
+            for (let i = 1; i <= rr; i++) acc += Math.log((n - rr + i) / i);
+            return acc;
+          };
+          if (poolN >= k) {
+            const denom = logChoose(poolN, k);
+            let pBB = 0;
+            const maxR = Math.min(maxDump, k, redK);
+            for (let r = 0; r <= maxR; r++) {
+              if (k - r > blackK) continue;
+              pBB += Math.exp(logChoose(redK, r) + logChoose(blackK, k - r) - denom);
+            }
+            pBB = Math.max(0, Math.min(1, pBB));
+            if (pBB > 0) {
+              const nextScorerBB = createRoundScorer(transition.nextInput);
+              const indexMapBB = new Map<number, number>();
+              let nextPosBB = 0;
+              for (let orig = 0; orig < input.hand.length; orig++) {
+                if (!discardSet.has(orig)) indexMapBB.set(orig, nextPosBB++);
+              }
+              const mappedBB = survivingRow.indices.map(i => indexMapBB.get(i)).filter((x): x is number => x !== undefined);
+              const bbRow = mappedBB.length === survivingRow.indices.length
+                ? nextScorerBB.evaluateSelection(mappedBB, 0, { hiddenHeldPad: 0 })
+                : null;
+              if (bbRow && bbRow.score > survivingRow.score && bbRow.score > S) {
+                resolvedTargetEstimate = bbRow.score;
+                if (terminalLethal && bbRow.score >= scoreRemaining) {
+                  projectPriority = pBB * scoreRemaining - effectiveUnaccounted;
+                } else {
+                  const effTarget = Math.min(bbRow.score, scoreRemaining);
+                  projectPriority = pBB * Math.max(0, effTarget - preservedScore) - effectiveLoss - effectiveUnaccounted;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
     if (!fragileRejected && raw.projectSpec && k > 0) {
       const spec = raw.projectSpec;
       const keptCoreSet = new Set<number>(spec.keptCoreIndices);
@@ -1413,6 +1584,9 @@ export function evaluateDiscardCandidates(
       const mb = b.family === 'mouth_project' ? 0 : 1;
       if (ma !== mb) return ma - mb;
       if (ma === 0 && mb === 0) {
+        const pa = (a.targetEstimate ?? 0) >= pace ? 0 : 1;
+        const pb = (b.targetEstimate ?? 0) >= pace ? 0 : 1;
+        if (pa !== pb) return pa - pb;
         if (a.missingToComplete !== b.missingToComplete) return a.missingToComplete - b.missingToComplete;
         if (mouthFragile && (a.targetEstimate ?? 0) !== (b.targetEstimate ?? 0)) {
           return (b.targetEstimate ?? 0) - (a.targetEstimate ?? 0);

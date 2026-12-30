@@ -414,8 +414,15 @@ function hasCompleteV1Hands(visible) {
   return true;
 }
 
+/** Return true when a visible non-hidden, non-debuffed Chicot disables the active Boss Blind. */
+function hasActiveChicot(visible) {
+  return (visible?.jokers?.cards ?? []).some(j =>
+    j && !isCardHidden(j) && !isCardDebuffed(j) && (j.key === 'j_chicot' || j.label === 'Chicot'),
+  );
+}
+
 /** Build a strict canonical RoundInput from a complete BalatroBot visible snapshot. */
-export function buildRoundInput(visible, adapted, previousMouthLock, drawBelief, jokerBelief = null, loyaltyRemainingOverride = null) {
+export function buildRoundInput(visible, adapted, previousMouthLock, drawBelief, jokerBelief = null, loyaltyRemainingOverride = null, options = {}) {
   assertVisibleH1Boundary(visible);
   const rawCards = visible.hand?.cards ?? [];
   const activeEntry = Object.entries(visible.blinds ?? {}).find(([, item]) => item?.status === 'CURRENT');
@@ -433,7 +440,8 @@ export function buildRoundInput(visible, adapted, previousMouthLock, drawBelief,
     : (blindType === 'BIG' || (!blindType && activeEntry?.[0] === 'big'))
       ? 'big'
       : 'small';
-  const bossId = blindKind === 'boss' ? normalizeBossId(active.name) : null;
+  const bossDisabled = Boolean(options?.bossDisabled) || hasActiveChicot(visible);
+  const bossId = (blindKind === 'boss' && !bossDisabled) ? normalizeBossId(active.name) : null;
 
   const hand = [];
   const forcedIndices = [];
@@ -445,7 +453,7 @@ export function buildRoundInput(visible, adapted, previousMouthLock, drawBelief,
     hand.push(translated);
   }
 
-  const mouthLockName = observedMouthLock(visible, previousMouthLock);
+  const mouthLockName = bossId === 'the_mouth' ? observedMouthLock(visible, previousMouthLock) : undefined;
   const mouthLock = mouthLockName ? (OBSERVED_HAND_TO_ID[mouthLockName] ?? null) : null;
   const oxTargetHand = bossId === 'the_ox' ? parseOxTargetHand(visible, active) : null;
 
@@ -565,7 +573,7 @@ export function buildRoundInput(visible, adapted, previousMouthLock, drawBelief,
 
 /** Legacy partial-v0 facade fallback (ONLY when a minimal historical test fixture omits v1 HandStats;
  * never fabricates stats into the v1 contract and strictly respects hidden cards). */
-function chooseHandPartialLegacy(visible, previousMouthLock) {
+function chooseHandPartialLegacy(visible, previousMouthLock, options = {}) {
   const rawCards = visible.hand?.cards ?? [];
   const active = Object.values(visible.blinds ?? {}).find(item => item?.status === 'CURRENT');
   if (!Number.isFinite(active?.score) || !rawCards.length) {
@@ -578,8 +586,9 @@ function chooseHandPartialLegacy(visible, previousMouthLock) {
   const discardsLeft = Math.max(0, round.discards_left ?? 0);
   const blindType = String(active.type ?? '').toUpperCase();
   const isBoss = blindType === 'BOSS';
-  const bossId = isBoss ? normalizeBossId(active.name) : null;
-  const mouthLockName = observedMouthLock(visible, previousMouthLock);
+  const bossDisabled = Boolean(options?.bossDisabled) || hasActiveChicot(visible);
+  const bossId = (isBoss && !bossDisabled) ? normalizeBossId(active.name) : null;
+  const mouthLockName = bossId === 'the_mouth' ? observedMouthLock(visible, previousMouthLock) : undefined;
   const mouthLock = mouthLockName ? (OBSERVED_HAND_TO_ID[mouthLockName] ?? null) : null;
   const oxTargetHand = bossId === 'the_ox' ? parseOxTargetHand(visible, active) : null;
 
@@ -756,12 +765,12 @@ function chooseHandPartialLegacy(visible, previousMouthLock) {
 }
 
 /** Run P1 engine through the adapter and return P0-compatible decision + pure v1 `decision` & `telemetry`. */
-export function chooseHandViaP1(visible, adapted, previousMouthLock, drawBelief, jokerBelief = null, loyaltyRemainingOverride = null) {
+export function chooseHandViaP1(visible, adapted, previousMouthLock, drawBelief, jokerBelief = null, loyaltyRemainingOverride = null, options = {}) {
   assertVisibleH1Boundary(visible);
   if (!hasCompleteV1Hands(visible)) {
-    return chooseHandPartialLegacy(visible, previousMouthLock);
+    return chooseHandPartialLegacy(visible, previousMouthLock, options);
   }
-  const roundInput = buildRoundInput(visible, adapted, previousMouthLock, drawBelief, jokerBelief, loyaltyRemainingOverride);
+  const roundInput = buildRoundInput(visible, adapted, previousMouthLock, drawBelief, jokerBelief, loyaltyRemainingOverride, options);
   const { decision, telemetry } = recommendRoundActionWithTelemetry(roundInput);
   const hasHidden = roundInput.hand.some(c => c.visibility === 'hidden');
   const mode = hasHidden
@@ -806,11 +815,11 @@ export function chooseHandViaP1(visible, adapted, previousMouthLock, drawBelief,
 }
 
 /** External wall-clock wrapper strictly outside `round-engine` for sweep/replay telemetry. */
-export function chooseHandWithExternalTiming(visible, adapted, previousMouthLock, drawBelief, jokerBelief = null, loyaltyRemainingOverride = null) {
+export function chooseHandWithExternalTiming(visible, adapted, previousMouthLock, drawBelief, jokerBelief = null, loyaltyRemainingOverride = null, options = {}) {
   const totalStart = performance.now();
   assertVisibleH1Boundary(visible);
   if (!hasCompleteV1Hands(visible)) {
-    const result = chooseHandPartialLegacy(visible, previousMouthLock);
+    const result = chooseHandPartialLegacy(visible, previousMouthLock, options);
     const totalMs = Number((performance.now() - totalStart).toFixed(3));
     return {
       result,
@@ -825,7 +834,7 @@ export function chooseHandWithExternalTiming(visible, adapted, previousMouthLock
       },
     };
   }
-  const roundInput = buildRoundInput(visible, adapted, previousMouthLock, drawBelief, jokerBelief, loyaltyRemainingOverride);
+  const roundInput = buildRoundInput(visible, adapted, previousMouthLock, drawBelief, jokerBelief, loyaltyRemainingOverride, options);
   const coreStart = performance.now();
   const { decision, telemetry } = recommendRoundActionWithTelemetry(roundInput);
   const coreMs = Number((performance.now() - coreStart).toFixed(3));

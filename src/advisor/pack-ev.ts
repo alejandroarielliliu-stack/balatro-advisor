@@ -68,7 +68,7 @@ const FULL_SLOT_CORE_XMULT = new Set([
   'photograph', 'duo', 'trio', 'family', 'order', 'tribe', 'acrobat', 'throwback',
 ]);
 const FULL_SLOT_WEAK_OR_DECAYING = new Set([
-  'ice_cream', 'popcorn', 'gros_michel', 'seltzer', 'turtle_bean', 'joker',
+  'ice_cream', 'popcorn', 'gros_michel', 'selzer', 'turtle_bean', 'joker',
   'jolly', 'zany', 'mad', 'crazy', 'droll', 'sly', 'wily', 'clever', 'devious', 'crafty',
   'greedy_joker', 'lusty_joker', 'wrathful_joker', 'gluttenous_joker', 'gluttonous_joker',
   'business', 'golden', 'egg', 'riff_raff', 'diet_cola', 'credit_card', 'vagabond',

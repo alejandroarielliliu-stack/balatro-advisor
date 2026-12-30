@@ -293,6 +293,100 @@ function explainPreserveOrFish(
   );
 }
 
+/** Project realistic multi-hand round score on The Mouth opening (handsUsed === 0).
+ * Accounts for repeat Card Sharp (x3 on hands 2..H), Acrobat (x3 on final hand), Dusk retrigger upside,
+ * and one-shot / decaying contributions (Glass break risk, Ice Cream, Popcorn, Blue Joker per-hand decay). */
+function projectMouthOpeningRoundScore(
+  input: RoundInput,
+  row: ScoredPlayRow,
+  highCardRepeatable: number | null,
+): number {
+  let total = row.score;
+  if (input.handsLeft <= 1) return total;
+
+  const known = effectiveKnownJokers(input);
+  let cardSharpCount = 0;
+  let acrobatCount = 0;
+  let duskCount = 0;
+  let iceCreamChips = 0;
+  let popcornMult = 0;
+  let blueJokerChips = 0;
+  for (const j of known) {
+    if (j.debuffed) continue;
+    if (j.catalogId === 'card_sharp') cardSharpCount++;
+    else if (j.catalogId === 'acrobat') acrobatCount++;
+    else if (j.catalogId === 'dusk') duskCount++;
+    else if (j.catalogId === 'ice_cream' && typeof j.counters.chips === 'number') iceCreamChips += j.counters.chips;
+    else if (j.catalogId === 'popcorn' && typeof j.counters.mult === 'number') popcornMult += j.counters.mult;
+    else if (j.catalogId === 'blue_joker' && typeof j.counters.chips === 'number') blueJokerChips += j.counters.chips;
+  }
+
+  let repeatBase = row.score;
+  let cardSharpAlreadyApplied = false;
+  if (row.handId === 'high_card' && highCardRepeatable !== null) {
+    // scoreMouthHighCardRepeatable already bakes in Card Sharp (x3) for repeat hands 2..H.
+    repeatBase = highCardRepeatable;
+    cardSharpAlreadyApplied = true;
+  } else {
+    let glassCount = 0;
+    for (const idx of row.scoringIndices) {
+      const hc = input.hand[idx];
+      if (hc?.visibility === 'visible' && !hc.debuffed && hc.card.enhancement === 'glass') glassCount++;
+    }
+    if (glassCount > 0) repeatBase = Math.floor(row.score / (2 ** glassCount));
+  }
+
+  for (let t = 1; t < input.handsLeft; t++) {
+    const chipDecay = Math.min(iceCreamChips, 5 * t) + Math.min(blueJokerChips, 2 * Math.max(1, row.indices.length) * t);
+    const chipRatio = row.chips > 0 ? Math.max(0.1, (row.chips - chipDecay) / row.chips) : 1;
+    const multDecay = Math.min(popcornMult, 4 * t);
+    const multRatio = row.mult > 0 ? Math.max(0.1, (row.mult - multDecay) / row.mult) : 1;
+    const repeatMult = cardSharpAlreadyApplied ? 1 : (3 ** cardSharpCount);
+    const isFinalHand = t === input.handsLeft - 1;
+    const finalHandMult = isFinalHand ? (3 ** acrobatCount) * (duskCount > 0 ? 1 + 0.5 * duskCount : 1) : 1;
+    total += Math.floor(repeatBase * chipRatio * multRatio * repeatMult * finalHandMult);
+  }
+  return total;
+}
+
+/** Guard against burning Ramen too close to its floor on a speculative Mouth-opening discard. */
+function isRamenSafeForMouthDiscard(
+  input: RoundInput,
+  cand: EvaluatedDiscardCandidate | null,
+  scoreRemaining: number,
+): boolean {
+  if (!cand || cand.delta.ramenLossX100 === 0) return true;
+  if (cand.delta.ramenExhausted) return false;
+  const known = effectiveKnownJokers(input);
+  let minCurX100: number | null = null;
+  let cardSharpCount = 0;
+  let acrobatCount = 0;
+  for (const j of known) {
+    if (j.debuffed) continue;
+    if (j.catalogId === 'ramen' && typeof j.counters.x100 === 'number') {
+      minCurX100 = minCurX100 === null ? j.counters.x100 : Math.min(minCurX100, j.counters.x100);
+    } else if (j.catalogId === 'card_sharp') {
+      cardSharpCount++;
+    } else if (j.catalogId === 'acrobat') {
+      acrobatCount++;
+    }
+  }
+  if (minCurX100 === null) return true;
+  const nextX100 = minCurX100 - cand.indices.length;
+  if (nextX100 <= 105) return false;
+  if (nextX100 < 120) {
+    const targetEst = cand.targetEstimate ?? (cand.targetHand ? estimateTargetHandScore(input, cand.targetHand) : 0);
+    const sharpMult = 3 ** cardSharpCount;
+    const acrobatMult = 3 ** acrobatCount;
+    const handsMult = input.handsLeft <= 1
+      ? 1
+      : 1 + (input.handsLeft - 1) * sharpMult + (acrobatMult - 1) * sharpMult;
+    const postRamenRound = Math.floor(targetEst * (nextX100 / minCurX100)) * handsMult;
+    if (postRamenRound < scoreRemaining) return false;
+  }
+  return true;
+}
+
 /** Pure P1 round engine with deterministic structural telemetry separated from the public RoundDecision. */
 export function recommendRoundActionWithTelemetry(input: RoundInput): {
   readonly decision: RoundDecision;
@@ -444,7 +538,7 @@ export function recommendRoundActionWithTelemetry(input: RoundInput): {
   // Stage B: Marginal per-card values strictly from Stage A rows (0 scorer/classifier calls).
   const stageB = computeStageBCardValues(valid, rows);
 
-  // Helper to return a hidden-hand cycle (discard hidden, or risky play adding hidden cards).
+  // Helper to return a hidden-hand cycle (discard hidden, padding expendable visible cards when safe, or risky play adding hidden cards).
   const buildHiddenCycleResult = (
     visibleBest: ScoredPlayRow | null,
     stageCReevals: number,
@@ -452,7 +546,56 @@ export function recommendRoundActionWithTelemetry(input: RoundInput): {
   ): { decision: RoundDecision; telemetry: RoundEngineTelemetry } => {
     const forced = valid.blind.forcedIndices;
     if (canDiscard(valid)) {
-      const disc = [...new Set([...forced, ...hiddenIndices])].slice(0, limit).sort((a, b) => a - b);
+      const baseSet = new Set<number>([...forced, ...hiddenIndices].slice(0, limit));
+      const perCardDiscardCost = active.has('ramen') || active.has('blue_joker');
+      let paddedCount = 0;
+      if (baseSet.size < limit && hiddenIndices.length <= 2 && valid.hand.length >= 6 && (!perCardDiscardCost || valid.handsLeft === 1)) {
+        const protectedVisible = new Set<number>();
+        if (visibleBest) {
+          if (visibleBest.handId !== 'high_card' || visibleBest.score >= pace * 0.5) {
+            for (const i of visibleBest.scoringIndices) protectedVisible.add(i);
+          }
+        }
+        for (const i of visibleIndices) {
+          const v = stageB.byIndex.get(i);
+          if (!v) continue;
+          const hc = valid.hand[i];
+          const isBlackSafe = active.has('blackboard')
+            && hc?.visibility === 'visible'
+            && hc.card.enhancement !== 'stone'
+            && ((hc.card.enhancement === 'wild' && !hc.debuffed) || hc.card.suit === 'S' || hc.card.suit === 'C');
+          if (
+            isBlackSafe
+            || v.heldTriggerActive
+            || v.holdMarginal > 0
+            || v.scoringSynergyActive
+            || (valid.handsLeft > 1 && v.endOfRoundResource)
+          ) {
+            protectedVisible.add(i);
+          }
+        }
+        const extraPool = visibleIndices
+          .filter(i => !baseSet.has(i) && !protectedVisible.has(i))
+          .sort((a, b) => {
+            const va = stageB.byIndex.get(a);
+            const vb = stageB.byIndex.get(b);
+            if ((va?.V ?? 0) !== (vb?.V ?? 0)) return (va?.V ?? 0) - (vb?.V ?? 0);
+            if ((va?.bestScoringRowScore ?? 0) !== (vb?.bestScoringRowScore ?? 0)) {
+              return (va?.bestScoringRowScore ?? 0) - (vb?.bestScoringRowScore ?? 0);
+            }
+            if ((va?.baseChips ?? 0) !== (vb?.baseChips ?? 0)) return (va?.baseChips ?? 0) - (vb?.baseChips ?? 0);
+            return a - b;
+          });
+        for (const i of extraPool) {
+          if (baseSet.size >= limit) break;
+          baseSet.add(i);
+          paddedCount++;
+        }
+      }
+      const disc = [...baseSet].sort((a, b) => a - b);
+      const hiddenMsg = paddedCount > 0
+        ? `Cambia ${disc.length} cartas (${hiddenIndices.length} boca abajo y ${paddedCount} prescindible${paddedCount === 1 ? '' : 's'}) para revelar opciones sin gastar manos.`
+        : `Cambia ${disc.length} cartas boca abajo para revelar opciones visibles sin gastar manos.`;
       const decision: RoundDecision = {
         schemaVersion: 1,
         action: 'discard',
@@ -468,10 +611,7 @@ export function recommendRoundActionWithTelemetry(input: RoundInput): {
           survivalProbability: null,
           samples: 0,
         },
-        primaryReason: explainCycleHidden(
-          `Cambia ${disc.length} cartas boca abajo para revelar opciones visibles sin gastar manos.`,
-          disc,
-        ),
+        primaryReason: explainCycleHidden(hiddenMsg, disc),
         secondaryReasons: visibleBest
           ? [explainLimitedInfo(`La mejor jugada visible actual da ${formatPointsEs(visibleBest.score)} frente a cuota ${formatPointsEs(pace)}.`, visibleBest.indices)]
           : [],
@@ -623,6 +763,25 @@ function mostPlayedHandIds(input: RoundInput): ReadonlySet<HandId> {
     if (stat.playedRun === maxPlayed) set.add(id);
   }
   return set;
+}
+
+function getObeliskMaxPlayedAndNextMult(input: RoundInput): {
+  readonly maxPlayed: number;
+  readonly obeliskNextMult: number;
+} {
+  let maxPlayed = 0;
+  for (const stat of Object.values(input.hands)) {
+    if (stat && stat.playedRun > maxPlayed) maxPlayed = stat.playedRun;
+  }
+  let obeliskNextMult = 1;
+  const known = effectiveKnownJokers(input);
+  for (const j of known) {
+    if (j.catalogId === 'obelisk' && !j.debuffed) {
+      const x100 = typeof j.counters.x100 === 'number' ? j.counters.x100 : 100;
+      obeliskNextMult *= (x100 + 20) / 100;
+    }
+  }
+  return { maxPlayed, obeliskNextMult };
 }
 
 function hasActiveObelisk(input: RoundInput, active: ReadonlySet<string>): boolean {
@@ -786,6 +945,18 @@ function selectSafeFarmingDiscard(
   const hasRideTheBus = active.has('ride_the_bus') && !active.has('pareidolia');
   const obeliskGuard = hasActiveObelisk(valid, active);
   const obeliskMostPlayed = obeliskGuard ? mostPlayedHandIds(valid) : new Set<HandId>();
+  const { maxPlayed: obeliskMaxPlayed, obeliskNextMult } = obeliskGuard
+    ? getObeliskMaxPlayedAndNextMult(valid)
+    : { maxPlayed: 0, obeliskNextMult: 1 };
+  const safePlaysBeforeTie = (handId: HandId): number =>
+    Math.max(0, obeliskMaxPlayed - (valid.hands[handId]?.playedRun ?? 0));
+  const projectObeliskRoundScore = (r: ScoredPlayRow): number => {
+    const safePlays = safePlaysBeforeTie(r.handId);
+    const scaledHands = Math.min(valid.handsLeft, safePlays);
+    const resetHands = Math.max(0, valid.handsLeft - scaledHands);
+    const postResetPerHand = obeliskNextMult > 1 ? Math.floor(r.score / obeliskNextMult) : r.score;
+    return scaledHands * r.score + resetHands * postResetPerHand;
+  };
   const hasSquare = active.has('square') && boss !== 'the_tooth' && !active.has('half_joker');
   const hasVampire = active.has('vampire');
   const hasCashScaler = active.has('bull') || active.has('bootstraps');
@@ -817,6 +988,11 @@ function selectSafeFarmingDiscard(
         const ra = obeliskMostPlayed.has(a.handId) ? 1 : 0;
         const rb = obeliskMostPlayed.has(b.handId) ? 1 : 0;
         if (ra !== rb) return ra - rb;
+        if (ra === 0 && rb === 0) {
+          const ta = safePlaysBeforeTie(a.handId) <= 1 ? 1 : 0;
+          const tb = safePlaysBeforeTie(b.handId) <= 1 ? 1 : 0;
+          if (ta !== tb) return ta - tb;
+        }
       }
       if (oxGuardActive) {
         const oa = a.handId === oxTargetHand ? 1 : 0;
@@ -1003,6 +1179,11 @@ function selectSafeFarmingDiscard(
         const ra = obeliskMostPlayed.has(a.handId) ? 1 : 0;
         const rb = obeliskMostPlayed.has(b.handId) ? 1 : 0;
         if (ra !== rb) return ra - rb;
+        if (ra === 0 && rb === 0) {
+          const ta = safePlaysBeforeTie(a.handId) <= 1 ? 1 : 0;
+          const tb = safePlaysBeforeTie(b.handId) <= 1 ? 1 : 0;
+          if (ta !== tb) return ta - tb;
+        }
       }
       if (oxGuardActive) {
         const oa = a.handId === oxTargetHand ? 1 : 0;
@@ -1037,13 +1218,28 @@ function selectSafeFarmingDiscard(
     ? mouthPool.find(r => !r.triggersFace && (r.score * valid.handsLeft >= scoreRemaining || r.score >= mouthBest.score * 0.65)) ?? null
     : null;
   const baseChosen = estimatedFinish ?? bestNonFace ?? mouthBest;
-  // POL-01: Obelisk protection — avoid resetting Obelisk when a non-most-played hand stays on pace or >= 65% of baseChosen.
-  const bestNonObeliskReset = (!estimatedFinish && obeliskGuard && obeliskMostPlayed.has(baseChosen.handId))
-    ? mouthPool.find(r =>
-        !obeliskMostPlayed.has(r.handId)
-        && (!hasRideTheBus || !r.triggersFace)
-        && (r.score * valid.handsLeft >= scoreRemaining || r.score >= baseChosen.score * 0.65)) ?? null
-    : null;
+  // POL-01 + H3-LOG-03: Obelisk protection with honest runway projection and tie-max guard.
+  const isViableNonObeliskReset = (r: ScoredPlayRow): boolean => {
+    if (obeliskMostPlayed.has(r.handId)) return false;
+    if (hasRideTheBus && r.triggersFace) return false;
+    const obeliskProj = projectObeliskRoundScore(r);
+    if (obeliskProj >= scoreRemaining) return true;
+    if (r.score < baseChosen.score * 0.65) return false;
+    // Do not tie maxPlayed on a sub-pace play when discarding isn't available (or <=2 hands left)
+    // and baseChosen already covers pace even after resetting Obelisk.
+    const tiesMax = safePlaysBeforeTie(r.handId) <= 1;
+    if (tiesMax && baseChosen.score >= pace && (valid.discardsLeft === 0 || valid.handsLeft <= 2)) {
+      return false;
+    }
+    return true;
+  };
+  const obeliskSafeCandidates = (!estimatedFinish && obeliskGuard && obeliskMostPlayed.has(baseChosen.handId))
+    ? mouthPool.filter(isViableNonObeliskReset)
+    : [];
+  // Prefer a candidate that stays on projected pace without tying maxPlayed, then highest score.
+  const bestNonObeliskReset = obeliskSafeCandidates.find(r =>
+    projectObeliskRoundScore(r) >= scoreRemaining && safePlaysBeforeTie(r.handId) > 1,
+  ) ?? obeliskSafeCandidates[0] ?? null;
   let chosen = bestNonObeliskReset ?? baseChosen;
   // LOG-01 Level 2: The Ox protection — prefer any non-Ox play on pace over wiping bankroll.
   const bestNonOx = (!estimatedFinish && oxGuardActive && chosen.handId === oxTargetHand)
@@ -1084,20 +1280,24 @@ function selectSafeFarmingDiscard(
   }
 
   // Stage C Step 3: Exact pace check (NO weak < need * 0.65 branch!).
-  // On The Mouth opening (handsUsed === 0), prevent volatile-boosted High Card from short-circuiting onPace
-  // when its repeatable non-volatile floor cannot cover the remaining hands.
+  // On The Mouth opening (handsUsed === 0), project realistic H-hand score accounting for
+  // repeat Card Sharp / Acrobat / Dusk and one-shot/decaying Glass, Ice Cream, Popcorn, Blue Joker.
+  const isMouthOpening = boss === 'the_mouth' && valid.handsUsed === 0 && !estimatedFinish;
   const mouthHighCardRepeatable = (
-    boss === 'the_mouth'
-    && valid.handsUsed === 0
-    && !estimatedFinish
+    isMouthOpening
     && chosen.handId === 'high_card'
     && chosen.score < scoreRemaining
   )
     ? scoreMouthHighCardRepeatable(valid, chosen.indices)
     : null;
-  const isFragileMouthHighCard = mouthHighCardRepeatable !== null
-    && (chosen.score + (valid.handsLeft - 1) * mouthHighCardRepeatable < scoreRemaining);
-  const onPace = chosen.score * valid.handsLeft >= scoreRemaining && !isFragileMouthHighCard;
+  const mouthProjectedRoundScore = isMouthOpening
+    ? projectMouthOpeningRoundScore(valid, chosen, mouthHighCardRepeatable)
+    : null;
+  const mouthOpeningUnderPace = mouthProjectedRoundScore !== null && mouthProjectedRoundScore < scoreRemaining;
+  const isFragileMouthHighCard = mouthHighCardRepeatable !== null && mouthOpeningUnderPace;
+  const onPace = isMouthOpening
+    ? !mouthOpeningUnderPace
+    : (chosen.score * valid.handsLeft >= scoreRemaining);
   const oxDiscardProtect = oxHighBankroll
     && onPace
     && !estimatedFinish
@@ -1267,7 +1467,7 @@ function selectSafeFarmingDiscard(
     return buildPlayDecision(primary, secondary, 0, 0);
   }
 
-  // Stage C Step 4: Under pace (or fragile Mouth High Card opening / Ox bankroll protect) & legal discards exist -> evaluate up to 15 candidates deterministically.
+  // Stage C Step 4: Under pace (or Mouth opening under projected pace / Ox bankroll protect) & legal discards exist -> evaluate up to 15 candidates deterministically.
   const stageC = evaluateDiscardCandidates(
     valid,
     rows,
@@ -1275,10 +1475,12 @@ function selectSafeFarmingDiscard(
     stageB,
     scoreRemaining,
     isFragileMouthHighCard
-      ? { effectiveBaselineScore: mouthHighCardRepeatable!, mouthFragileHighCardOpening: true }
-      : oxDiscardProtect
-        ? { effectiveBaselineScore: bestNonOxPlay?.score ?? 0, oxAvoidanceTarget: oxTargetHand }
-        : undefined,
+      ? { effectiveBaselineScore: mouthHighCardRepeatable!, mouthFragileHighCardOpening: true, mouthOpeningUnderPace: true }
+      : mouthOpeningUnderPace
+        ? { mouthOpeningUnderPace: true }
+        : oxDiscardProtect
+          ? { effectiveBaselineScore: bestNonOxPlay?.score ?? 0, oxAvoidanceTarget: oxTargetHand }
+          : undefined,
   );
   for (const note of stageC.limitedCoverageNotes) limitations.push(note);
   const bestCand = stageC.bestCandidate;
@@ -1299,7 +1501,20 @@ function selectSafeFarmingDiscard(
   const maxReachableTargetScore = bestCand
     ? Math.max(...reachableTargetHands.map(h => estimateTargetHandScore(valid, h)))
     : 0;
+  const ramenSafeForMouth = isRamenSafeForMouthDiscard(valid, bestCand ?? null, scoreRemaining);
+  const mouthAvoidDeadLock = mouthOpeningUnderPace
+    && valid.discardsLeft >= 1
+    && bestCand !== null
+    && bestCand.targetHand !== null
+    && bestCand.targetHand !== chosen.handId
+    && bestCand.priority > -0.5
+    && ramenSafeForMouth;
+  const mouthRamenFloorBlocked = mouthOpeningUnderPace
+    && !isLastHand
+    && bestCand !== null
+    && !ramenSafeForMouth;
   const destructiveDominatedDiscard = !exactLethalLoss
+    && !mouthAvoidDeadLock
     && bestCand !== null
     && bestCand.delta.permanentLossRank > 0
     && bestCand.preservedScore < effectiveChosenScore
@@ -1321,7 +1536,12 @@ function selectSafeFarmingDiscard(
   const shouldDiscard = bestCand !== null
     && bestCand.drawnCount > 0
     && !destructiveDominatedDiscard
-    && (bestCand.priority > 1e-9 || lastHandDesperationAllowed);
+    && !mouthRamenFloorBlocked
+    && (
+      bestCand.priority > 1e-9
+      || lastHandDesperationAllowed
+      || mouthAvoidDeadLock
+    );
 
   if (shouldDiscard && bestCand) {
     const { primary, secondary } = buildDiscardReasons(valid, chosen, bestCand, stageB, pace, isLastHand);

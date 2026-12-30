@@ -958,9 +958,17 @@ function scoreStandardPackCard(c, visible = null) {
 
 const BUFFOON_TOP_XMULT_KEYS = new Set([
   'j_blueprint', 'j_brainstorm', 'j_triboulet', 'j_yorick', 'j_canio', 'j_caino',
-  'j_cavendish', 'j_hologram', 'j_constellation', 'j_card_sharp', 'j_blackboard',
+  'j_cavendish', 'j_card_sharp', 'j_blackboard',
   'j_ramen', 'j_photograph', 'j_hanging_chad', 'j_drivers_license', 'j_steel_joker',
-  'j_glass', 'j_lucky_cat', 'j_campfire', 'j_duo', 'j_trio', 'j_family', 'j_order', 'j_tribe',
+  'j_duo', 'j_trio', 'j_family', 'j_order', 'j_tribe',
+]);
+const BUFFOON_X1_RAMP_XMULT_KEYS = new Set([
+  'j_constellation', 'j_hologram', 'j_campfire', 'j_lucky_cat', 'j_glass',
+]);
+const BUFFOON_CHIPS_PROVIDER_KEYS = new Set([
+  'j_banner', 'j_blue_joker', 'j_runner', 'j_stuntman', 'j_bull',
+  'j_castle', 'j_square', 'j_wee', 'j_sly', 'j_wily', 'j_clever', 'j_devious', 'j_crafty',
+  'j_odd_todd', 'j_scary_face', 'j_arrowhead', 'j_walkie_talkie', 'j_hiker', 'j_stone',
 ]);
 const BUFFOON_SCALING_KEYS = new Set([
   'j_supernova', 'j_fortune_teller', 'j_green_joker', 'j_ride_the_bus', 'j_red_card',
@@ -976,7 +984,7 @@ const BUFFOON_WEAK_UTILITY_KEYS = new Set([
   'j_chaos', 'j_splash', 'j_diet_cola', 'j_vagabond', 'j_seance', 'j_sixth_sense',
   'j_pareidolia', 'j_four_fingers', 'j_shortcut', 'j_mr_bones', 'j_matador',
 ]);
-const BUFFOON_DECAYING_KEYS = new Set(['j_ice_cream', 'j_popcorn', 'j_gros_michel', 'j_seltzer', 'j_turtle_bean']);
+const BUFFOON_DECAYING_KEYS = new Set(['j_ice_cream', 'j_popcorn', 'j_gros_michel', 'j_selzer', 'j_turtle_bean']);
 
 const BUFFOON_HAND_SPECIFIC_JOKERS = Object.freeze({
   j_jolly: ['Pair', 'Two Pair', 'Three of a Kind', 'Full House', 'Four of a Kind', 'Five of a Kind', 'Flush House', 'Flush Five'],
@@ -1014,24 +1022,44 @@ function parseTurtleBeanHandSizeBonus(card, isOwned) {
   return Number.isFinite(hSize) && hSize >= 2 ? hSize * 35 : 0;
 }
 
-function parseVisibleCounterBonus(card) {
+function isActiveChipsProvider(j, visible, ante) {
+  if (!j || j.state?.hidden) return false;
+  if (String(j.modifier?.edition ?? '').toUpperCase() === 'FOIL') return true;
+  if (!BUFFOON_CHIPS_PROVIDER_KEYS.has(j.key)) return false;
+  if (isHandSpecificFlatOffBuild(j.key, visible, ante)) return false;
+  return true;
+}
+
+function parseVisibleCounterBonus(card, visible = null) {
   const eff = String(card?.value?.effect ?? '');
-  if (!eff) return 0;
   let bonus = 0;
-  const xMatch = /Currently\s+X(\d+(?:\.\d+)?)\s+Mult/i.exec(eff) ?? /^X(\d+(?:\.\d+)?)\s+Mult/i.exec(eff);
-  if (xMatch) {
-    const x = Number(xMatch[1]);
-    if (Number.isFinite(x) && x > 1.05) bonus += Math.min(450, Math.round((x - 1) * 180));
+  if (eff) {
+    const xMatch = /Currently\s+X(\d+(?:\.\d+)?)\s+Mult/i.exec(eff) ?? /^X(\d+(?:\.\d+)?)\s+Mult/i.exec(eff);
+    if (xMatch) {
+      const x = Number(xMatch[1]);
+      if (Number.isFinite(x) && x > 1.05) bonus += Math.min(450, Math.round((x - 1) * 180));
+    }
+    const mMatch = /Currently\s+\+(\d+)\s+Mult/i.exec(eff);
+    if (mMatch) {
+      const m = Number(mMatch[1]);
+      if (Number.isFinite(m) && m > 0) bonus += Math.min(260, m * 5);
+    }
+    const cMatch = /Currently\s+\+(\d+)\s+Chips/i.exec(eff);
+    if (cMatch) {
+      const c = Number(cMatch[1]);
+      if (Number.isFinite(c) && c > 0) bonus += Math.min(180, Math.round(c * 0.9));
+    }
   }
-  const mMatch = /Currently\s+\+(\d+)\s+Mult/i.exec(eff);
-  if (mMatch) {
-    const m = Number(mMatch[1]);
-    if (Number.isFinite(m) && m > 0) bonus += Math.min(260, m * 5);
+  if (bonus === 0 && card?.key === 'j_supernova' && visible?.hands) {
+    const maxPlayed = Math.max(
+      0,
+      ...Object.values(visible.hands).map(h => Number(h?.played ?? 0)).filter(Number.isFinite),
+    );
+    if (maxPlayed > 0) bonus += Math.min(260, maxPlayed * 5);
   }
-  const cMatch = /Currently\s+\+(\d+)\s+Chips/i.exec(eff);
-  if (cMatch) {
-    const c = Number(cMatch[1]);
-    if (Number.isFinite(c) && c > 0) bonus += Math.min(180, Math.round(c * 0.9));
+  if (bonus === 0 && card?.key === 'j_banner') {
+    const discards = Math.max(2, Number(visible?.round?.discards_left ?? 3));
+    bonus += Math.min(180, Math.round(discards * 30 * 0.9));
   }
   return bonus;
 }
@@ -1070,6 +1098,8 @@ export function scoreBuffoonSwapJoker(card, visible, { isOwned = false, ownedIdx
   } else if (BUFFOON_TOP_XMULT_KEYS.has(key)) {
     const hiIdx = HIGH_PRIORITY_JOKERS.indexOf(key);
     score = hiIdx >= 0 ? 960 - Math.min(120, hiIdx * 5) : 840;
+  } else if (BUFFOON_X1_RAMP_XMULT_KEYS.has(key)) {
+    score = isOwned ? 680 : ante >= 7 ? 360 : ante >= 5 ? 540 : 760;
   } else if (BUFFOON_SCALING_KEYS.has(key)) {
     score = ante >= 6 && !isOwned ? 460 : 620;
   } else if (BUFFOON_DECAYING_KEYS.has(key)) {
@@ -1108,7 +1138,7 @@ export function scoreBuffoonSwapJoker(card, visible, { isOwned = false, ownedIdx
   if (ed === 'POLYCHROME') score += 240;
   else if (ed === 'HOLO' || ed === 'HOLOGRAPHIC') score += 100;
   else if (ed === 'FOIL') score += 50;
-  if (isOwned) score += parseVisibleCounterBonus(card);
+  if (isOwned) score += parseVisibleCounterBonus(card, visible);
   return score;
 }
 
@@ -1181,6 +1211,7 @@ export function pickDeterministicPack(visible, options = {}) {
         }
         return STENCIL_BUFFOON_KEEP_KEYS.has(c.key)
           || BUFFOON_TOP_XMULT_KEYS.has(c.key)
+          || (Number(visible.ante_num ?? 1) <= 5 && BUFFOON_X1_RAMP_XMULT_KEYS.has(c.key))
           || BUFFOON_SCALING_KEYS.has(c.key)
           || ed === 'POLYCHROME' || ed === 'HOLO' || ed === 'HOLOGRAPHIC'
           || STENCIL_SOLO_EARLY_KEYS.has(c.key);
@@ -1236,12 +1267,16 @@ export function pickDeterministicPack(visible, options = {}) {
 
     // 2b. Full slots (e.g. 5/5): sell weakest non-eternal owned joker inside SMODS_BOOSTER_OPENED if an offered joker is a clear upgrade.
     if (bridgeSupportsBoosterSell) {
+      const ante = Number(visible.ante_num ?? 1);
+      const chipsProviderCount = ownedJokers.filter(j => isActiveChipsProvider(j, visible, ante)).length;
       const candidates = filterRedCardBuffoon(packCards.map((c, idx) => ({ c, idx })).filter(({ c }) => !c.state?.hidden))
         .map(item => ({ ...item, score: scoreBuffoonSwapJoker(item.c, visible) }))
         .sort((a, b) => b.score - a.score);
+      const bestOfferIsX1Ramp = candidates.length > 0 && BUFFOON_X1_RAMP_XMULT_KEYS.has(candidates[0].c.key);
       const sellableOwned = ownedJokers
         .map((j, idx) => ({ j, idx }))
         .filter(({ j }) => j && !j.state?.hidden && !isEternalCard(j) && !isNegativeJoker(j))
+        .filter(({ j }) => !(bestOfferIsX1Ramp && chipsProviderCount === 1 && isActiveChipsProvider(j, visible, ante)))
         .map(item => ({ ...item, score: scoreBuffoonSwapJoker(item.j, visible, { isOwned: true, ownedIdx: item.idx }) }))
         .sort((a, b) => a.score - b.score);
       if (candidates.length && sellableOwned.length) {
@@ -1599,6 +1634,7 @@ export async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stak
   let roundConsUses = 0;
   let lastConsRound = -1;
   let verdantSellAttemptedRound = -1;
+  let bossDisabledRound = -1;
   let seenShopAdvice = new Set();
   let releasedOfferIds = new Set();
   let dpVisitState = {
@@ -1751,12 +1787,14 @@ export async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stak
       }
       let adapted = null;
       try { adapted = adaptLiveState(vis, tracker); } catch { /* pilot fallback handles cleanly */ }
-      mouthLock = observedMouthLock(vis, mouthLock);
-      if (verdantSellAttemptedRound !== vis.round_num) {
+      const bossDisabled = bossDisabledRound === vis.round_num;
+      mouthLock = bossDisabled ? null : observedMouthLock(vis, mouthLock);
+      if (!bossDisabled && verdantSellAttemptedRound !== vis.round_num) {
         const verdantSell = planVerdantLeafSell(vis, adapted, mouthLock, roundBelief.getDrawBelief());
         const bossSale = verdantSell ?? (advisor.phaseA?.shop2B === true ? planTacticalLuchador(vis, adapted?.state) : null);
         if (bossSale) {
           verdantSellAttemptedRound = vis.round_num;
+          if (!verdantSell) bossDisabledRound = vis.round_num;
           await execStep(bossSale, verdantSell ? 'verdant_leaf_tool' : 'luchador_tool');
           continue;
         }
@@ -1764,6 +1802,7 @@ export async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stak
       const { result: ch, timing: pilotTiming } = chooseHandWithExternalTiming(
         vis, adapted, mouthLock, roundBelief.getDrawBelief(), roundBelief.getJokerBelief(),
         roundBelief.getLoyaltyRemainingOverride(),
+        { bossDisabled },
       );
       if (roundConsUses < 6) {
         const scoringUse = planInRoundScoringConsumable(vis, ch) ?? planInRoundDeckTarotUse(vis, ch);
