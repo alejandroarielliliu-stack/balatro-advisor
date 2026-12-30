@@ -961,6 +961,42 @@ const BUFFOON_WEAK_UTILITY_KEYS = new Set([
 ]);
 const BUFFOON_DECAYING_KEYS = new Set(['j_ice_cream', 'j_popcorn', 'j_gros_michel', 'j_seltzer', 'j_turtle_bean']);
 
+const BUFFOON_HAND_SPECIFIC_JOKERS = Object.freeze({
+  j_jolly: ['Pair', 'Two Pair', 'Three of a Kind', 'Full House', 'Four of a Kind', 'Five of a Kind', 'Flush House', 'Flush Five'],
+  j_sly: ['Pair', 'Two Pair', 'Three of a Kind', 'Full House', 'Four of a Kind', 'Five of a Kind', 'Flush House', 'Flush Five'],
+  j_mad: ['Two Pair', 'Full House', 'Flush House'],
+  j_clever: ['Two Pair', 'Full House', 'Flush House'],
+  j_zany: ['Three of a Kind', 'Full House', 'Four of a Kind', 'Five of a Kind', 'Flush House', 'Flush Five'],
+  j_wily: ['Three of a Kind', 'Full House', 'Four of a Kind', 'Five of a Kind', 'Flush House', 'Flush Five'],
+  j_crazy: ['Straight', 'Straight Flush'],
+  j_devious: ['Straight', 'Straight Flush'],
+  j_droll: ['Flush', 'Straight Flush', 'Flush House', 'Flush Five'],
+  j_crafty: ['Flush', 'Straight Flush', 'Flush House', 'Flush Five'],
+});
+
+function isHandActiveForBuffoon(visible, handName) {
+  const h = visible?.hands?.[handName];
+  if (!h) return false;
+  return Number(h.level ?? 1) >= 3 || Number(h.played ?? 0) >= 5;
+}
+
+function isHandSpecificFlatOffBuild(key, visible, ante) {
+  if (ante < 4) return false;
+  const handsList = BUFFOON_HAND_SPECIFIC_JOKERS[key];
+  if (!handsList || !visible?.hands || Object.keys(visible.hands).length === 0) return false;
+  return handsList.every(name => {
+    const h = visible.hands[name];
+    return !h || (Number(h.played ?? 0) === 0 && Number(h.level ?? 1) <= 1);
+  });
+}
+
+function parseTurtleBeanHandSizeBonus(card, isOwned) {
+  const eff = String(card?.value?.effect ?? '');
+  const m = /\+(\d+)\s+hand\s+size/i.exec(eff);
+  const hSize = m ? Number(m[1]) : (!isOwned ? 5 : 0);
+  return Number.isFinite(hSize) && hSize >= 2 ? hSize * 35 : 0;
+}
+
 function parseVisibleCounterBonus(card) {
   const eff = String(card?.value?.effect ?? '');
   if (!eff) return 0;
@@ -996,7 +1032,7 @@ function countOwnedUncommons(visible, excludeIdx = -1) {
   return count;
 }
 
-function scoreBuffoonSwapJoker(card, visible, { isOwned = false, ownedIdx = -1 } = {}) {
+export function scoreBuffoonSwapJoker(card, visible, { isOwned = false, ownedIdx = -1 } = {}) {
   if (!card || card.state?.hidden) return 0;
   const key = String(card.key ?? '');
   const ante = Number(visible.ante_num ?? 1);
@@ -1022,15 +1058,34 @@ function scoreBuffoonSwapJoker(card, visible, { isOwned = false, ownedIdx = -1 }
   } else if (BUFFOON_DECAYING_KEYS.has(key)) {
     const emptyBoardEarly = !isOwned && ante <= 2 && (visible.jokers?.cards?.length ?? 0) === 0;
     score = ante >= 5 ? 240 : emptyBoardEarly ? 420 : 380;
+    if (key === 'j_turtle_bean') score += parseTurtleBeanHandSizeBonus(card, isOwned);
   } else if (BUFFOON_STRONG_ECON_KEYS.has(key)) {
     score = ante >= 5 ? 190 : 380;
   } else if (BUFFOON_WEAK_UTILITY_KEYS.has(key)) {
-    score = ante >= 4 ? 170 : 280;
+    const straightActive = isHandActiveForBuffoon(visible, 'Straight')
+      || isHandActiveForBuffoon(visible, 'Straight Flush')
+      || hasActiveVisibleJoker(visible, 'j_runner', 'runner')
+      || hasActiveVisibleJoker(visible, 'j_order', 'order');
+    const flushActive = isHandActiveForBuffoon(visible, 'Flush')
+      || isHandActiveForBuffoon(visible, 'Straight Flush')
+      || hasActiveVisibleJoker(visible, 'j_tribe', 'tribe');
+    if ((key === 'j_shortcut' && straightActive) || (key === 'j_four_fingers' && (straightActive || flushActive))) {
+      score = isOwned ? 520 : 420;
+    } else {
+      score = ante >= 4 ? 170 : 280;
+    }
   } else if (LOW_PRIORITY_BUFFOON_JOKERS.has(key)) {
     score = 130;
+  } else if (isHandSpecificFlatOffBuild(key, visible, ante)) {
+    score = 140;
   } else {
     const hiIdx = HIGH_PRIORITY_JOKERS.indexOf(key);
     if (hiIdx >= 0) score = 460 - Math.min(120, hiIdx * 2);
+  }
+
+  if (key !== 'j_baseball' && hasActiveVisibleJoker(visible, 'j_baseball', 'baseball')) {
+    const canon = normalizeCanonicalJokerId(key);
+    if (ALL_JOKER_FACTS[canon]?.rarity === 2) score += 220;
   }
 
   if (ed === 'POLYCHROME') score += 240;
