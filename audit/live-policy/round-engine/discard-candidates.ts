@@ -51,6 +51,7 @@ interface RawDiscardCandidate {
 export interface StageCDiscardOptions {
   readonly effectiveBaselineScore?: number | undefined;
   readonly mouthFragileHighCardOpening?: boolean | undefined;
+  readonly oxAvoidanceTarget?: HandId | null | undefined;
 }
 
 export interface EvaluatedDiscardCandidate {
@@ -323,6 +324,7 @@ export function generateDiscardCandidates(
   const pace = scoreRemaining / input.handsLeft;
   const boss = input.blind.bossId;
   const mouthLock = input.blind.mouthLock;
+  const oxAvoidTarget = options.oxAvoidanceTarget ?? null;
 
   const visibleIndices: number[] = [];
   for (let i = 0; i < input.hand.length; i++) {
@@ -343,6 +345,7 @@ export function generateDiscardCandidates(
     targetEstimate?: number,
     projectSpec?: ProjectEvSpec,
   ): void => {
+    if (oxAvoidTarget && targetHand === oxAvoidTarget) return;
     const merged = new Set<number>(forced);
     for (const idx of rawDiscards) {
       if (merged.size >= limit && !merged.has(idx)) continue;
@@ -1094,6 +1097,7 @@ export function evaluateDiscardCandidates(
   }
 
   const mouthFragile = Boolean(options.mouthFragileHighCardOpening);
+  const oxAvoidTarget = options.oxAvoidanceTarget ?? null;
   const rawBestScore = bestPlay?.score ?? 0;
   const S = options.effectiveBaselineScore ?? rawBestScore;
   const pace = scoreRemaining / input.handsLeft;
@@ -1129,6 +1133,7 @@ export function evaluateDiscardCandidates(
     // Find best allowed play row from Stage A completely disjoint from D.
     let survivingRow: ScoredPlayRow | null = null;
     for (const r of allowedRows) {
+      if (oxAvoidTarget && r.handId === oxAvoidTarget) continue;
       if (r.indices.some(i => discardSet.has(i))) continue;
       if (!survivingRow || r.score > survivingRow.score
         || (r.score === survivingRow.score && compareIndexArrays(r.indices, survivingRow.indices) < 0)) {
@@ -1293,7 +1298,8 @@ export function evaluateDiscardCandidates(
       }
     }
     const basePriority = Math.max(cyclePriority, projectPriority);
-    const priority = fragileRejected ? -1 : basePriority + moneyBonus;
+    const oxRejected = Boolean(oxAvoidTarget) && (transition.delta.ramenExhausted || (transition.delta.permanentLossRank > 0 && !raw.projectSpec));
+    const priority = (fragileRejected || oxRejected) ? -1 : basePriority + moneyBonus;
 
     evaluated.push({
       indices: raw.indices,

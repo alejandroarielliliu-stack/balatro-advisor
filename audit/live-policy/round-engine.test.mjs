@@ -1199,3 +1199,189 @@ test('Cerulean Bell (B02 / FR26K5ZM): selectSafeFarmingDiscard nunca emite desca
     assert.ok(ch.params.cards.includes(5), `${tc.name}: la selección debe incluir siempre el índice forzado 5.`);
   }
 });
+
+test('Lote 4 (LOG-01 The Ox + LOG-02 Ride the Bus): preserva banca en FR26CXUS #222 y 8DEAC8L3 #155, preserva RTB en FR26DG4B #152 y respeta supervivencia H=1 D=0', () => {
+  // Case 1: #11 FR26CXUS #222 — The Ox (pair), $51, H=2, D=4 -> play High Card instead of wiping $51 with Pair.
+  const visCxus = mkVisState({
+    boss: 'The Ox',
+    ante: 7,
+    target: 70000,
+    chips: 43375,
+    money: 51,
+    handsLeft: 2,
+    handsPlayed: 2,
+    discardsLeft: 4,
+    discardsUsed: 0,
+    hands: makeAllHands({
+      high_card: { level: 2, played: 18, chips: 15, mult: 2 },
+      pair: { level: 6, played: 22, chips: 85, mult: 7 },
+      two_pair: { level: 6, played: 9, chips: 120, mult: 7 },
+      straight: { level: 2, played: 8, chips: 60, mult: 7 },
+      full_house: { level: 5, played: 3, chips: 140, mult: 12 },
+    }),
+    jokers: [
+      { id: 1, key: 'j_runner', state: [], modifier: {}, cost: { sell: 2 }, value: { effect: 'Gains +15 Chips if played hand contains a Straight (Currently +120 Chips)' } },
+      { id: 2, key: 'j_banner', state: [], modifier: {}, cost: { sell: 2 }, value: { effect: '+30 Chips for each remaining discard' } },
+      { id: 3, key: 'j_baseball', state: [], modifier: {}, cost: { sell: 4 }, value: { effect: 'Uncommon Jokers each give X1.5 Mult' } },
+      { id: 4, key: 'j_abstract', state: [], modifier: {}, cost: { sell: 2 }, value: { effect: '+3 Mult for each Joker card (Currently +15 Mult)' } },
+      { id: 5, key: 'j_constellation', state: [], modifier: {}, cost: { sell: 3 }, value: { effect: 'This Joker gains X0.1 Mult every time a Planet card is used (Currently X2.2 Mult)' } },
+    ],
+    hand: [
+      mkVisCard('Q', 'C', { id: 10 }),
+      mkVisCard('J', 'C', { id: 11 }),
+      mkVisCard('10', 'C', { id: 12 }),
+      mkVisCard('7', 'H', { id: 13 }),
+      mkVisCard('5', 'H', { id: 14 }),
+      mkVisCard('4', 'S', { id: 15 }),
+      mkVisCard('4', 'D', { id: 16 }),
+      mkVisCard('3', 'S', { id: 17 }),
+    ],
+  });
+  visCxus.blinds.boss.effect = 'Playing a Pair sets money to $0';
+  const chCxus = chooseHand(visCxus, null);
+  assert.equal(chCxus.method, 'play', 'FR26CXUS #222: debe jugar mano segura no-Ox en ritmo.');
+  assert.equal(chCxus.best?.hand, 'high_card', 'FR26CXUS #222: debe preferir High Card en vez de Pair (Ox).');
+  assert.equal(chCxus.best?.moneyDelta, 0, 'FR26CXUS #222: debe preservar los $51.');
+
+  // Case 2: #20 8DEAC8L3 #155 — The Ox (pair), $85, Bull (+170), H=4, D=3 -> discard for non-Ox project instead of wiping $85.
+  const vis8d = mkVisState({
+    boss: 'The Ox',
+    ante: 6,
+    target: 40000,
+    chips: 11250,
+    money: 85,
+    handsLeft: 4,
+    handsPlayed: 1,
+    discardsLeft: 3,
+    discardsUsed: 0,
+    hands: makeAllHands({
+      high_card: { level: 1, played: 3, chips: 5, mult: 1 },
+      pair: { level: 7, played: 21, chips: 100, mult: 8 },
+      two_pair: { level: 2, played: 6, chips: 40, mult: 3 },
+      straight: { level: 1, played: 5, chips: 30, mult: 4 },
+      flush: { level: 2, played: 5, chips: 50, mult: 6 },
+    }),
+    jokers: [
+      { id: 1, key: 'j_bull', state: [], modifier: {}, cost: { sell: 3 }, value: { effect: '+2 Chips for each $1 you have (Currently +170 Chips)' } },
+      { id: 2, key: 'j_fortune_teller', state: [], modifier: {}, cost: { sell: 3 }, value: { effect: '+1 Mult per Tarot card used this run (Currently +8 Mult)' } },
+      { id: 3, key: 'j_supernova', state: [], modifier: {}, cost: { sell: 2 }, value: { effect: 'Adds the number of times poker hand has been played this run to Mult' } },
+      { id: 4, key: 'j_ancient', state: [], modifier: {}, cost: { sell: 4 }, value: { effect: 'Each played card with Clubs gives X1.5 Mult when scored, suit changes at end of round' } },
+      { id: 5, key: 'j_ramen', state: [], modifier: {}, cost: { sell: 3 }, value: { effect: 'X2 Mult, loses X0.01 Mult per card discarded' } },
+    ],
+    hand: [
+      mkVisCard('A', 'D', { id: 20 }),
+      mkVisCard('K', 'C', { id: 21 }),
+      mkVisCard('K', 'D', { id: 22 }),
+      mkVisCard('Q', 'D', { id: 23 }),
+      mkVisCard('J', 'S', { id: 24 }),
+      mkVisCard('9', 'D', { id: 25 }),
+      mkVisCard('8', 'C', { id: 26 }),
+      mkVisCard('6', 'S', { id: 27 }),
+      mkVisCard('5', 'C', { id: 28 }),
+    ],
+  });
+  vis8d.blinds.boss.effect = 'Playing a Pair sets money to $0';
+  const ch8d = chooseHand(vis8d, null);
+  assert.equal(ch8d.method, 'discard', '8DEAC8L3 #155: debe descartar buscando mano no-Ox en vez de destruir $85 + Bull (+170).');
+  assert.ok(!ch8d.params.cards.includes(0) || !ch8d.params.cards.includes(2) || !ch8d.params.cards.includes(3) || !ch8d.params.cards.includes(5), '8DEAC8L3 #155: debe conservar parte del proyecto de Diamantes.');
+
+  // Case 3: #09 FR26DG4B #152 — Ride the Bus (+23), H=6, target=40000 -> preserve RTB on pace with High Card AH (no HQ).
+  const visDg = mkVisState({
+    boss: null,
+    ante: 6,
+    target: 40000,
+    chips: 0,
+    money: 16,
+    handsLeft: 6,
+    handsPlayed: 0,
+    discardsLeft: 3,
+    discardsUsed: 0,
+    hands: makeAllHands({
+      high_card: { level: 5, played: 23, chips: 45, mult: 5 },
+      flush: { level: 2, played: 2, chips: 50, mult: 6 },
+    }),
+    jokers: [
+      { id: 1, key: 'j_odd_todd', state: [], modifier: {}, cost: { sell: 2 }, value: { effect: 'Played cards with odd rank give +31 Chips when scored' } },
+      { id: 2, key: 'j_fortune_teller', state: [], modifier: { edition: 'HOLO' }, cost: { sell: 3 }, value: { effect: '+1 Mult per Tarot card used this run (Currently +4)' } },
+      { id: 3, key: 'j_ride_the_bus', state: [], modifier: {}, cost: { sell: 3 }, value: { effect: 'This Joker gains +1 Mult per consecutive hand played without a scoring face card (Currently +23 Mult)' } },
+      { id: 4, key: 'j_red_card', state: [], modifier: {}, cost: { sell: 2 }, value: { effect: 'This Joker gains +3 Mult when any Booster Pack is skipped (Currently +24 Mult)' } },
+      { id: 5, key: 'j_abstract', state: [], modifier: {}, cost: { sell: 2 }, value: { effect: '+3 Mult for each Joker card (Currently +15 Mult)' } },
+    ],
+    hand: [
+      mkVisCard('A', 'H', { id: 30 }),
+      mkVisCard('Q', 'H', { id: 31 }),
+      mkVisCard('8', 'D', { id: 32 }),
+      mkVisCard('7', 'H', { id: 33 }),
+      mkVisCard('6', 'S', { id: 34 }),
+      mkVisCard('5', 'H', { id: 35 }),
+      mkVisCard('5', 'C', { id: 36 }),
+      mkVisCard('3', 'H', { id: 37 }),
+    ],
+  });
+  const chDg = chooseHand(visDg, null);
+  assert.equal(chDg.method, 'play', 'FR26DG4B #152: debe jugar en ritmo.');
+  assert.ok(!chDg.params.cards.includes(1), 'FR26DG4B #152: no debe jugar QH (índice 1) y resetear Ride the Bus (+23).');
+
+  // Case 4: Negative anti-regression safety — H=1, D=0, ONLY the Ox Pair clears scoreRemaining -> MUST play Ox Pair!
+  const visSurvival = mkVisState({
+    boss: 'The Ox',
+    ante: 5,
+    target: 5000,
+    chips: 4500,
+    money: 40,
+    handsLeft: 1,
+    handsPlayed: 3,
+    discardsLeft: 0,
+    discardsUsed: 3,
+    hands: makeAllHands({
+      high_card: { level: 1, played: 2, chips: 5, mult: 1 },
+      pair: { level: 6, played: 15, chips: 85, mult: 7 },
+    }),
+    jokers: [
+      { id: 1, key: 'j_joker', state: [], modifier: {}, cost: { sell: 1 }, value: { effect: '+4 Mult' } },
+    ],
+    hand: [
+      mkVisCard('K', 'S', { id: 40 }),
+      mkVisCard('K', 'H', { id: 41 }),
+      mkVisCard('9', 'C', { id: 42 }),
+      mkVisCard('7', 'D', { id: 43 }),
+      mkVisCard('3', 'S', { id: 44 }),
+    ],
+  });
+  visSurvival.blinds.boss.effect = 'Playing a Pair sets money to $0';
+  const chSurvival = chooseHand(visSurvival, null);
+  assert.equal(chSurvival.method, 'play', 'Supervivencia H=1 D=0: debe jugar.');
+  assert.equal(chSurvival.best?.hand, 'pair', 'Supervivencia H=1 D=0: debe jugar Pair (Ox) si es la única forma de sobrevivir.');
+
+  // Case 5: Level 1 guaranteedFinish — both Ox Pair and non-Ox Flush cover scoreRemaining -> MUST pick non-Ox Flush.
+  const visGuar = mkVisState({
+    boss: 'The Ox',
+    ante: 5,
+    target: 5000,
+    chips: 4000,
+    money: 40,
+    handsLeft: 2,
+    handsPlayed: 1,
+    discardsLeft: 2,
+    discardsUsed: 0,
+    hands: makeAllHands({
+      pair: { level: 5, played: 15, chips: 70, mult: 6 },
+      flush: { level: 5, played: 2, chips: 100, mult: 12 },
+    }),
+    jokers: [
+      { id: 1, key: 'j_joker', state: [], modifier: {}, cost: { sell: 1 }, value: { effect: '+4 Mult' } },
+    ],
+    hand: [
+      mkVisCard('A', 'H', { id: 50 }),
+      mkVisCard('A', 'S', { id: 51 }),
+      mkVisCard('K', 'H', { id: 52 }),
+      mkVisCard('J', 'H', { id: 53 }),
+      mkVisCard('9', 'H', { id: 54 }),
+      mkVisCard('4', 'H', { id: 55 }),
+    ],
+  });
+  visGuar.blinds.boss.effect = 'Playing a Pair sets money to $0';
+  const chGuar = chooseHand(visGuar, null);
+  assert.equal(chGuar.method, 'play', 'Level 1 guaranteedFinish: debe cerrar la ciega.');
+  assert.equal(chGuar.best?.hand, 'flush', 'Level 1 guaranteedFinish: debe preferir Flush (no-Ox) sobre Pair (Ox).');
+});

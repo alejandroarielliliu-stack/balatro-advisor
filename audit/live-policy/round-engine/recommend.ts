@@ -36,7 +36,7 @@ import {
   maxSelectionSize,
   usesUnorderedJokerBelief,
 } from './legal-actions.ts';
-import { createRoundScorer, estimateTargetHandScore, scoreMouthHighCardRepeatable } from './scorer.ts';
+import { createRoundScorer, estimateTargetHandScore, resolveOxTargetHand, scoreMouthHighCardRepeatable } from './scorer.ts';
 import type { ScoredPlayRow } from './scorer.ts';
 import { projectDiscardTransition } from './transitions.ts';
 
@@ -788,6 +788,10 @@ function selectSafeFarmingDiscard(
   const obeliskMostPlayed = obeliskGuard ? mostPlayedHandIds(valid) : new Set<HandId>();
   const hasSquare = active.has('square') && boss !== 'the_tooth' && !active.has('half_joker');
   const hasVampire = active.has('vampire');
+  const hasCashScaler = active.has('bull') || active.has('bootstraps');
+  const oxTargetHand = resolveOxTargetHand(valid);
+  const oxGuardActive = oxTargetHand !== null
+    && (valid.money >= 15 || (hasCashScaler && valid.money >= 5));
 
   const guaranteedFinishes = allowedRows
     .filter(r => (r.scoreKind === 'exact' || r.scoreKind === 'floor') && r.score >= scoreRemaining)
@@ -798,6 +802,11 @@ function selectSafeFarmingDiscard(
         const ra = obeliskMostPlayed.has(a.handId) ? 1 : 0;
         const rb = obeliskMostPlayed.has(b.handId) ? 1 : 0;
         if (ra !== rb) return ra - rb;
+      }
+      if (oxGuardActive) {
+        const oa = a.handId === oxTargetHand ? 1 : 0;
+        const ob = b.handId === oxTargetHand ? 1 : 0;
+        if (oa !== ob) return oa - ob;
       }
       if (b.heldBlueSeals !== a.heldBlueSeals) return b.heldBlueSeals - a.heldBlueSeals;
       if (b.heldGoldCards !== a.heldGoldCards) return b.heldGoldCards - a.heldGoldCards;
@@ -980,6 +989,11 @@ function selectSafeFarmingDiscard(
         const rb = obeliskMostPlayed.has(b.handId) ? 1 : 0;
         if (ra !== rb) return ra - rb;
       }
+      if (oxGuardActive) {
+        const oa = a.handId === oxTargetHand ? 1 : 0;
+        const ob = b.handId === oxTargetHand ? 1 : 0;
+        if (oa !== ob) return oa - ob;
+      }
       if (b.score !== a.score) return b.score - a.score;
       if (b.heldBlueSeals !== a.heldBlueSeals) return b.heldBlueSeals - a.heldBlueSeals;
       if (b.heldGoldCards !== a.heldGoldCards) return b.heldGoldCards - a.heldGoldCards;
@@ -1002,7 +1016,7 @@ function selectSafeFarmingDiscard(
     : rankedPlays;
   const mouthBest = mouthPool[0] ?? rankedPlays[0]!;
   const bestNonFace = (!estimatedFinish && hasRideTheBus)
-    ? mouthPool.find(r => !r.triggersFace && r.score >= mouthBest.score * 0.65) ?? null
+    ? mouthPool.find(r => !r.triggersFace && (r.score * valid.handsLeft >= scoreRemaining || r.score >= mouthBest.score * 0.65)) ?? null
     : null;
   const baseChosen = estimatedFinish ?? bestNonFace ?? mouthBest;
   // POL-01: Obelisk protection — avoid resetting Obelisk when a non-most-played hand stays on pace or >= 65% of baseChosen.
@@ -1013,6 +1027,17 @@ function selectSafeFarmingDiscard(
         && (r.score * valid.handsLeft >= scoreRemaining || r.score >= baseChosen.score * 0.65)) ?? null
     : null;
   let chosen = bestNonObeliskReset ?? baseChosen;
+  // LOG-01 Level 2: The Ox protection — prefer any non-Ox play on pace over wiping bankroll.
+  const bestNonOx = (!estimatedFinish && oxGuardActive && chosen.handId === oxTargetHand)
+    ? mouthPool.find(r =>
+        r.handId !== oxTargetHand
+        && (!hasRideTheBus || !r.triggersFace)
+        && (!obeliskGuard || !obeliskMostPlayed.has(r.handId))
+        && r.score * valid.handsLeft >= scoreRemaining)
+      ?? mouthPool.find(r => r.handId !== oxTargetHand && r.score * valid.handsLeft >= scoreRemaining)
+      ?? null
+    : null;
+  if (bestNonOx) chosen = bestNonOx;
 
   // POL-01: Safe farming upgrade while on pace (Square Joker 4-card play, Vampire enhanced scoring cards).
   if (!estimatedFinish && chosen.score * valid.handsLeft >= scoreRemaining) {
@@ -1021,6 +1046,7 @@ function selectSafeFarmingDiscard(
       && r.score >= chosen.score * 0.85
       && (!hasRideTheBus || !r.triggersFace)
       && (!obeliskGuard || !obeliskMostPlayed.has(r.handId))
+      && (!oxGuardActive || r.handId !== oxTargetHand)
       && r.heldBlueSeals >= chosen.heldBlueSeals
       && r.heldGoldCards >= chosen.heldGoldCards
       && r.playedGlass <= chosen.playedGlass
@@ -1054,6 +1080,21 @@ function selectSafeFarmingDiscard(
   const isFragileMouthHighCard = mouthHighCardRepeatable !== null
     && (chosen.score + (valid.handsLeft - 1) * mouthHighCardRepeatable < scoreRemaining);
   const onPace = chosen.score * valid.handsLeft >= scoreRemaining && !isFragileMouthHighCard;
+  const reachableNonOxPace = oxGuardActive && oxTargetHand !== null
+    ? (['high_card', 'pair', 'two_pair', 'three_kind', 'straight', 'flush', 'full_house', 'four_kind'] as const)
+        .some(h => h !== oxTargetHand && estimateTargetHandScore(valid, h) >= pace)
+    : false;
+  const oxDiscardProtect = oxGuardActive
+    && onPace
+    && !estimatedFinish
+    && chosen.handId === oxTargetHand
+    && canDiscard(valid)
+    && valid.handsLeft >= 2
+    && (valid.money >= 25 || (hasCashScaler && valid.money >= 15))
+    && reachableNonOxPace;
+  const bestNonOxPlay = oxDiscardProtect
+    ? (mouthPool.find(r => r.handId !== oxTargetHand) ?? null)
+    : null;
   const unknownMouthLock = boss === 'the_mouth' && valid.handsUsed > 0 && valid.blind.mouthLock === null;
 
   // Hidden cards in hand when under pace -> discard hidden cards (never mix useful visible cards) or risk on last hand / high_card.
@@ -1124,7 +1165,7 @@ function selectSafeFarmingDiscard(
     };
   };
 
-  if (onPace) {
+  if (onPace && !oxDiscardProtect) {
     // POL-01: Safe farming discard (Trading Card / Mail-In Rebate / Purple Seal / Castle) when on pace
     // and the preserved play remains cleanly on pace after discarding disjoint expendable cards.
     const farmDiscard = selectSafeFarmingDiscard(valid, chosen, stageB, active, pace, hiddenIndices, limit);
@@ -1214,16 +1255,18 @@ function selectSafeFarmingDiscard(
     return buildPlayDecision(primary, secondary, 0, 0);
   }
 
-  // Stage C Step 4: Under pace (or fragile Mouth High Card opening) & legal discards exist -> evaluate up to 15 candidates deterministically.
+  // Stage C Step 4: Under pace (or fragile Mouth High Card opening / Ox bankroll protect) & legal discards exist -> evaluate up to 15 candidates deterministically.
   const stageC = evaluateDiscardCandidates(
     valid,
     rows,
-    chosen,
+    oxDiscardProtect ? bestNonOxPlay : chosen,
     stageB,
     scoreRemaining,
     isFragileMouthHighCard
       ? { effectiveBaselineScore: mouthHighCardRepeatable!, mouthFragileHighCardOpening: true }
-      : undefined,
+      : oxDiscardProtect
+        ? { effectiveBaselineScore: bestNonOxPlay?.score ?? 0, oxAvoidanceTarget: oxTargetHand }
+        : undefined,
   );
   for (const note of stageC.limitedCoverageNotes) limitations.push(note);
   const bestCand = stageC.bestCandidate;
@@ -1231,16 +1274,18 @@ function selectSafeFarmingDiscard(
   const isLastHand = valid.handsLeft === 1;
   // BUG-05: Never discard to destroy permanent scalers (Ramen, Green Joker, Blue Joker) when
   // discarding drops preservedScore AND no reachable standard hand type can even beat `chosen.score`.
+  const effectiveChosenScore = oxDiscardProtect ? (bestNonOxPlay?.score ?? 0) : chosen.score;
+  const fallbackReachableHands: readonly HandId[] = ['pair', 'two_pair', 'three_kind', 'straight', 'flush', 'full_house', 'four_kind'];
   const reachableTargetHands: readonly HandId[] = (bestCand?.targetHand && bestCand.targetHand !== chosen.handId)
     ? [bestCand.targetHand]
-    : ['pair', 'two_pair', 'three_kind', 'straight', 'flush', 'full_house', 'four_kind'];
+    : (oxDiscardProtect ? fallbackReachableHands.filter(h => h !== oxTargetHand) : fallbackReachableHands);
   const maxReachableTargetScore = bestCand
     ? Math.max(...reachableTargetHands.map(h => estimateTargetHandScore(valid, h)))
     : 0;
   const destructiveDominatedDiscard = bestCand !== null
     && bestCand.delta.permanentLossRank > 0
-    && bestCand.preservedScore < chosen.score
-    && maxReachableTargetScore <= chosen.score;
+    && bestCand.preservedScore < effectiveChosenScore
+    && maxReachableTargetScore <= effectiveChosenScore;
   const hasTerminalConditionalUpside = [...active].some(id => TERMINAL_UPSIDE_XMULT_JOKERS.has(id));
   const lastHandDesperationAllowed = bestCand !== null
     && isLastHand
