@@ -1131,3 +1131,71 @@ test('Cerulean Bell forced_highlight (state.highlight / forced_highlight): nunca
   });
   assert.deepEqual(buildRoundInput(nonBellVis, null).blind.forcedIndices, []);
 });
+
+test('Cerulean Bell (B02 / FR26K5ZM): selectSafeFarmingDiscard nunca emite descarte sin forcedIndices (Purple Seal / Trading / Mail / Castle)', () => {
+  const baseHand = () => [
+    mkVisCard('K', 'C', { id: 11, enh: 'MULT' }),
+    mkVisCard('K', 'D', { id: 24, enh: 'MULT' }),
+    mkVisCard('J', 'D', { id: 23, enh: 'MULT' }),
+    mkVisCard('9', 'H', { id: 34 }),
+    mkVisCard('8', 'H', { id: 33 }),
+    { ...mkVisCard('6', 'C', { id: 5 }), state: { highlight: true } }, // forced index 5
+    mkVisCard('5', 'D', { id: 17 }),
+    mkVisCard('3', 'C', { id: 19, seal: 'PURPLE' }), // expendable Purple Seal index 7
+    mkVisCard('2', 'H', { id: 27 }),
+  ];
+  const makeBellFarmVis = ({ chips, jokers, discardsUsed = 0, freeCons = 1 }) => {
+    const vis = mkVisState({
+      boss: 'Cerulean Bell',
+      ante: 8,
+      target: 100000,
+      chips,
+      handsLeft: 4,
+      handsPlayed: 1,
+      discardsLeft: 3 - discardsUsed,
+      discardsUsed,
+      hands: makeAllHands({
+        high_card: { level: 10, played: 35, chips: 95, mult: 10 },
+        straight: { level: 4, played: 6, chips: 120, mult: 13 },
+      }),
+      jokers,
+      hand: baseHand(),
+    });
+    vis.consumables = { limit: 2, count: 2 - freeCons, cards: freeCons === 1 ? [{ id: 289, key: 'c_chariot', set: 'TAROT', label: 'The Chariot', state: [], modifier: {}, cost: { sell: 1 } }] : [] };
+    return vis;
+  };
+  const baseJokers = [
+    { id: 59, key: 'j_runner', state: [], modifier: {}, cost: { sell: 2 }, value: { effect: 'Gains +15 Chips if played hand contains a Straight (Currently +60 Chips)' } },
+    { id: 80, key: 'j_half', state: [], modifier: {}, cost: { sell: 2 }, value: { effect: 'Half Joker' } },
+    { id: 205, key: 'j_supernova', state: [], modifier: {}, cost: { sell: 2 }, value: { effect: 'Supernova' } },
+    { id: 53, key: 'j_stencil', state: [], modifier: { edition: 'POLYCHROME' }, cost: { sell: 6 }, value: { effect: 'X1 Mult for each empty Joker slot (Currently X1 Mult)' } },
+  ];
+  const cases = [
+    // onPace with Purple Seal (FR26K5ZM A8 R23)
+    { name: 'onPace + Purple Seal', chips: 38808, jokers: baseJokers, discardsUsed: 0 },
+    // guaranteedFinish with Purple Seal
+    { name: 'guaranteedFinish + Purple Seal', chips: 70000, jokers: baseJokers, discardsUsed: 0 },
+    // Trading Card (discardsUsed === 0)
+    {
+      name: 'onPace + Trading Card',
+      chips: 38808,
+      jokers: [...baseJokers, { id: 91, key: 'j_trading', state: [], modifier: {}, cost: { sell: 3 }, value: { effect: 'If first discard of round has only 1 card, destroy it and earn $3' } }],
+      discardsUsed: 0,
+    },
+    // Mail-In Rebate matching expendable 2H
+    {
+      name: 'onPace + Mail-In Rebate',
+      chips: 38808,
+      jokers: [...baseJokers, { id: 92, key: 'j_mail', state: [], modifier: {}, cost: { sell: 2 }, value: { effect: 'Earn $5 for each discarded 2, rank changes every round' } }],
+      discardsUsed: 1,
+    },
+  ];
+  for (const tc of cases) {
+    const vis = makeBellFarmVis(tc);
+    const ri = buildRoundInput(vis, null);
+    assert.deepEqual(ri.blind.forcedIndices, [5], `${tc.name}: debe detectar índice forzado 5.`);
+    const ch = chooseHand(vis, null);
+    assert.equal(ch.method, 'play', `${tc.name}: no debe emitir descarte de granjeo en Cerulean Bell.`);
+    assert.ok(ch.params.cards.includes(5), `${tc.name}: la selección debe incluir siempre el índice forzado 5.`);
+  }
+});

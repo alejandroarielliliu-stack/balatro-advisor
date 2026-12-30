@@ -653,6 +653,7 @@ function selectSafeFarmingDiscard(
   if (!canDiscard(input)) return null;
   if (hiddenIndices.length > 0) return null;
   if (input.blind.bossId === 'the_hook') return null;
+  if (input.blind.forcedIndices.length > 0 || input.blind.bossId === 'cerulean_bell') return null;
   if (active.has('green_joker') || active.has('ramen') || active.has('delayed_grat')) return null;
 
   const known = effectiveKnownJokers(input);
@@ -733,7 +734,7 @@ function selectSafeFarmingDiscard(
   }
 
   // 4. Castle (+3 chips per matching suit discarded).
-  if (castleSuits.size > 0 && input.drawBelief.drawCount > 0) {
+  if (castleSuits.size > 0 && (input.drawBelief.drawCount ?? 0) > 0) {
     const castleIdx: number[] = [];
     for (let i = 0; i < input.hand.length; i++) {
       if (!isExpendableForFarm(i, true)) continue;
