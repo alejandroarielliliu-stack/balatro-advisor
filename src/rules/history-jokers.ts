@@ -44,7 +44,7 @@ function historyCount(ctx:FullJokerContext,field:'handCounts'|'roundHandCounts',
 function composition(state:GameState){const d=need(state.observed.deck,'$.observed.deck');return 'cards' in d?d.cards:standardDeck();}
 function suitMatches(card:Card,target:number,physical:readonly JokerInstance[]){
  if(card.enhancement==='stone')return false;
- if(card.enhancement==='wild')return true;
+ if(card.enhancement==='wild'&&!card.debuff)return true;
  const suit=suits[target]!;
  return card.suit===suit||physical.some(j=>j.catalogId==='smeared')&&(['S','C'].includes(card.suit)===['S','C'].includes(suit));
 }

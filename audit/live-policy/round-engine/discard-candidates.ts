@@ -248,7 +248,7 @@ function estimateProjectOutsAndPool(
     let heldSuit = 0;
     for (let i = 0; i < input.hand.length; i++) {
       const vc = visibleCard(input, i);
-      if (vc && matchesSuit(vc.card, spec.flushSuit, hasSmeared)) heldSuit++;
+      if (vc && matchesSuit(vc.card, spec.flushSuit, hasSmeared, vc.debuffed)) heldSuit++;
     }
     const suitCap = hasSmeared ? 26 : 13;
     return { N, K: Math.max(0, suitCap - heldSuit) };
@@ -827,7 +827,7 @@ export function generateDiscardCandidates(
     for (const suit of suitsToCheck) {
       const matching = visibleIndices.filter(i => {
         const vc = visibleCard(input, i);
-        return vc !== null && matchesSuit(vc.card, suit, hasSmeared);
+        return vc !== null && matchesSuit(vc.card, suit, hasSmeared, vc.debuffed);
       });
       const minKeep = mouthLock !== null ? 2 : Math.max(2, flushLen - 2);
       if (matching.length < minKeep || matching.length >= flushLen) continue;

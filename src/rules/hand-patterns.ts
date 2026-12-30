@@ -1,6 +1,6 @@
 import type {Card} from '../catalog/initial.js';
 import {rankValue} from '../catalog/initial.js';
-export const suitMatches=(card:Card,suit:string,smeared=false)=>card.enhancement!=='stone'&&(card.enhancement==='wild'||card.suit===suit||(smeared&&(['S','C'].includes(card.suit)===['S','C'].includes(suit))));
+export const suitMatches=(card:Card,suit:string,smeared=false)=>card.enhancement!=='stone'&&((card.enhancement==='wild'&&!card.debuff)||card.suit===suit||(smeared&&(['S','C'].includes(card.suit)===['S','C'].includes(suit))));
 /** Mirrors the rank walk in get_straight, including low Ace and a single missing rank per gap. */
 export function handPatterns(cards:readonly Card[],ids:readonly string[]){
  const minimum=ids.includes('four_fingers')?4:5,smeared=ids.includes('smeared'),shortcut=ids.includes('shortcut');

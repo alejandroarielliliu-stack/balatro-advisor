@@ -217,11 +217,13 @@ function encodeCardTuple(card: CardSpec, debuffed: boolean): number[] | null {
   const rankIdx = RANKS.indexOf(card.rank);
   const suitIdx = EFHIII_SUITS[card.suit];
   const edition = EFHIII_EDITIONS[card.edition ?? 'base'];
-  const enhancement = EFHIII_ENHANCEMENTS[card.enhancement ?? 'none'];
+  const rawEnhancement = EFHIII_ENHANCEMENTS[card.enhancement ?? 'none'];
   const seal = EFHIII_SEALS[card.seal ?? 'none'];
-  if (rankIdx < 0 || suitIdx === undefined || edition === undefined || enhancement === undefined || seal === undefined) {
+  if (rankIdx < 0 || suitIdx === undefined || edition === undefined || rawEnhancement === undefined || seal === undefined) {
     return null;
   }
+  // Balatro 1.0.1o-FULL Card:is_suit(suit, nil, true): debuffed Wild cards lose Wild and fall back to printed base suit.
+  const enhancement = debuffed && card.enhancement === 'wild' ? EFHIII_ENHANCEMENTS.none : rawEnhancement;
   return [rankIdx, suitIdx, edition, enhancement, seal, card.extraChips ?? 0, debuffed ? 1 : 0];
 }
 
@@ -833,7 +835,7 @@ function computeVisibleFallbackStages(
             const allBlack = heldVisibleIndices.every(i => {
               const hc = input.hand[i];
               if (!hc || hc.visibility !== 'visible') return false;
-              return hc.card.enhancement === 'wild' || hc.card.suit === 'S' || hc.card.suit === 'C';
+              return hc.card.enhancement !== 'stone' && ((hc.card.enhancement === 'wild' && !hc.debuffed) || hc.card.suit === 'S' || hc.card.suit === 'C');
             });
             if (allBlack) xMult *= 3;
           }

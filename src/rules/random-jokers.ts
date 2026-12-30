@@ -20,7 +20,7 @@ function isFace(card:Card,physical:readonly JokerInstance[]):boolean {
   return physical.some(j=>j.catalogId==='pareidolia')||card.enhancement!=='stone'&&['J','Q','K'].includes(card.rank);
 }
 function isHeart(card:Card,physical:readonly JokerInstance[]):boolean {
-  return card.enhancement!=='stone'&&(card.enhancement==='wild'||card.suit==='H'||card.suit==='D'&&physical.some(j=>j.catalogId==='smeared'));
+  return card.enhancement!=='stone'&&((card.enhancement==='wild'&&!card.debuff)||card.suit==='H'||card.suit==='D'&&physical.some(j=>j.catalogId==='smeared'));
 }
 export function levelUp(state:GameState,hand:HandId):void {
   const bases=need(state.observed.handBases,'$.observed.handBases');

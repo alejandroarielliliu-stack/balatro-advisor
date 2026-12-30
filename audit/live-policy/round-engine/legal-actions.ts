@@ -86,9 +86,9 @@ export function activeJokerSet(input: RoundInput): Set<string> {
   return set;
 }
 
-export function matchesSuit(card: CardSpec, target: Suit, hasSmeared: boolean): boolean {
+export function matchesSuit(card: CardSpec, target: Suit, hasSmeared: boolean, debuffed = false): boolean {
   if (card.enhancement === 'stone') return false;
-  if (card.enhancement === 'wild') return true;
+  if (card.enhancement === 'wild' && !debuffed) return true;
   if (!hasSmeared) return card.suit === target;
   const redA = card.suit === 'H' || card.suit === 'D';
   const redB = target === 'H' || target === 'D';
@@ -184,7 +184,7 @@ function seedLargeHandRepresentatives(
     const matching = visibleIndices
       .filter(idx => {
         const vc = visibleCardAt(input, idx);
-        return vc !== null && matchesSuit(vc.card, suit, hasSmeared);
+        return vc !== null && matchesSuit(vc.card, suit, hasSmeared, vc.debuffed);
       })
       .sort((a, b) => {
         const ca = visibleCardAt(input, a);

@@ -741,7 +741,7 @@ function selectSafeFarmingDiscard(
       const hc = input.hand[i]!;
       if (hc.visibility === 'visible' && !hc.debuffed) {
         for (const s of castleSuits) {
-          if (matchesSuit(hc.card, s, hasSmeared)) {
+          if (matchesSuit(hc.card, s, hasSmeared, hc.debuffed)) {
             castleIdx.push(i);
             break;
           }

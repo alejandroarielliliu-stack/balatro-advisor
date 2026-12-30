@@ -236,7 +236,7 @@ function knownCounter(joker:JokerInstance,...keys:string[]):number|undefined {
 
 function suitMatchesIdx(card:CompiledCard,suitIdx:number,smeared:boolean):boolean {
  if(card.enh===ENH_STONE)return false;
- if(card.enh===ENH_WILD)return true;
+ if(card.enh===ENH_WILD&&!card.debuffed)return true;
  if(!smeared)return card.suit===suitIdx;
  const cRed=card.suit===1||card.suit===2;
  const tRed=suitIdx===1||suitIdx===2;
@@ -798,7 +798,7 @@ function scorePlay(
  if(cfg.hasBlackboard&&blackboardOk){
   for(let i=0;i<held.length;i++){
    const c=held[i]!;
-   if(c.enh===ENH_WILD)continue;
+   if(c.enh===ENH_WILD&&!c.debuffed)continue;
    if(c.enh===ENH_STONE){blackboardOk=false;break;}
    if(c.suit!==0&&c.suit!==3){blackboardOk=false;break;}
   }

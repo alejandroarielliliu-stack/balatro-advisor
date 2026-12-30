@@ -35,9 +35,10 @@ function units(value:number,unit:number,label:string):number {
  const n=value/unit;if(!Number.isSafeInteger(n))throw new Error(`EFHIII no representa exactamente el contador ${label}.`);return n;
 }
 function encodeCard(card:Card):number[] {
- const rank=RANKS.indexOf(card.rank),edition=EDITIONS[card.edition],enhancement=ENHANCEMENTS[card.enhancement];
- if(rank<0||edition===undefined||enhancement===undefined)throw new Error(`EFHIII fuera de cobertura para ${card.instanceId}: ${card.enhancement}/${card.edition}.`);
+ const rank=RANKS.indexOf(card.rank),edition=EDITIONS[card.edition],rawEnhancement=ENHANCEMENTS[card.enhancement];
+ if(rank<0||edition===undefined||rawEnhancement===undefined)throw new Error(`EFHIII fuera de cobertura para ${card.instanceId}: ${card.enhancement}/${card.edition}.`);
  if(!['none','red'].includes(card.seal))throw new Error(`EFHIII: sello ${card.seal} pendiente de equivalencia en este adaptador.`);
+ const enhancement=card.debuff&&card.enhancement==='wild'?0:rawEnhancement;
  return [rank,SUITS[card.suit],edition,enhancement,card.seal==='red'?2:0,finite(card.extraChips,'fichas permanentes'),card.debuff?1:0];
 }
 function jokerValue(j:JokerInstance,physical:readonly JokerInstance[],deck:readonly Card[],state:GameState,input:HandInput):number {

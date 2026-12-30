@@ -5,6 +5,7 @@ import { createPilotEfhiiiEvaluator } from './pilot_efhiii.mjs';
 import { chooseHand } from './choose_hand.mjs';
 import { buildRoundInput } from './round-adapter.mjs';
 import { createRoundScorer } from './round-engine/scorer.ts';
+import { matchesSuit } from './round-engine/legal-actions.ts';
 
 const HAND_ID_TO_NAME = {
   high_card: 'High Card',
@@ -244,4 +245,207 @@ test('PR B2.1a AJL7LCXX #195 (The Hook): conserva scoreKind=estimate con Steel e
   assert.equal(hookAfterDiscard?.chips, 179);
   assert.equal(hookAfterDiscard?.mult, 69);
   assert.equal(hookAfterDiscard?.score, 12351);
+});
+
+function toPilotCard(vis, idx) {
+  const c = vis.hand.cards[idx];
+  return {
+    instanceId: `visible-${idx}`,
+    rank: c.value.rank === 'T' ? '10' : c.value.rank,
+    suit: c.value.suit,
+    edition: (c.modifier?.edition ?? 'base').toLowerCase(),
+    enhancement: (c.modifier?.enhancement ?? 'none').toLowerCase(),
+    seal: (c.modifier?.seal ?? 'none').toLowerCase(),
+    extraChips: 0,
+    debuff: Boolean(c.state?.debuff),
+  };
+}
+
+test('Debuffed Wild H326RIKK #159 (The Club): pierde Wild y puntua 3.072 Pair en efhiii, fallback y pilot_efhiii', () => {
+  const vis = {
+    state: 'SELECTING_HAND',
+    ante_num: 5,
+    round_num: 15,
+    won: false,
+    money: 39,
+    deck: 'BLUE',
+    stake: 'WHITE',
+    round: { hands_left: 3, discards_left: 3, chips: 18788, reroll_cost: 5 },
+    hand: {
+      count: 8,
+      limit: 8,
+      cards: [
+        { id: 1, value: { suit: 'S', rank: 'A', effect: 'Wild Card' }, modifier: { seal: 'BLUE', enhancement: 'WILD' }, state: { debuff: true } },
+        { id: 2, value: { suit: 'D', rank: 'A', effect: 'Default Base' }, modifier: [], state: [] },
+        { id: 3, value: { suit: 'D', rank: 'J', effect: 'Bonus' }, modifier: { enhancement: 'BONUS' }, state: [] },
+        { id: 4, value: { suit: 'C', rank: '8', effect: 'Default Base' }, modifier: [], state: { debuff: true } },
+        { id: 5, value: { suit: 'C', rank: '7', effect: 'Default Base' }, modifier: [], state: { debuff: true } },
+        { id: 6, value: { suit: 'D', rank: '7', effect: 'Default Base' }, modifier: [], state: [] },
+        { id: 7, value: { suit: 'D', rank: '4', effect: 'Default Base' }, modifier: [], state: [] },
+        { id: 8, value: { suit: 'S', rank: '2', effect: 'Default Base' }, modifier: [], state: [] },
+      ],
+    },
+    jokers: {
+      limit: 5,
+      count: 5,
+      cards: [
+        { id: 10, key: 'j_selzer', state: [], modifier: [], cost: { sell: 2 }, value: { effect: 'Retrigger all cards played for the next 5 hands' } },
+        { id: 11, key: 'j_mystic_summit', state: [], modifier: { enhancement: 'NO DISCARD MULT' }, cost: { sell: 2 }, value: { effect: 'Mystic Summit' } },
+        { id: 12, key: 'j_red_card', state: [], modifier: [], cost: { sell: 2 }, value: { effect: 'This Joker gains +3 Mult when any Booster Pack is skipped (Currently +30 Mult)' } },
+        { id: 13, key: 'j_photograph', state: [], modifier: [], cost: { sell: 2 }, value: { effect: 'Photograph' } },
+        { id: 14, key: 'j_blackboard', state: [], modifier: [], cost: { sell: 2 }, value: { effect: 'Blackboard' } },
+      ],
+    },
+    consumables: { limit: 2, count: 0, cards: [] },
+    used_vouchers: { v_clearance_sale: '' },
+    blinds: {
+      boss: { status: 'CURRENT', name: 'The Club', type: 'BOSS', effect: 'All Club cards are debuffed', score: 22000 },
+    },
+    hands: {
+      ...REAL_BASE_HANDS,
+      'Four of a Kind': { level: 1, chips: 60, mult: 7, played: 1, played_this_round: 0 },
+      'Full House': { level: 1, chips: 40, mult: 4, played: 1, played_this_round: 0 },
+      Flush: { level: 1, chips: 35, mult: 4, played: 4, played_this_round: 0 },
+      Straight: { level: 3, chips: 90, mult: 10, played: 6, played_this_round: 1 },
+      'Three of a Kind': { level: 1, chips: 30, mult: 3, played: 1, played_this_round: 0 },
+      'Two Pair': { level: 2, chips: 40, mult: 3, played: 10, played_this_round: 1 },
+      Pair: { level: 1, chips: 10, mult: 2, played: 14, played_this_round: 0 },
+      'High Card': { level: 1, chips: 5, mult: 1, played: 5, played_this_round: 0 },
+    },
+  };
+
+  const playedIdx = [0, 1, 2, 5, 6];
+  const heldIdx = [3, 4, 7];
+
+  const efEv = createPilotEfhiiiEvaluator(vis, { boss: 'The Club' });
+  assert.ok(efEv, 'pilot_efhiii debe soportar H326RIKK #159');
+  const efRes = efEv.evaluate(playedIdx.map(i => toPilotCard(vis, i)), heldIdx.map(i => toPilotCard(vis, i)));
+  assert.equal(efRes?.chips, 32);
+  assert.equal(efRes?.mult, 96);
+  assert.equal(efRes?.score, 3072);
+
+  const roundInput = buildRoundInput(vis);
+  const efScorer = createRoundScorer(roundInput, { allowEfhiii: true });
+  const efRow = efScorer.evaluateSelection(playedIdx, 0);
+  assert.equal(efRow?.engine, 'efhiii');
+  assert.equal(efRow?.handId, 'pair');
+  assert.equal(efRow?.chips, 32);
+  assert.equal(efRow?.mult, 96);
+  assert.equal(efRow?.score, 3072);
+
+  const fbScorer = createRoundScorer(roundInput, { allowEfhiii: false });
+  const fbRow = fbScorer.evaluateSelection(playedIdx, 0);
+  assert.equal(fbRow?.handId, 'pair');
+  assert.equal(fbRow?.chips, 32);
+  assert.equal(fbRow?.mult, 96);
+  assert.equal(fbRow?.score, 3072);
+
+  assert.equal(matchesSuit(roundInput.hand[0].card, 'D', false, true), false);
+  assert.equal(matchesSuit(roundInput.hand[0].card, 'S', false, true), true);
+  assert.equal(matchesSuit(roundInput.hand[0].card, 'D', false, false), true);
+});
+
+test('Debuffed Wild H326JDZO #213 (The Head): pierde Wild y puntua 3.395 Pair en efhiii, fallback y pilot_efhiii', () => {
+  const vis = {
+    state: 'SELECTING_HAND',
+    ante_num: 7,
+    round_num: 21,
+    won: false,
+    money: 11,
+    deck: 'BLUE',
+    stake: 'WHITE',
+    round: { hands_left: 5, discards_left: 0, chips: 0, reroll_cost: 5 },
+    hand: {
+      count: 8,
+      limit: 8,
+      cards: [
+        { id: 1, value: { suit: 'S', rank: 'K', effect: 'Default Base' }, modifier: [], state: [] },
+        { id: 2, value: { suit: 'S', rank: 'T', effect: 'Default Base' }, modifier: [], state: [] },
+        { id: 3, value: { suit: 'C', rank: 'T', effect: 'Default Base' }, modifier: [], state: [] },
+        { id: 4, value: { suit: 'D', rank: 'T', effect: 'Wild Card' }, modifier: { seal: 'PURPLE', enhancement: 'WILD' }, state: { debuff: true } },
+        { id: 5, value: { suit: 'S', rank: '8', effect: 'Default Base' }, modifier: [], state: [] },
+        { id: 6, value: { suit: 'H', rank: '6', effect: 'Default Base' }, modifier: [], state: { debuff: true } },
+        { id: 7, value: { suit: 'S', rank: '5', effect: 'Default Base' }, modifier: [], state: [] },
+        { id: 8, value: { suit: 'H', rank: '4', effect: 'Default Base' }, modifier: [], state: { debuff: true } },
+      ],
+    },
+    jokers: {
+      limit: 5,
+      count: 5,
+      cards: [
+        { id: 10, key: 'j_clever', state: [], modifier: [], cost: { sell: 2 }, value: { effect: 'Clever Joker' } },
+        { id: 11, key: 'j_blue_joker', state: [], modifier: [], cost: { sell: 2 }, value: { effect: '+2 Chips for each remaining card in deck (Currently +62 Chips)' } },
+        { id: 12, key: 'j_red_card', state: [], modifier: [], cost: { sell: 2 }, value: { effect: 'This Joker gains +3 Mult when any Booster Pack is skipped (Currently +24 Mult)' } },
+        { id: 13, key: 'j_mad', state: [], modifier: { enhancement: 'TYPE MULT' }, cost: { sell: 2 }, value: { effect: 'Mad Joker' } },
+        { id: 14, key: 'j_jolly', state: [], modifier: { enhancement: 'TYPE MULT' }, cost: { sell: 1 }, value: { effect: 'Jolly Joker' } },
+      ],
+    },
+    consumables: { limit: 2, count: 0, cards: [] },
+    used_vouchers: { v_telescope: '' },
+    blinds: {
+      boss: { status: 'CURRENT', name: 'The Head', type: 'BOSS', effect: 'All Heart cards are debuffed', score: 70000 },
+    },
+    hands: {
+      ...REAL_BASE_HANDS,
+      'Four of a Kind': { level: 1, chips: 60, mult: 7, played: 1, played_this_round: 0 },
+      Flush: { level: 2, chips: 50, mult: 6, played: 5, played_this_round: 0 },
+      Straight: { level: 1, chips: 30, mult: 4, played: 5, played_this_round: 0 },
+      'Three of a Kind': { level: 1, chips: 30, mult: 3, played: 4, played_this_round: 0 },
+      'Two Pair': { level: 12, chips: 240, mult: 13, played: 27, played_this_round: 0 },
+      Pair: { level: 2, chips: 25, mult: 3, played: 7, played_this_round: 0 },
+      'High Card': { level: 2, chips: 15, mult: 2, played: 7, played_this_round: 0 },
+    },
+  };
+
+  const playedIdx = [0, 1, 3, 4, 6];
+  const heldIdx = [2, 5, 7];
+
+  const efEv = createPilotEfhiiiEvaluator(vis, { boss: 'The Head' });
+  assert.ok(efEv, 'pilot_efhiii debe soportar H326JDZO #213');
+  const efRes = efEv.evaluate(playedIdx.map(i => toPilotCard(vis, i)), heldIdx.map(i => toPilotCard(vis, i)));
+  assert.equal(efRes?.chips, 97);
+  assert.equal(efRes?.mult, 35);
+  assert.equal(efRes?.score, 3395);
+
+  const roundInput = buildRoundInput(vis);
+  const efScorer = createRoundScorer(roundInput, { allowEfhiii: true });
+  const efRow = efScorer.evaluateSelection(playedIdx, 0);
+  assert.equal(efRow?.engine, 'efhiii');
+  assert.equal(efRow?.handId, 'pair');
+  assert.equal(efRow?.chips, 97);
+  assert.equal(efRow?.mult, 35);
+  assert.equal(efRow?.score, 3395);
+
+  const fbScorer = createRoundScorer(roundInput, { allowEfhiii: false });
+  const fbRow = fbScorer.evaluateSelection(playedIdx, 0);
+  assert.equal(fbRow?.handId, 'pair');
+  assert.equal(fbRow?.chips, 97);
+  assert.equal(fbRow?.mult, 35);
+  assert.equal(fbRow?.score, 3395);
+});
+
+test('Blackboard + Wild retenida: roja debuffed rompe x3, roja activa o trebol debuffed lo cumplen (efhiii === fallback)', () => {
+  const jokers = [{ catalogId: 'blackboard', edition: 'base', debuffed: false, sellValue: 4, counters: {}, targetHand: null, targetSuit: null }];
+  const cases = [
+    { name: 'D_A Wild debuffed', held: { suit: 'D', enhancement: 'wild', debuffed: true }, expectedMult: 2, expectedScore: 44 },
+    { name: 'D_A Wild active', held: { suit: 'D', enhancement: 'wild', debuffed: false }, expectedMult: 6, expectedScore: 132 },
+    { name: 'C_A Wild debuffed', held: { suit: 'C', enhancement: 'wild', debuffed: true }, expectedMult: 6, expectedScore: 132 },
+  ];
+  for (const tc of cases) {
+    const input = makeRoundInput({
+      jokers,
+      hand: [
+        { visibility: 'visible', debuffed: false, card: { rank: '6', suit: 'S', enhancement: 'none', edition: 'base', seal: 'none', extraChips: 0 } },
+        { visibility: 'visible', debuffed: false, card: { rank: '6', suit: 'C', enhancement: 'none', edition: 'base', seal: 'none', extraChips: 0 } },
+        { visibility: 'visible', debuffed: tc.held.debuffed, card: { rank: 'A', suit: tc.held.suit, enhancement: tc.held.enhancement, edition: 'base', seal: 'none', extraChips: 0 } },
+      ],
+    });
+    const efRow = createRoundScorer(input, { allowEfhiii: true }).evaluateSelection([0, 1], 0);
+    const fbRow = createRoundScorer(input, { allowEfhiii: false }).evaluateSelection([0, 1], 0);
+    assert.equal(efRow?.engine, 'efhiii', tc.name);
+    assert.equal(efRow?.mult, tc.expectedMult, tc.name);
+    assert.equal(efRow?.score, tc.expectedScore, tc.name);
+    assert.equal(fbRow?.mult, tc.expectedMult, tc.name);
+    assert.equal(fbRow?.score, tc.expectedScore, tc.name);
+  }
 });

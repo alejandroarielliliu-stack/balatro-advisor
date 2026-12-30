@@ -6,6 +6,8 @@ import {verifyOrScoreEfhiii,EFHIII_SOURCE} from '../src/reference/efhiii-scoring
 import type {GameState} from '../src/state/model.js';
 import {standardDeck} from '../src/catalog/initial.js';
 import {known} from './helpers.js';
+import {handPatterns,suitMatches} from '../src/rules/hand-patterns.js';
+import {scoreHand} from '../src/rules/scoring.js';
 import type {HandInput} from '../src/rules/scoring.js';
 
 function fixture(ids:string[]):GameState {
@@ -61,4 +63,21 @@ test('EFHIII convierte Green antes de jugar y niveles canónicos, evitando doble
 test('Fuente EFHIII fijada y ambas copias de distribución conservan MIT y atribución',()=>{
  const raw=readFileSync('tools/reference/efhiii/balatro-sim.js');assert.equal(createHash('sha256').update(raw).digest('hex'),'27ada8d35202a698ebd30b803e13dd1c765222f2e36ba54e806b5d69f69302a8');
  for(const path of ['src/reference/vendor/efhiii-sim.ts','web/assets/efhiii/balatro-sim.js']){const source=readFileSync(path,'utf8');assert.ok(source.includes('Copyright (c) 2024 Saffron Haas'));assert.ok(source.includes('MIT License'));assert.ok(source.includes('export { Hand }'));}
+});
+test('EFHIII y reglas locales: carta Wild debilitada pierde Wild y vuelve a su palo impreso',()=>{
+ const s=fixture([]),deck=standardDeck();
+ const sa=deck.find(c=>c.instanceId==='AS')!;sa.enhancement='wild';sa.debuff=true;
+ const dj=deck.find(c=>c.instanceId==='JD')!;dj.enhancement='bonus';
+ s.observed.deck=known({cards:deck});
+ if(s.observed.nextBlind.status==='known'){s.observed.nextBlind.value.kind='boss';s.observed.nextBlind.value.bossId=known('the_club');s.observed.nextBlind.value.target=known(600);s.observed.nextBlind.value.reward=known(5);}
+ const played=[sa,deck.find(c=>c.instanceId==='AD')!,dj,deck.find(c=>c.instanceId==='7D')!,deck.find(c=>c.instanceId==='4D')!];
+ assert.equal(suitMatches(sa,'D',false),false);
+ assert.equal(suitMatches(sa,'S',false),true);
+ assert.equal(handPatterns(played,[]).flush.length,0);
+ const hand:HandInput={cardIds:['AS','AD','JD','7D','4D'],heldCardIds:[],discardsRemaining:3};
+ const local=scoreHand(s,hand);
+ assert.equal(local.ok,true,local.ok?'':JSON.stringify(local.errors));
+ if(local.ok){assert.equal(local.value.hand,'pair');assert.equal(local.value.score,42);}
+ if(s.observed.nextBlind.status==='known'){s.observed.nextBlind.value.kind='big';s.observed.nextBlind.value.bossId=known('none');s.observed.nextBlind.value.target=known(450);s.observed.nextBlind.value.reward=known(4);}
+ run(s,hand,42,2,21);
 });

@@ -126,11 +126,13 @@ function encodeCardTuple(card) {
   const rank = RANKS.indexOf(card.rank);
   const suit = SUITS[card.suit];
   const edition = EDITIONS[card.edition];
-  const enhancement = ENHANCEMENTS[card.enhancement];
+  const rawEnhancement = ENHANCEMENTS[card.enhancement];
   const seal = SEALS[card.seal];
-  if (rank < 0 || suit === undefined || edition === undefined || enhancement === undefined || seal === undefined) {
+  if (rank < 0 || suit === undefined || edition === undefined || rawEnhancement === undefined || seal === undefined) {
     return null;
   }
+  // Balatro 1.0.1o-FULL Card:is_suit(suit, nil, true): debuffed Wild cards lose Wild and fall back to printed base suit.
+  const enhancement = card.debuff && card.enhancement === 'wild' ? ENHANCEMENTS.none : rawEnhancement;
   return [rank, suit, edition, enhancement, seal, Number(card.extraChips) || 0, card.debuff ? 1 : 0];
 }
 
