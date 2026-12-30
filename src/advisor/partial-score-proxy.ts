@@ -243,6 +243,12 @@ interface JokerHandBonus {
  chips:number;
  mult:number;
  xmult:number;
+ scoredPlusMult:number;
+ heldPlusMult:number;
+ slotPlusMult:number;
+ scoredXMult:number;
+ heldXMult:number;
+ slotXMult:number;
  isActiveXMult:boolean;
  isDormantXMult:boolean;
  hasUnknownCounter:boolean;
@@ -281,8 +287,12 @@ function evaluateSingleJokerForHand(
  const id=strict?normalizeCanonicalJokerId(joker.catalogId):joker.catalogId;
  const ed=value(joker.edition)??'base';
  let chips=ed==='foil'?50:0;
- let mult=ed==='holographic'?10:0;
- let xmult=ed==='polychrome'?1.5:1;
+ let scoredPlusMult=0;
+ let heldPlusMult=0;
+ let slotPlusMult=ed==='holographic'?10:0;
+ let scoredXMult=1;
+ let heldXMult=1;
+ let slotXMult=ed==='polychrome'?1.5:1;
  let isDormantXMult=false;
  let hasUnknownCounter=false;
 
@@ -290,6 +300,7 @@ function evaluateSingleJokerForHand(
  const hasChicot=jokers.some(j=>j.catalogId==='chicot');
  const faceDebuffed=bossId==='the_plant'&&!hasChicot;
  const isNeedle=calibrated&&bossId==='the_needle'&&!hasChicot;
+ const isPsychic=calibrated&&bossId==='the_psychic'&&!hasChicot;
  const activeSuitRatio=calibrated&&cal?.debuffedSuit?Math.max(0.05,1-cal.debuffedSuitRatio):1;
  const suitDebuffedThisJoker=Boolean(calibrated&&cal?.debuffedSuit&&SUIT_JOKER_TARGET[id]===cal.debuffedSuit);
  const hasPareidolia=jokers.some(j=>j.catalogId==='pareidolia');
@@ -308,15 +319,15 @@ function evaluateSingleJokerForHand(
 
  switch(id){
   // Unconditional flat +Mult / +Chips
-  case 'joker': mult+=4; break;
-  case 'half_joker': case 'half': if(cards<=3)mult+=20; break;
-  case 'abstract_joker': case 'abstract': mult+=3*jokers.length; break;
-  case 'gros_michel': mult+=15; break;
-  case 'popcorn': mult+=cMult!==undefined?Math.max(0,cMult):(strict?0:12); break;
+  case 'joker': slotPlusMult+=4; break;
+  case 'half_joker': case 'half': if(!isPsychic&&cards<=3)slotPlusMult+=20; break;
+  case 'abstract_joker': case 'abstract': slotPlusMult+=3*jokers.length; break;
+  case 'gros_michel': slotPlusMult+=15; break;
+  case 'popcorn': slotPlusMult+=cMult!==undefined?Math.max(0,cMult):(strict?0:12); break;
   case 'ice_cream': chips+=cChips!==undefined?Math.max(0,cChips):(strict?0:60); break;
-  case 'mystic_summit': mult+=isNeedle?10:15; break;
-  case 'misprint': mult+=11.5; break;
-  case 'raised_fist': mult+=8; break;
+  case 'mystic_summit': slotPlusMult+=isNeedle?10:15; break;
+  case 'misprint': slotPlusMult+=11.5; break;
+  case 'raised_fist': heldPlusMult+=8; break;
   case 'banner': chips+=30*Math.max(0,discardsPerRound-1); break;
   case 'stuntman': chips+=250; break;
   case 'blue_joker': {
@@ -346,7 +357,7 @@ function evaluateSingleJokerForHand(
     }
    }
    if(id==='bull')chips+=2*Math.max(0,effMoney);
-   else mult+=2*Math.floor(Math.max(0,effMoney)/5);
+   else slotPlusMult+=2*Math.floor(Math.max(0,effMoney)/5);
    break;
   }
   case 'swashbuckler': {
@@ -355,13 +366,13 @@ function evaluateSingleJokerForHand(
     if(other.instanceId===joker.instanceId)continue;
     sellSum+=value(other.sellValue)??0;
    }
-   mult+=sellSum;
+   slotPlusMult+=sellSum;
    break;
   }
   case 'erosion': {
    const startSize=value(ctx?.startingDeckSize)??52;
    const curSize=deckSummary?.full.total;
-   if(curSize!==undefined&&curSize<startSize)mult+=4*(startSize-curSize);
+   if(curSize!==undefined&&curSize<startSize)slotPlusMult+=4*(startSize-curSize);
    break;
   }
   case 'stone': {
@@ -371,11 +382,11 @@ function evaluateSingleJokerForHand(
   }
 
   // Hand-type flat +Mult / +Chips
-  case 'jolly': if(['pair','two_pair','three_kind','full_house','four_kind','five_kind','flush_house','flush_five'].includes(hand))mult+=8; break;
-  case 'mad': if(['two_pair','full_house'].includes(hand))mult+=10; break;
-  case 'zany': if(['three_kind','full_house','four_kind','five_kind','flush_house','flush_five'].includes(hand))mult+=12; break;
-  case 'crazy': if(['straight','straight_flush'].includes(hand))mult+=12; break;
-  case 'droll': if(['flush','straight_flush','flush_house','flush_five'].includes(hand))mult+=10; break;
+  case 'jolly': if(['pair','two_pair','three_kind','full_house','four_kind','five_kind','flush_house','flush_five'].includes(hand))slotPlusMult+=8; break;
+  case 'mad': if(['two_pair','full_house'].includes(hand))slotPlusMult+=10; break;
+  case 'zany': if(['three_kind','full_house','four_kind','five_kind','flush_house','flush_five'].includes(hand))slotPlusMult+=12; break;
+  case 'crazy': if(['straight','straight_flush'].includes(hand))slotPlusMult+=12; break;
+  case 'droll': if(['flush','straight_flush','flush_house','flush_five'].includes(hand))slotPlusMult+=10; break;
   case 'sly': if(['pair','two_pair','three_kind','full_house','four_kind','five_kind','flush_house','flush_five'].includes(hand))chips+=50; break;
   case 'clever': if(['two_pair','full_house'].includes(hand))chips+=80; break;
   case 'wily': if(['three_kind','full_house','four_kind','five_kind','flush_house','flush_five'].includes(hand))chips+=100; break;
@@ -386,50 +397,50 @@ function evaluateSingleJokerForHand(
   case 'greedy_joker': case 'lusty_joker': case 'wrathful_joker': case 'gluttenous_joker': {
    if(!suitDebuffedThisJoker){
     const suitHits=hand==='flush'?(hasSmeared?4:3.5):cards*(hasSmeared?0.45:0.25);
-    mult+=3*suitHits*activeSuitRatio;
+    scoredPlusMult+=3*suitHits*activeSuitRatio;
    }
    break;
   }
-  case 'even_steven': mult+=4*cards*0.38*activeSuitRatio; break;
+  case 'even_steven': scoredPlusMult+=4*cards*0.38*activeSuitRatio; break;
   case 'odd_todd': chips+=31*cards*0.38*activeSuitRatio; break;
-  case 'scholar': chips+=20*Math.min(2,cards*0.18)*activeSuitRatio; mult+=4*Math.min(2,cards*0.18)*activeSuitRatio; break;
-  case 'fibonacci': mult+=8*cards*0.35*activeSuitRatio; break;
-  case 'walkie_talkie': chips+=10*cards*0.20*activeSuitRatio; mult+=4*cards*0.20*activeSuitRatio; break;
+  case 'scholar': chips+=20*Math.min(2,cards*0.18)*activeSuitRatio; scoredPlusMult+=4*Math.min(2,cards*0.18)*activeSuitRatio; break;
+  case 'fibonacci': scoredPlusMult+=8*cards*0.35*activeSuitRatio; break;
+  case 'walkie_talkie': chips+=10*cards*0.20*activeSuitRatio; scoredPlusMult+=4*cards*0.20*activeSuitRatio; break;
   case 'scary_face': if(!faceDebuffed)chips+=30*cards*(hasPareidolia?1:0.28)*activeSuitRatio; break;
-  case 'smiley': if(!faceDebuffed)mult+=5*cards*(hasPareidolia?1:0.28)*activeSuitRatio; break;
-  case 'shoot_the_moon': if(!faceDebuffed)mult+=13*0.65*activeSuitRatio; break;
-  case 'onyx_agate': if(!suitDebuffedThisJoker)mult+=7*(hand==='flush'?2.5:cards*0.25)*activeSuitRatio; break;
+  case 'smiley': if(!faceDebuffed)scoredPlusMult+=5*cards*(hasPareidolia?1:0.28)*activeSuitRatio; break;
+  case 'shoot_the_moon': if(!faceDebuffed)heldPlusMult+=13*0.65*activeSuitRatio; break;
+  case 'onyx_agate': if(!suitDebuffedThisJoker)scoredPlusMult+=7*(hand==='flush'?2.5:cards*0.25)*activeSuitRatio; break;
   case 'arrowhead': if(!suitDebuffedThisJoker)chips+=50*(hand==='flush'?2.5:cards*0.25)*activeSuitRatio; break;
   case 'wee': chips+=cChips??0; break;
 
   // Observed-history & counter-scaling +Mult / +Chips (honest floor if counter unknown!)
-  case 'supernova': mult+=Math.max(1,value(ctx?.handCounts?.[hand])??1); break;
-  case 'fortune_teller': mult+=value(ctx?.tarotsUsed)??0; break;
+  case 'supernova': slotPlusMult+=Math.max(1,value(ctx?.handCounts?.[hand])??1); break;
+  case 'fortune_teller': slotPlusMult+=value(ctx?.tarotsUsed)??0; break;
   case 'trousers':
    if(!strict){
     const artId=ALL_JOKER_FACTS[id]?.artId;
     const profile=artId?FIT_PROFILES[artId]:undefined;
     if(profile){
-     if(profile.roles.includes('mult')&&profile.condition==='always')mult+=6;
+     if(profile.roles.includes('mult')&&profile.condition==='always')slotPlusMult+=6;
      else if(profile.roles.includes('chips')&&profile.condition==='always')chips+=40;
     }
     break;
    }
-   mult+=cMult!==undefined?Math.max(0,cMult):0;
+   slotPlusMult+=cMult!==undefined?Math.max(0,cMult):0;
    break;
   case 'green_joker': case 'ride_the_bus': case 'red_card': case 'spare_trousers': case 'flash': case 'ceremonial':
-   mult+=cMult!==undefined?Math.max(0,cMult):0;
+   slotPlusMult+=cMult!==undefined?Math.max(0,cMult):0;
    break;
   case 'runner': case 'square': case 'castle':
    chips+=cChips!==undefined?Math.max(0,cChips):0;
    break;
 
   // Active & conditional xMult jokers
-  case 'cavendish': xmult*=3; break;
+  case 'cavendish': slotXMult*=3; break;
   case 'stencil': {
    const nonStencils=jokers.filter(j=>j.catalogId!=='stencil').length;
    const factor=Math.max(1,slots-nonStencils);
-   xmult*=factor;
+   slotXMult*=factor;
    if(factor<=1)isDormantXMult=true;
    break;
   }
@@ -446,7 +457,7 @@ function evaluateSingleJokerForHand(
       :1.0;
      const faceProb=Math.min(1,baseFaceProb*deckFaceScale)*(isNeedle?0.75:1.0)*activeSuitRatio;
      const eff=hasChad?1+(Math.pow(2,3)-1)*faceProb:1+faceProb;
-     xmult*=eff;
+     scoredXMult*=eff;
      if(eff<=1.05)isDormantXMult=true;
     }
    } else {
@@ -460,16 +471,16 @@ function evaluateSingleJokerForHand(
    } else if(calibrated){
     // Scale expected Card Sharp repeats by the hand's repeatability (Flush/Straight repeat less than Pair).
     const repeatsAfterFirst=Math.max(0,handsPerRound*(cal?.repeatFactor??1)-1);
-    xmult*=(1+repeatsAfterFirst*3)/Math.max(1,1+repeatsAfterFirst);
+    slotXMult*=(1+repeatsAfterFirst*3)/Math.max(1,1+repeatsAfterFirst);
    } else {
     // Active on hands 2..N of the round; effective average multiplier across the round.
-    xmult*=(1+(handsPerRound-1)*3)/handsPerRound;
+    slotXMult*=(1+(handsPerRound-1)*3)/handsPerRound;
    }
    break;
   }
   case 'blackboard': {
    if(!calibrated){
-    xmult*=2.1;
+    slotXMult*=2.1;
    } else {
     const darkRatio=cal?.darkSuitRatio??0.5;
     if(deckSummary&&darkRatio<=0.05){
@@ -478,42 +489,42 @@ function evaluateSingleJokerForHand(
      let factor=darkRatio>=0.65?2.2:darkRatio>=0.40?1.65:(1+1.5*darkRatio);
      if(isNeedle)factor=Math.min(factor,1.35);
      if(discardsPerRound===0)factor=Math.min(factor,1.35);
-     xmult*=factor;
+     slotXMult*=factor;
      if(factor<=1.1)isDormantXMult=true;
     }
    }
    break;
   }
-  case 'ramen': xmult*=cX100!==undefined?Math.max(1,cX100/100):(strict?1:1.85); break;
-  case 'acrobat': xmult*=(handsPerRound<=1?3:(handsPerRound-1+3)/handsPerRound); break;
+  case 'ramen': slotXMult*=cX100!==undefined?Math.max(1,cX100/100):(strict?1:1.85); break;
+  case 'acrobat': slotXMult*=(handsPerRound<=1?3:(handsPerRound-1+3)/handsPerRound); break;
   case 'baseball': {
    const uncommons=jokers.filter(j=>ALL_JOKER_FACTS[j.catalogId]?.rarity===2).length;
-   if(uncommons>0)xmult*=Math.pow(1.5,uncommons);
+   if(uncommons>0)slotXMult*=Math.pow(1.5,uncommons);
    else isDormantXMult=true;
    break;
   }
-  case 'duo': if(['pair','two_pair','three_kind','full_house','four_kind','five_kind','flush_house','flush_five'].includes(hand))xmult*=2; else isDormantXMult=true; break;
-  case 'trio': if(['three_kind','full_house','four_kind','five_kind','flush_house','flush_five'].includes(hand))xmult*=3; else isDormantXMult=true; break;
-  case 'family': if(['four_kind','five_kind','flush_five'].includes(hand))xmult*=4; else isDormantXMult=true; break;
-  case 'order': if(['straight','straight_flush'].includes(hand))xmult*=3; else isDormantXMult=true; break;
-  case 'tribe': if(['flush','straight_flush','flush_house','flush_five'].includes(hand))xmult*=2; else isDormantXMult=true; break;
+  case 'duo': if(['pair','two_pair','three_kind','full_house','four_kind','five_kind','flush_house','flush_five'].includes(hand))slotXMult*=2; else isDormantXMult=true; break;
+  case 'trio': if(['three_kind','full_house','four_kind','five_kind','flush_house','flush_five'].includes(hand))slotXMult*=3; else isDormantXMult=true; break;
+  case 'family': if(['four_kind','five_kind','flush_five'].includes(hand))slotXMult*=4; else isDormantXMult=true; break;
+  case 'order': if(['straight','straight_flush'].includes(hand))slotXMult*=3; else isDormantXMult=true; break;
+  case 'tribe': if(['flush','straight_flush','flush_house','flush_five'].includes(hand))slotXMult*=2; else isDormantXMult=true; break;
   case 'throwback': {
    const skips=value(ctx?.blindsSkipped)??0;
    const factor=1+0.25*skips;
-   xmult*=factor;
+   slotXMult*=factor;
    if(factor<=1.01)isDormantXMult=true;
    break;
   }
   case 'constellation': {
    const factor=cX100!==undefined?Math.max(1,cX100/100):1;
-   xmult*=factor;
+   slotXMult*=factor;
    if(factor<=1.01)isDormantXMult=true;
    break;
   }
   case 'steel_joker': {
    const steels=deckSummary?.full.enhancements.steel??0;
    const factor=1+0.2*steels;
-   xmult*=factor;
+   slotXMult*=factor;
    if(factor<=1.01)isDormantXMult=true;
    break;
   }
@@ -521,7 +532,7 @@ function evaluateSingleJokerForHand(
    const enhanced=deckSummary
     ?Object.entries(deckSummary.full.enhancements).reduce((s,[k,n])=>s+(k!=='none'?n:0),0)
     :0;
-   if(enhanced>=16)xmult*=3;
+   if(enhanced>=16)slotXMult*=3;
    else isDormantXMult=true;
    break;
   }
@@ -530,22 +541,22 @@ function evaluateSingleJokerForHand(
     const artId=ALL_JOKER_FACTS[id]?.artId;
     const profile=artId?FIT_PROFILES[artId]:undefined;
     if(profile){
-     if(profile.roles.includes('mult')&&profile.condition==='always')mult+=6;
+     if(profile.roles.includes('mult')&&profile.condition==='always')slotPlusMult+=6;
      else if(profile.roles.includes('chips')&&profile.condition==='always')chips+=40;
-     else if(profile.roles.includes('xmult')&&xmult<=1)isDormantXMult=true;
+     else if(profile.roles.includes('xmult')&&(scoredXMult*heldXMult*slotXMult)<=1)isDormantXMult=true;
     }
     break;
    }
    {
     const factor=cX100!==undefined?Math.max(1,cX100/100):1;
-    xmult*=factor;
+    slotXMult*=factor;
     if(factor<=1.01)isDormantXMult=true;
    }
    break;
   case 'hologram': case 'vampire': case 'campfire': case 'obelisk': case 'lucky_cat':
   case 'glass': case 'hit_the_road': case 'canio': case 'yorick': {
    const factor=cX100!==undefined?Math.max(1,cX100/100):1;
-   xmult*=factor;
+   slotXMult*=factor;
    if(factor<=1.01)isDormantXMult=true;
    break;
   }
@@ -558,7 +569,7 @@ function evaluateSingleJokerForHand(
      const kqScale=(calibrated&&deckSummary&&deckSummary.full.total>0)
       ?Math.min(1.4,(kqCount!/deckSummary.full.total)/(8/52))
       :1.0;
-     xmult*=1+(1.8-1)*kqScale*(isNeedle?0.75:1.0)*activeSuitRatio;
+     scoredXMult*=1+(1.8-1)*kqScale*(isNeedle?0.75:1.0)*activeSuitRatio;
     }
    } else {
     isDormantXMult=true;
@@ -570,7 +581,7 @@ function evaluateSingleJokerForHand(
     const kings=deckSummary.full.ranks.K??0;
     const heldKings=Math.min(3,(kings/Math.max(1,deckSummary.full.total))*5)*activeSuitRatio;
     const factor=Math.pow(1.5,heldKings);
-    xmult*=factor;
+    heldXMult*=factor;
     if(factor<=1.1)isDormantXMult=true;
    } else {
     isDormantXMult=true;
@@ -585,10 +596,10 @@ function evaluateSingleJokerForHand(
     } else {
      const heartScale=Math.min(1.5,(heartCount/deckSummary.full.total)/0.25);
      const baseGain=(hand==='flush'?(isNeedle?0.45:0.75):0.15)*heartScale;
-     xmult*=1+baseGain*activeSuitRatio;
+     scoredXMult*=1+baseGain*activeSuitRatio;
     }
    } else {
-    xmult*=hand==='flush'?(isNeedle?1.45:1.75):1.15;
+    scoredXMult*=hand==='flush'?(isNeedle?1.45:1.75):1.15;
    }
    break;
   }
@@ -602,13 +613,13 @@ function evaluateSingleJokerForHand(
       isDormantXMult=true;
      } else {
       const suitScale=Math.min(1.5,(matchCount/deckSummary.full.total)/0.25);
-      xmult*=1+(hand==='flush'?(isNeedle?0.45:0.8):0.15)*suitScale*activeSuitRatio;
+      scoredXMult*=1+(hand==='flush'?(isNeedle?0.45:0.8):0.15)*suitScale*activeSuitRatio;
      }
     } else {
-     xmult*=hand==='flush'?(isNeedle?1.45:1.8):1.15;
+     scoredXMult*=hand==='flush'?(isNeedle?1.45:1.8):1.15;
     }
    } else {
-    xmult*=hand==='flush'?(isNeedle?1.45:1.8):1.15;
+    scoredXMult*=hand==='flush'?(isNeedle?1.45:1.8):1.15;
    }
    break;
   }
@@ -619,9 +630,9 @@ function evaluateSingleJokerForHand(
     const wilds=deckSummary.full.enhancements.wild??0;
     const present=(['S','H','D','C'] as const).filter(s=>(deckSummary.full.suits[s]??0)>0).length;
     if(present+wilds<4)isDormantXMult=true;
-    else xmult*=(isNeedle?1.25:1.5);
+    else slotXMult*=(isNeedle?1.25:1.5);
    } else {
-    xmult*=(isNeedle?1.25:1.5);
+    slotXMult*=(isNeedle?1.25:1.5);
    }
    break;
   }
@@ -631,9 +642,9 @@ function evaluateSingleJokerForHand(
    } else if(calibrated&&deckSummary){
     const clubs=(deckSummary.full.suits.C??0)+(hasSmeared?(deckSummary.full.suits.S??0):0)+(deckSummary.full.enhancements.wild??0);
     if(clubs===0)isDormantXMult=true;
-    else xmult*=(isNeedle?1.35:1.6);
+    else slotXMult*=(isNeedle?1.35:1.6);
    } else {
-    xmult*=(isNeedle?1.35:1.6);
+    slotXMult*=(isNeedle?1.35:1.6);
    }
    break;
   }
@@ -644,16 +655,23 @@ function evaluateSingleJokerForHand(
     const artId=ALL_JOKER_FACTS[id]?.artId;
     const profile=artId?FIT_PROFILES[artId]:undefined;
     if(profile){
-     if(profile.roles.includes('mult')&&profile.condition==='always')mult+=6;
+     if(profile.roles.includes('mult')&&profile.condition==='always')slotPlusMult+=6;
      else if(profile.roles.includes('chips')&&profile.condition==='always')chips+=40;
-     else if(profile.roles.includes('xmult')&&xmult<=1)isDormantXMult=true;
+     else if(profile.roles.includes('xmult')&&(scoredXMult*heldXMult*slotXMult)<=1)isDormantXMult=true;
     }
    }
   }
  }
 
+ const mult=scoredPlusMult+heldPlusMult+slotPlusMult;
+ const xmult=scoredXMult*heldXMult*slotXMult;
  const isActiveXMult=xmult>1.05;
- return {chips,mult,xmult,isActiveXMult,isDormantXMult:!isActiveXMult&&(isDormantXMult||TIER3_XMULT_JOKERS.has(id)),hasUnknownCounter};
+ return {
+  chips,mult,xmult,
+  scoredPlusMult,heldPlusMult,slotPlusMult,
+  scoredXMult,heldXMult,slotXMult,
+  isActiveXMult,isDormantXMult:!isActiveXMult&&(isDormantXMult||TIER3_XMULT_JOKERS.has(id)),hasUnknownCounter,
+ };
 }
 
 /** Analytical H1 round-score estimator for partial or unknown decks.
@@ -754,10 +772,14 @@ export function estimatePartialRunScore(
    baseMult=l1Mult+(base.mult-l1Mult)*frac;
   }
 
+  const usePhasedMult=calibrated||bossAware;
   const cardChipsScale=(calibrated||bossAware)&&debuffedSuit?Math.max(0.1,1-debuffedSuitRatio):bossAware&&nextBlindBossId==='the_plant'?0.77:1;
   let chips=(nextBlindBossId==='the_flint'&&(!calibrated||!hasChicot)?Math.max(1,Math.floor(baseChips/2)):baseChips)+expectedCardChips(hand)*cardChipsScale;
-  let mult=nextBlindBossId==='the_flint'&&(!calibrated||!hasChicot)?Math.max(1,Math.floor(baseMult/2)):baseMult;
+  const baseHandMult=nextBlindBossId==='the_flint'&&(!calibrated||!hasChicot)?Math.max(1,Math.floor(baseMult/2)):baseMult;
+  let mult=baseHandMult;
   let xmult=1;
+  let scoredPlusMult=0,heldPlusMult=0,slotPlusMult=0;
+  let scoredXMult=1,heldXMult=1,slotXMult=1;
   let activeChips=0,activeFlatMult=0,activeXMultCount=0,dormantXMultCount=0;
   let bestCopyableValue=0;
   let bestCopyBonus:JokerHandBonus|null=null;
@@ -772,6 +794,12 @@ export function estimatePartialRunScore(
    chips+=b.chips;
    mult+=b.mult;
    xmult*=b.xmult;
+   scoredPlusMult+=b.scoredPlusMult;
+   heldPlusMult+=b.heldPlusMult;
+   slotPlusMult+=b.slotPlusMult;
+   scoredXMult*=b.scoredXMult;
+   heldXMult*=b.heldXMult;
+   slotXMult*=b.slotXMult;
    activeChips+=b.chips;
    activeFlatMult+=b.mult;
    if(b.isActiveXMult)activeXMultCount++;
@@ -789,6 +817,12 @@ export function estimatePartialRunScore(
     chips+=bestCopyBonus.chips;
     mult+=bestCopyBonus.mult;
     xmult*=bestCopyBonus.xmult;
+    scoredPlusMult+=bestCopyBonus.scoredPlusMult;
+    heldPlusMult+=bestCopyBonus.heldPlusMult;
+    slotPlusMult+=bestCopyBonus.slotPlusMult;
+    scoredXMult*=bestCopyBonus.scoredXMult;
+    heldXMult*=bestCopyBonus.heldXMult;
+    slotXMult*=bestCopyBonus.slotXMult;
     activeChips+=bestCopyBonus.chips;
     activeFlatMult+=bestCopyBonus.mult;
     if(bestCopyBonus.isActiveXMult)activeXMultCount++;
@@ -799,7 +833,9 @@ export function estimatePartialRunScore(
   if(deckSummary&&deckSummary.full.total>0&&(deckSummary.full.enhancements.steel??0)>0){
    const steelActiveScale=(calibrated||bossAware)&&debuffedSuit?Math.max(0.25,1-debuffedSuitRatio):1;
    const heldSteels=Math.min(3,((deckSummary.full.enhancements.steel??0)/deckSummary.full.total)*4)*steelActiveScale;
-   xmult*=Math.pow(1.5,heldSteels);
+   const steelFactor=Math.pow(1.5,heldSteels);
+   xmult*=steelFactor;
+   heldXMult*=steelFactor;
   }
 
   // Observatory voucher: x1.5 per matching Planet held in consumable tray.
@@ -807,13 +843,19 @@ export function estimatePartialRunScore(
    for(const item of consumables){
     if(item.kind!=='planet')continue;
     const key=item.catalogId.startsWith('c_')?item.catalogId:`c_${item.catalogId}`;
-    if(PLANET_HANDS[key]===hand)xmult*=1.5;
+    if(PLANET_HANDS[key]===hand){
+     xmult*=1.5;
+     slotXMult*=1.5;
+    }
    }
   }
 
+  const finalMult=usePhasedMult
+   ?(((baseHandMult+scoredPlusMult)*scoredXMult+heldPlusMult)*heldXMult+slotPlusMult)*slotXMult
+   :mult*xmult;
   const perHandRaw=deckId==='plasma'
-   ?Math.floor(Math.pow(Math.floor((chips+mult*xmult)/2),2))
-   :Math.floor(chips*mult*xmult);
+   ?Math.floor(Math.pow(Math.floor((chips+finalMult)/2),2))
+   :Math.floor(chips*finalMult);
 
   const eyeFactor=nextBlindBossId==='the_eye'&&!hasChicot?0.68:1.0;
   const suitBossFactor=(calibrated||bossAware)&&debuffedSuit
