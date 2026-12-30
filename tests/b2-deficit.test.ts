@@ -379,7 +379,7 @@ test('PR B2.3 ordenación 0/32 en assessShopShadow, planeta fuera de intención 
   assert.equal(ACTIVE_SHOP_POLICY_PROFILE, B2_DEV_SHOP_POLICY_PROFILE);
   assert.equal(B2_DEV_SHOP_POLICY_PROFILE.b2Flags.continuousDeficit, true);
   assert.equal(V2_1_MC_SHOP_POLICY_PROFILE.b2Flags.continuousDeficit, false);
-  const fullB2 = assessShopWithSelectiveSim(state, buildSelectiveSimOptionsForProfile(pB2));
+  const fullB2 = assessShopWithSelectiveSim(state, buildSelectiveSimOptionsForProfile(pB2, { now: () => 0 }));
   const trace = buildDecisionAuditTrace(state, fullB2, {
     model: UTILITY_MODEL_V2_1_BT,
     calibrated: true,
@@ -405,8 +405,8 @@ test('PR B2.3 ordenación 0/32 en assessShopShadow, planeta fuera de intención 
     },
     consumer: 'sweep',
   });
-  const rCtrl = assessShopWithSelectiveSim(state, buildSelectiveSimOptionsForProfile(pCtrl));
-  const rOff = assessShopWithSelectiveSim(state, buildSelectiveSimOptionsForProfile(pDevOff));
+  const rCtrl = assessShopWithSelectiveSim(state, buildSelectiveSimOptionsForProfile(pCtrl, { now: () => 0 }));
+  const rOff = assessShopWithSelectiveSim(state, buildSelectiveSimOptionsForProfile(pDevOff, { now: () => 0 }));
   assert.equal(rCtrl.selectedAction.actionId, rOff.selectedAction.actionId);
   assert.equal(rCtrl.regime, rOff.regime);
   assert.deepEqual(

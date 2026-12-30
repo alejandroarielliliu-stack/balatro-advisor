@@ -357,7 +357,7 @@ test('PR B2.1 edge cases: mazo desconocido, objetivo ahorro, reserva manual y pa
 
   const advisor = adviceMod.createLiveAdvisor({ policy: 'utility-b2-dev' });
   try {
-    const workerAns = await advisor.consult(vis, makeTracker(4, true));
+    const workerAns = await advisor.consult(vis, makeTracker(4, true), { selectiveSimBudgetMs: 500 });
     assert.equal(workerAns.status, 'ready');
     const browserAns = assessRunWithActiveShopPolicy(baseState, undefined, 60, undefined, 'utility-b2-dev');
     assert.equal(browserAns.shop?.kind, workerAns.advice.shop.kind);

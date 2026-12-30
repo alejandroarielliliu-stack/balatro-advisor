@@ -24,7 +24,7 @@ test('selective-sim records scenario/target, quantiles, relativeDeficit, and sim
     shop2B: true,
     calibrated: true,
     mcRegime: true,
-    selectiveSim: { engine: 'fast-mc', samples: 8, maxCandidates: 1, uncertaintyThreshold: 0, budgetMs: 60 },
+    selectiveSim: { engine: 'fast-mc', samples: 8, maxCandidates: 1, uncertaintyThreshold: 0, budgetMs: 60, now: () => 0 },
   });
 
   const sim = res.selectiveSim;

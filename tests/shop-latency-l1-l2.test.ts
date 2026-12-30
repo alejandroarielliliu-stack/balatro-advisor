@@ -245,6 +245,7 @@ test('L1 refreshPackCandidatesEv: produce resultado idéntico a regenerar todos 
       uncertaintyThreshold: 0,
       budgetMs: FAST_MC_SELECTIVE_BUDGET_MS,
       strictObservedCounters: true,
+      now: () => 0,
     },
   });
   assert.ok(integrated.selectiveSim.simByActionId);

@@ -246,6 +246,7 @@ test('PR B2.2b protección ciega inmediata (tipo KJYN9SC3 #200/#202): Boss-prima
     budgetMs: 60,
     isFastMc: true,
     prevState: numberDeckState,
+    now: () => 0,
   });
   assert.equal(invalidRetry, null, 'Nunca debe reutilizar ni reetiquetar simulación de otra ciega');
 });
@@ -671,7 +672,7 @@ test('PR B2.2 reserva táctica (Big segura vs Big peligrosa, Bull/Bootstraps, re
     makeTracker(4, 'big', true),
     { phaseA: 'A2-2b' },
   ).state;
-  const b2Opts = buildSelectiveSimOptionsForProfile(pB2);
+  const b2Opts = buildSelectiveSimOptionsForProfile(pB2, { now: () => 0 });
   const fullB2 = assessShopWithSelectiveSim(multiShopState, b2Opts);
   const rmSimId = fullB2.selectiveSim.simulatedActionIds.find(id => id !== 'hold')!;
   const rmOfferId = fullB2.ranked.find(r => r.candidate.action.actionId === rmSimId)?.candidate.action.offerId!;
@@ -686,6 +687,7 @@ test('PR B2.2 reserva táctica (Big segura vs Big peligrosa, Bull/Bootstraps, re
     budgetMs: 60,
     isFastMc: true,
     prevState: multiShopState,
+    now: () => 0,
   });
   const freshB2 = assessShopWithSelectiveSim(subB2State, b2Opts);
   assert.ok(retryB2);
@@ -715,7 +717,7 @@ test('PR B2.2 reserva táctica (Big segura vs Big peligrosa, Bull/Bootstraps, re
   const advisor = adviceMod.createLiveAdvisor({ policy: 'utility-b2-dev' });
   try {
     // Warm worker V8 JIT on a separate state so cold-start worker timing never causes spurious budgetExhausted under parallel test load.
-    await advisor.consult(makeVisibleShop({ ante: 2, nextKind: 'boss', money: 10, bossScore: 1600 }), makeTracker(2, 'boss', true));
+    await advisor.consult(makeVisibleShop({ ante: 2, nextKind: 'boss', money: 10, bossScore: 1600 }), makeTracker(2, 'boss', true), { selectiveSimBudgetMs: 500 });
     const visBig = makeVisibleShop({
       ante: 4,
       nextKind: 'big',
@@ -724,7 +726,7 @@ test('PR B2.2 reserva táctica (Big segura vs Big peligrosa, Bull/Bootstraps, re
       shopCards: [{ id: 10, key: 'j_abstract', label: 'Abstract Joker', set: 'JOKER', state: [], modifier: {}, cost: { buy: 4, sell: 2 }, value: { effect: '+3 Mult for each Joker card' } }],
     });
     const tr = makeTracker(4, 'big', true);
-    const workerAns = await advisor.consult(visBig, tr);
+    const workerAns = await advisor.consult(visBig, tr, { selectiveSimBudgetMs: 500 });
     const stBigPar = adviceMod.adaptLiveState(visBig, tr, { phaseA: 'A2-2b' }).state;
     const browserAns = assessRunWithActiveShopPolicy(stBigPar, undefined, 60, undefined, 'utility-b2-dev');
     assert.equal(workerAns.status, 'ready');

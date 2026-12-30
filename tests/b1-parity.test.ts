@@ -180,10 +180,12 @@ test('PR B1.2 paridad: perfil activo compartido (A2-2b) e igualdad de acción y 
       },
     ];
 
+    // Warm main-thread V8 JIT once so cold-start timing never triggers the 60ms browser cap in parity assertions.
+    assessRunWithActiveShopPolicy(adviceMod.adaptLiveState(cases[0]!.visible, cases[0]!.tracker, { phaseA: advisor.phaseA }).state as GameStateV02);
     for (const c of cases) {
       const adapted = adviceMod.adaptLiveState(c.visible, c.tracker, { phaseA: advisor.phaseA });
       const browser = assessRunWithActiveShopPolicy(adapted.state as GameStateV02);
-      const sweep = await advisor.consult(c.visible, c.tracker);
+      const sweep = await advisor.consult(c.visible, c.tracker, { selectiveSimBudgetMs: 500 });
       assert.equal(sweep.status, 'ready', `${c.name}: sweep consult failed`);
 
       // Exact parity of shop recommendation, action kind, regime, and selectiveSim signals!
@@ -289,6 +291,7 @@ test('PR B1.2 auditoría caché fast-mc y reconsulta: clave sin colisiones (glas
         maxCandidates: 0,
         uncertaintyThreshold: 0,
         budgetMs: 60,
+        now: () => 0,
         shop2B: opts.shop2B ?? true,
         strictObservedCounters: opts.strictObservedCounters ?? true,
         fastMcCache: cache,
@@ -391,9 +394,9 @@ test('PR B1.2 auditoría caché fast-mc y reconsulta: clave sin colisiones (glas
   const reuseAdvisor = adviceMod.createLiveAdvisor();
   const freshAdvisor = adviceMod.createLiveAdvisor();
   try {
-    await reuseAdvisor.consult(fullShopVis, tr);
-    const reconsult = await reuseAdvisor.consult(filteredVis, tr);
-    const fresh = await freshAdvisor.consult(filteredVis, tr);
+    await reuseAdvisor.consult(fullShopVis, tr, { selectiveSimBudgetMs: 500 });
+    const reconsult = await reuseAdvisor.consult(filteredVis, tr, { selectiveSimBudgetMs: 500 });
+    const fresh = await freshAdvisor.consult(filteredVis, tr, { selectiveSimBudgetMs: 500 });
     assert.equal(reconsult.status, 'ready');
     assert.equal(fresh.status, 'ready');
     assert.deepEqual(reconsult.advice.shop, fresh.advice.shop, 'Reconsulta con candidato promovido al top-4 debe coincidir con evaluación limpia.');

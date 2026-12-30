@@ -57,6 +57,10 @@ function makeVisibleShop({
   vouchers = [] as Record<string, unknown>[],
   hands = BASE_HANDS,
   rerollCost = 5,
+  handsLeft = 5,
+  discardsLeft = 3,
+  usedVouchers = { v_grabber: '' } as Record<string, string>,
+  deckMultiset = STD_DECK,
 } = {}) {
   return {
     state: 'SHOP',
@@ -66,21 +70,21 @@ function makeVisibleShop({
     money,
     deck: 'BLUE',
     stake: 'WHITE',
-    round: { hands_left: 5, hands_played: 3, discards_left: 3, discards_used: 0, chips: 0, reroll_cost: rerollCost },
+    round: { hands_left: handsLeft, hands_played: 3, discards_left: discardsLeft, discards_used: 0, chips: 0, reroll_cost: rerollCost },
     hand: { count: 0, limit: 8, cards: [] },
     jokers: { limit: 5, count: jokers.length, cards: jokers },
     consumables: { limit: 2, count: 0, cards: [] },
     shop: { count: shopCards.length, cards: shopCards },
     vouchers: { count: vouchers.length, cards: vouchers },
     packs: { count: packs.length, cards: packs },
-    used_vouchers: { v_grabber: '' },
+    used_vouchers: usedVouchers,
     blinds: {
       small: { status: smallStatus, name: 'Small Blind', score: smallScore },
       big: { status: bigStatus, name: 'Big Blind', score: bigScore },
       boss: { status: 'UPCOMING', name: bossName, score: bossScore },
     },
     hands,
-    deckMultiset: STD_DECK,
+    deckMultiset,
   };
 }
 
@@ -322,67 +326,106 @@ test('H3-LOG-06 saliente perecedero / desgaste (H1 estricto) y saliente xMult / 
 test('H3-LOG-06 reproducciones reales #39 (Burglar->Devious) y #46 (Stencil+Mad en Needle) + exención escaladores + paridad histórica', async () => {
   const adviceMod = await loadAdviceMod();
 
-  // #39 H326PFF1 #167 (loaded directly from holdout3-200-cand-1ade434 if present, else synthetic exact copy)
+  // #39 H326PFF1 #167: always verify self-contained synthetic copy so CI and local execute the exact same path.
+  const pff1SyntheticState = adviceMod.adaptLiveState(makeVisibleShop({
+    ante: 7, money: 69, smallScore: 35000, bigScore: 52500, bossScore: 70000, bossName: 'The Arm',
+    handsLeft: 6, discardsLeft: 3, usedVouchers: { v_grabber: '', v_seed_money: '' },
+    hands: {
+      ...BASE_HANDS,
+      'Full House': { level: 1, chips: 40, mult: 4, played: 1, played_this_round: 0 },
+      'Flush': { level: 1, chips: 35, mult: 4, played: 2, played_this_round: 0 },
+      'Straight': { level: 2, chips: 60, mult: 7, played: 3, played_this_round: 0 },
+      'Three of a Kind': { level: 1, chips: 30, mult: 3, played: 2, played_this_round: 0 },
+      'Two Pair': { level: 1, chips: 20, mult: 2, played: 6, played_this_round: 0 },
+      'Pair': { level: 2, chips: 25, mult: 3, played: 14, played_this_round: 2 },
+      'High Card': { level: 2, chips: 15, mult: 2, played: 17, played_this_round: 2 },
+    },
+    jokers: [
+      { id: 58, key: 'j_runner', label: 'Runner', set: 'JOKER', state: [], modifier: {}, cost: { sell: 2 }, value: { effect: 'Gains +15 Chips if played hand contains a Straight (Currently +45 Chips)' } },
+      { id: 198, key: 'j_burglar', label: 'Burglar', set: 'JOKER', state: [], modifier: {}, cost: { sell: 3 }, value: { effect: 'Burglar' } },
+      { id: 54, key: 'j_abstract', label: 'Abstract Joker', set: 'JOKER', state: [], modifier: {}, cost: { sell: 2 }, value: { effect: '+3 Mult for each Joker card (Currently +15 Mult)' } },
+      { id: 97, key: 'j_fortune_teller', label: 'Fortune Teller', set: 'JOKER', state: [], modifier: {}, cost: { sell: 3 }, value: { effect: '+1 Mult per Tarot card used this run (Currently +11)' } },
+      { id: 149, key: 'j_blackboard', label: 'Blackboard', set: 'JOKER', state: [], modifier: {}, cost: { sell: 3 }, value: { effect: 'Blackboard' } },
+    ],
+    shopCards: [
+      { id: 210, key: 'j_pareidolia', label: 'Pareidolia', set: 'JOKER', state: [], modifier: {}, cost: { buy: 5, sell: 2 }, value: { effect: 'Pareidolia' } },
+      { id: 211, key: 'j_devious', label: 'Devious Joker', set: 'JOKER', state: [], modifier: {}, cost: { buy: 4, sell: 2 }, value: { effect: 'Devious Joker' } },
+    ],
+  }), makeTracker(7, 'pff1-167'), { phaseA: 'A2-2b' }).state;
+
+  const activeSimOpts = buildSelectiveSimOptionsForProfile(ACTIVE_SHOP_POLICY_PROFILE, { now: () => 0 });
+  const verifyPff1 = (st: GameStateV02, label: string) => {
+    const pff1Assess = assessShopWithSelectiveSim(st, activeSimOpts);
+    const deviousSwap = pff1Assess.ranked.find(r => r.candidate.action.kind === 'swap_joker' && r.candidate.soldJokerCatalogId === 'burglar' && r.candidate.boughtJokerCatalogId === 'devious');
+    assert.ok(deviousSwap, `Debe existir el swap j_burglar -> j_devious (${label})`);
+    assert.notEqual(pff1Assess.selectedAction.actionId, deviousSwap.candidate.action.actionId, `${label} NO debe elegir swap j_burglar -> j_devious`);
+    assert.ok(deviousSwap.marginOverHold <= -FLAT_MC_REGRESSION_CLAMP_MARGIN + 1e-4, `Esperaba marginOverHold <= -1.0 en ${label}, obtuvo ${deviousSwap.marginOverHold}`);
+
+    // Historical profile (shop2B=true, continuousDeficit=false) MUST NOT clamp via Lote 4
+    const pff1Hist = assessShopShadow(st, {
+      ...buildSelectiveSimOptionsForProfile(V2_1_MC_SHOP_POLICY_PROFILE),
+      simByActionId: pff1Assess.selectiveSim.simByActionId,
+    });
+    const deviousHist = pff1Hist.ranked.find(r => r.candidate.action.actionId === deviousSwap.candidate.action.actionId)!;
+    assert.ok(deviousHist.marginOverHold > deviousSwap.marginOverHold, `Perfil histórico sin continuousDeficit no debe aplicar clamp Lote 4 (${label})`);
+  };
+  verifyPff1(pff1SyntheticState, '#39 synthetic');
+
   const pff1Row = readJournalRow(
     'audit/competition/runs/holdout3-200-cand-1ade434/w1/h3-145-H326PFF1/journal.jsonl',
     r => r.type === 'intent' && r.id === 167 && r.origin === 'swap_sell',
   );
-  const pff1State = pff1Row
-    ? adviceMod.adaptLiveState(pff1Row.visible, pff1Row.tracker, { phaseA: 'A2-2b' }).state
-    : adviceMod.adaptLiveState(makeVisibleShop({
-      ante: 7, money: 69, smallScore: 35000, bigScore: 52500, bossScore: 70000, bossName: 'The Arm',
-      jokers: [
-        { id: 58, key: 'j_runner', label: 'Runner', set: 'JOKER', state: [], modifier: {}, cost: { sell: 2 }, value: { effect: 'Currently +45 Chips' } },
-        { id: 198, key: 'j_burglar', label: 'Burglar', set: 'JOKER', state: [], modifier: {}, cost: { sell: 3 }, value: { effect: 'Burglar' } },
-        { id: 54, key: 'j_abstract', label: 'Abstract Joker', set: 'JOKER', state: [], modifier: {}, cost: { sell: 2 }, value: { effect: 'Currently +15 Mult' } },
-        { id: 97, key: 'j_fortune_teller', label: 'Fortune Teller', set: 'JOKER', state: [], modifier: {}, cost: { sell: 3 }, value: { effect: 'Currently +11' } },
-        { id: 149, key: 'j_blackboard', label: 'Blackboard', set: 'JOKER', state: [], modifier: {}, cost: { sell: 3 }, value: { effect: 'Blackboard' } },
-      ],
-      shopCards: [
-        { id: 210, key: 'j_pareidolia', label: 'Pareidolia', set: 'JOKER', state: [], modifier: {}, cost: { buy: 5, sell: 2 }, value: { effect: 'Pareidolia' } },
-        { id: 211, key: 'j_devious', label: 'Devious Joker', set: 'JOKER', state: [], modifier: {}, cost: { buy: 4, sell: 2 }, value: { effect: 'Devious Joker' } },
-      ],
-    }), makeTracker(7, 'pff1-167'), { phaseA: 'A2-2b' }).state;
+  if (pff1Row) {
+    verifyPff1(adviceMod.adaptLiveState(pff1Row.visible, pff1Row.tracker, { phaseA: 'A2-2b' }).state, '#39 journal');
+  }
 
-  const pff1Assess = assessShopWithSelectiveSim(pff1State, buildSelectiveSimOptionsForProfile(ACTIVE_SHOP_POLICY_PROFILE));
-  const deviousSwap = pff1Assess.ranked.find(r => r.candidate.action.kind === 'swap_joker' && r.candidate.soldJokerCatalogId === 'burglar' && r.candidate.boughtJokerCatalogId === 'devious');
-  assert.ok(deviousSwap, 'Debe existir el swap j_burglar -> j_devious');
-  assert.notEqual(pff1Assess.selectedAction.actionId, deviousSwap.candidate.action.actionId, '#39 #167 NO debe elegir swap j_burglar -> j_devious');
-  assert.ok(deviousSwap.marginOverHold <= -FLAT_MC_REGRESSION_CLAMP_MARGIN + 1e-4, `Esperaba marginOverHold <= -1.0 en #39, obtuvo ${deviousSwap.marginOverHold}`);
+  // #46 H326OHCC #113 (Stencil 3/5 + buy j_mad vs The Needle 20k): always verify synthetic copy first.
+  const ohccRemoved = new Set(['8H', 'KH', '8D', 'KD', '7C', '9C', 'KC']);
+  const ohccDeck = [
+    ...STD_DECK
+      .filter(c => !ohccRemoved.has(`${c.rank}${c.suit}`))
+      .map(c => ((c.rank === 'Q' && (c.suit === 'S' || c.suit === 'H')) ? { ...c, enhancement: 'lucky' } : c)),
+    { suit: 'D', rank: 'A', enhancement: 'none', edition: 'base', seal: 'none', bonus: 0 },
+    { suit: 'C', rank: 'A', enhancement: 'none', edition: 'base', seal: 'none', bonus: 0 },
+  ];
+  const ohccSyntheticState = adviceMod.adaptLiveState(makeVisibleShop({
+    ante: 6, money: 132, smallScore: 20000, bigScore: 30000, bossScore: 20000, bossName: 'The Needle', rerollCost: 7,
+    handsLeft: 6, discardsLeft: 4, usedVouchers: { v_grabber: '', v_wasteful: '' },
+    deckMultiset: ohccDeck,
+    hands: {
+      ...BASE_HANDS,
+      'Full House': { level: 2, chips: 65, mult: 6, played: 0, played_this_round: 0 },
+      'Flush': { level: 2, chips: 50, mult: 6, played: 2, played_this_round: 0 },
+      'Pair': { level: 3, chips: 40, mult: 4, played: 5, played_this_round: 0 },
+      'High Card': { level: 5, chips: 45, mult: 5, played: 19, played_this_round: 4 },
+    },
+    jokers: [
+      { id: 53, key: 'j_banner', label: 'Banner', set: 'JOKER', state: [], modifier: { edition: 'FOIL' }, cost: { sell: 3 }, value: { effect: 'Banner' } },
+      { id: 99, key: 'j_bull', label: 'Bull', set: 'JOKER', state: [], modifier: {}, cost: { sell: 3 }, value: { effect: '+2 Chips for each $1 you have (Currently +264 Chips)' } },
+      { id: 85, key: 'j_stencil', label: 'Joker Stencil', set: 'JOKER', state: [], modifier: {}, cost: { sell: 4 }, value: { effect: 'X1 Mult for each empty Joker slot (Currently X2 Mult)' } },
+    ],
+    shopCards: [
+      { id: 168, key: 'j_mad', label: 'Mad Joker', set: 'JOKER', state: [], modifier: {}, cost: { buy: 4, sell: 2 }, value: { effect: 'Mad Joker' } },
+      { id: 169, key: 'j_hologram', label: 'Hologram', set: 'JOKER', state: [], modifier: {}, cost: { buy: 7, sell: 3 }, value: { effect: 'Hologram' } },
+    ],
+  }), makeTracker(6, 'ohcc-113'), { phaseA: 'A2-2b' }).state;
 
-  // Historical profile (shop2B=true, continuousDeficit=false) MUST NOT clamp via Lote 4
-  const pff1Hist = assessShopShadow(pff1State, {
-    ...buildSelectiveSimOptionsForProfile(V2_1_MC_SHOP_POLICY_PROFILE),
-    simByActionId: pff1Assess.selectiveSim.simByActionId,
-  });
-  const deviousHist = pff1Hist.ranked.find(r => r.candidate.action.actionId === deviousSwap.candidate.action.actionId)!;
-  assert.ok(deviousHist.marginOverHold > deviousSwap.marginOverHold, 'Perfil histórico sin continuousDeficit no debe aplicar clamp Lote 4');
+  const verifyOhcc = (st: GameStateV02, label: string) => {
+    const ohccAssess = assessShopWithSelectiveSim(st, activeSimOpts);
+    const buyMad = ohccAssess.ranked.find(r => r.candidate.action.kind === 'buy_joker' && r.candidate.boughtJokerCatalogId === 'mad');
+    assert.ok(buyMad, `Debe existir buy_joker j_mad en ${label}`);
+    assert.notEqual(ohccAssess.selectedAction.actionId, buyMad.candidate.action.actionId, `${label} NO debe comprar j_mad con j_stencil`);
+    assert.ok(buyMad.marginOverHold <= -FLAT_MC_REGRESSION_CLAMP_MARGIN + 1e-4, `Esperaba marginOverHold <= -1.0 en ${label}, obtuvo ${buyMad.marginOverHold}`);
+  };
+  verifyOhcc(ohccSyntheticState, '#46 synthetic');
 
-  // #46 H326OHCC #113 (Stencil 3/5 + buy j_mad vs The Needle 20k)
   const ohccRow = readJournalRow(
     'audit/competition/runs/holdout3-200-cand-1ade434/w4/h3-164-H326OHCC/journal.jsonl',
     r => r.type === 'intent' && r.id === 113,
   );
-  const ohccState = ohccRow
-    ? adviceMod.adaptLiveState(ohccRow.visible, ohccRow.tracker, { phaseA: 'A2-2b' }).state
-    : adviceMod.adaptLiveState(makeVisibleShop({
-      ante: 6, money: 132, smallScore: 20000, bigScore: 30000, bossScore: 20000, bossName: 'The Needle', rerollCost: 7,
-      jokers: [
-        { id: 53, key: 'j_banner', label: 'Banner', set: 'JOKER', state: [], modifier: { edition: 'FOIL' }, cost: { sell: 3 }, value: { effect: 'Banner' } },
-        { id: 99, key: 'j_bull', label: 'Bull', set: 'JOKER', state: [], modifier: {}, cost: { sell: 3 }, value: { effect: 'Currently +264 Chips' } },
-        { id: 85, key: 'j_stencil', label: 'Joker Stencil', set: 'JOKER', state: [], modifier: {}, cost: { sell: 4 }, value: { effect: 'Currently X2 Mult' } },
-      ],
-      shopCards: [
-        { id: 168, key: 'j_mad', label: 'Mad Joker', set: 'JOKER', state: [], modifier: {}, cost: { buy: 4, sell: 2 }, value: { effect: 'Mad Joker' } },
-        { id: 169, key: 'j_hologram', label: 'Hologram', set: 'JOKER', state: [], modifier: {}, cost: { buy: 7, sell: 3 }, value: { effect: 'Currently X1 Mult' } },
-      ],
-    }), makeTracker(6, 'ohcc-113'), { phaseA: 'A2-2b' }).state;
-
-  const ohccAssess = assessShopWithSelectiveSim(ohccState, buildSelectiveSimOptionsForProfile(ACTIVE_SHOP_POLICY_PROFILE));
-  const buyMad = ohccAssess.ranked.find(r => r.candidate.action.kind === 'buy_joker' && r.candidate.boughtJokerCatalogId === 'mad');
-  assert.ok(buyMad, 'Debe existir buy_joker j_mad en #46 #113');
-  assert.notEqual(ohccAssess.selectedAction.actionId, buyMad.candidate.action.actionId, '#46 #113 NO debe comprar j_mad con j_stencil');
-  assert.ok(buyMad.marginOverHold <= -FLAT_MC_REGRESSION_CLAMP_MARGIN + 1e-4, `Esperaba marginOverHold <= -1.0 en #46, obtuvo ${buyMad.marginOverHold}`);
+  if (ohccRow) {
+    verifyOhcc(adviceMod.adaptLiveState(ohccRow.visible, ohccRow.tracker, { phaseA: 'A2-2b' }).state, '#46 journal');
+  }
 
   // Scalers MUST remain unclamped even with -35% p50 + winRate drop
   const obeliskState = adviceMod.adaptLiveState(makeVisibleShop({
@@ -467,7 +510,7 @@ test('H3-LOG-06 cascada de Pasada 2 (reroll / open_pack / hold) y evaluateSubset
     packs: [{ id: 170, key: 'p_arcana_normal_1', label: 'Arcana Pack', set: 'BOOSTER', state: [], modifier: {}, cost: { buy: 4, sell: 0 } }],
   });
   const retryFullState = adviceMod.adaptLiveState(retryFullVisible, makeTracker(6, 'retry-base'), { phaseA: 'A2-2b' }).state;
-  const fullAssess = assessShopWithSelectiveSim(retryFullState, buildSelectiveSimOptionsForProfile(ACTIVE_SHOP_POLICY_PROFILE, { maxCandidates: 1 }));
+  const fullAssess = assessShopWithSelectiveSim(retryFullState, buildSelectiveSimOptionsForProfile(ACTIVE_SHOP_POLICY_PROFILE, { maxCandidates: 1, now: () => 0 }));
   assert.ok(fullAssess.selectiveSim.baseQuantiles, 'Prev assess debe tener baseQuantiles');
 
   // Case (a): exclude non-top offer -> deltaToSim === 0
@@ -482,6 +525,7 @@ test('H3-LOG-06 cascada de Pasada 2 (reroll / open_pack / hold) y evaluateSubset
     budgetMs: 60,
     isFastMc: true,
     prevState: retryFullState,
+    now: () => 0,
   });
   assert.ok(retryNoDelta, 'Retry sin delta debe retornar assessment');
   assert.equal(retryNoDelta.selectiveSim.newlySimulatedActionIds?.length ?? 0, 0);
@@ -500,6 +544,7 @@ test('H3-LOG-06 cascada de Pasada 2 (reroll / open_pack / hold) y evaluateSubset
     budgetMs: 60,
     isFastMc: true,
     prevState: retryFullState,
+    now: () => 0,
   });
   assert.ok(retryWithDelta, 'Retry con delta debe retornar assessment');
   const newlyId = retryWithDelta.selectiveSim.newlySimulatedActionIds?.[0];

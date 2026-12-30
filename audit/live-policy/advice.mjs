@@ -470,14 +470,15 @@ async function workerLoop() {
             }
           }
           if (!shadow) {
-            shadow = assessShopWithSelectiveSim(
-              state,
-              buildSelectiveSimOptionsForProfile(resolvedProfile, {
-                estimate: shopEstimate,
-                fastMcCache,
-                ...(Number.isFinite(selectiveSimBudgetMs) ? { timeBudgetMs: selectiveSimBudgetMs } : {}),
-              }),
-            );
+            const freshOpts = buildSelectiveSimOptionsForProfile(resolvedProfile, {
+              estimate: shopEstimate,
+              fastMcCache,
+              ...(Number.isFinite(selectiveSimBudgetMs) ? { timeBudgetMs: selectiveSimBudgetMs } : {}),
+            });
+            if (Number.isFinite(selectiveSimBudgetMs) && freshOpts.selectiveSim && typeof freshOpts.selectiveSim === 'object') {
+              freshOpts.selectiveSim = { ...freshOpts.selectiveSim, budgetMs: Math.max(0, selectiveSimBudgetMs) };
+            }
+            shadow = assessShopWithSelectiveSim(state, freshOpts);
             lastShopEval = {
               state,
               profileId: resolvedProfile.id,

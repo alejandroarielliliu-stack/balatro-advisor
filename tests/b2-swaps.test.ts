@@ -710,7 +710,7 @@ test('PR B2.4 higiene con motivos (Stencil activo/inactivo, Madness, conflictos,
 
   // 3) Audit trace separates hygieneVetoes, illegal, bridgeUnsupported, cutoff, and margin + subset retry preserves legality
   const pDev = resolveShopPolicyProfile({ policy: 'utility-b2-dev', consumer: 'sweep' });
-  const devOpts = buildSelectiveSimOptionsForProfile(pDev);
+  const devOpts = buildSelectiveSimOptionsForProfile(pDev, { now: () => 0 });
   const hygAssess = assessShopWithSelectiveSim(hygState, devOpts);
   const trace = buildDecisionAuditTrace(hygState, hygAssess, {
     model: UTILITY_MODEL_V2_1_BT,
@@ -742,6 +742,7 @@ test('PR B2.4 higiene con motivos (Stencil activo/inactivo, Madness, conflictos,
     budgetMs: 60,
     isFastMc: true,
     prevState: hygState,
+    now: () => 0,
   });
   assert.ok(retryRes);
   assert.equal(retryRes.ranked.some(r => r.candidate.action.offerId === 'api-card-10'), false);
