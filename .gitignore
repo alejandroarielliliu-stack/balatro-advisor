@@ -4,6 +4,7 @@ out/
 out.pending/
 coverage/
 .browser-runtime/
+.venv-jackdaw/
 
 .openai/
 __pycache__/
