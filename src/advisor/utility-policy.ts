@@ -1,23 +1,29 @@
+import {ALL_JOKER_FACTS} from '../catalog/all-joker-facts.js';
 import {shopDeckHygiene} from './deck-hygiene.js';
 import type {ShopHygieneVetoEntry} from './deck-hygiene.js';
 import {bossScenario,canSellLuchador,computeBossDistance} from './boss-scenario.js';
-import type {GameStateV02} from '../state/model.js';
+import type {Fact,GameStateV02,JokerInstance} from '../state/model.js';
 import {generateShopCandidates} from './candidate-generator.js';
 import type {GeneratedShopCandidate} from './candidate-generator.js';
 import type {CandidateAction,StrategicFeatureVector,StrategicRegime,UtilityModelArtifact} from './decision-contract.js';
+import {FIT_PROFILES} from './fit-profiles.js';
 import {classifyHandIntent} from './hand-intent.js';
 import type {HandIntentClassification} from './hand-intent.js';
 import {UTILITY_MODEL_V2_0_SEED} from './models/utility-v2.0-seed.js';
 import {estimatePartialRunScore} from './partial-score-proxy.js';
 import type {PartialScoreProxyEstimate} from './partial-score-proxy.js';
 import type {PackEvContext} from './pack-ev.js';
+import {normalizeCanonicalJokerId} from './shadow22/contract.js';
 import type {ShopPlan} from './shop-context.js';
 import type {ShopRecommendation,VisiblePurchaseKind} from './shop-fallback.js';
 import {SHOP_REVEAL_TABLE_B2} from './models/shop-reveal-b2.js';
 import type {ShopRevealTableArtifact} from './models/shop-reveal-b2.js';
 import {buildRevealBucketKeys,lookupRevealTableEntry,projectRevealBaseState,scoreRevealDelta} from './shop-continuation.js';
 import type {RevealFallbackReason,RevealTableLookupHit} from './shop-continuation.js';
-import {effectiveInterestReserve,isFinalBossShop,ownsCashScalingJoker,projectEconomicHorizon,projectEconomicHorizonBreakdown} from './shop-fallback.js';
+import {
+ ECON_JOKERS,TIER0_UTILITY_JOKERS,TIER2_SCALING_JOKERS,TIER3_XMULT_JOKERS,UNMODELED_ACTIVE_ECON_JOKERS,
+ effectiveInterestReserve,isFinalBossShop,ownsCashScalingJoker,projectEconomicHorizon,projectEconomicHorizonBreakdown,
+} from './shop-fallback.js';
 import {inferPrimaryHand} from './skip-tag-strategy.js';
 import {computeSurvivalMix,computeTacticalCashReserve,effectiveSimBaseWinRate,extractStrategicFeatures,resolveLiquidityDeltaWeight} from './strategic-features.js';
 import type {HorizonCashCacheEntry,SimulationScenarioMeta,SimulationSignal,SurvivalMix} from './strategic-features.js';
@@ -25,6 +31,106 @@ import {predictStateValue} from './value-estimator.js';
 import type {ValueEstimatorArtifact} from './value-estimator.js';
 
 export const SHADOW_POLICY_VERSION='shadow-utility-2.0-seed';
+export const FLAT_MC_REGRESSION_MIN_SAMPLES=16;
+export const FLAT_MC_REGRESSION_P50_DROP_THRESHOLD=-0.20;
+export const FLAT_MC_REGRESSION_NEXT_BLIND_RESCUE_EPS=0.05;
+export const FLAT_MC_REGRESSION_CLAMP_MARGIN=1.0;
+
+const knownNum=(fact:Fact<number>|undefined):number|undefined=>fact?.status==='known'&&Number.isFinite(fact.value)?fact.value:undefined;
+
+function isInCatalogSet(rawId:string,normId:string,set:ReadonlySet<string>):boolean {
+ if(set.has(rawId)||set.has(normId))return true;
+ if(normId==='trousers'&&set.has('spare_trousers'))return true;
+ if(normId==='caino'&&set.has('canio'))return true;
+ return false;
+}
+
+/** H3-LOG-06: Identify strictly flat, non-scaling scoring jokers (chips/mult only, zero growth/xMult/retrigger/econ/utility).
+ * Polychrome and Negative editions are exempt because they carry persistent multiplicative or slot-free value. */
+export function isFlatNonScalingJoker(catalogId:string|undefined,edition?:string|undefined):boolean {
+ if(!catalogId)return false;
+ if(edition==='polychrome'||edition==='negative')return false;
+ const norm=normalizeCanonicalJokerId(catalogId);
+ if(
+  isInCatalogSet(catalogId,norm,TIER3_XMULT_JOKERS)
+  ||isInCatalogSet(catalogId,norm,TIER2_SCALING_JOKERS)
+  ||isInCatalogSet(catalogId,norm,ECON_JOKERS)
+  ||isInCatalogSet(catalogId,norm,UNMODELED_ACTIVE_ECON_JOKERS)
+  ||isInCatalogSet(catalogId,norm,TIER0_UTILITY_JOKERS)
+ ){
+  return false;
+ }
+ const artId=ALL_JOKER_FACTS[norm]?.artId??`j_${norm}`;
+ const profile=FIT_PROFILES[artId];
+ return Boolean(profile&&profile.roles.length>0&&profile.roles.every(r=>r==='chips'||r==='mult'));
+}
+
+function isSoldExpiringDecayingJoker(state:GameStateV02,candidate:GeneratedShopCandidate):boolean {
+ if(candidate.action.kind!=='swap_joker'||!candidate.action.sellInstanceId)return false;
+ if(state.observed.jokers.status!=='known')return false;
+ const soldInst:JokerInstance|undefined=state.observed.jokers.value.find(j=>j.instanceId===candidate.action.sellInstanceId);
+ if(!soldInst)return false;
+ const soldNorm=normalizeCanonicalJokerId(soldInst.catalogId);
+ if(soldNorm==='popcorn'){
+  const mult=knownNum(soldInst.counters.mult);
+  return mult!==undefined&&mult<=4;
+ }
+ if(soldNorm==='ice_cream'){
+  const chips=knownNum(soldInst.counters.chips);
+  return chips!==undefined&&chips<=25;
+ }
+ if(soldNorm==='selzer'){
+  const hands=knownNum(soldInst.counters.hands);
+  return hands!==undefined&&hands<=2;
+ }
+ if(soldNorm==='turtle_bean'){
+  const hSize=knownNum(soldInst.counters.hSize);
+  return hSize!==undefined&&hSize<=1;
+ }
+ return false;
+}
+
+/** H3-LOG-06: Guard against buying/swapping into a flat non-scaling joker when CRN-paired own Fast-MC
+ * simultaneously shows `>= 20%` median score drop AND strict win-rate drop on the same scenario. */
+export function isFlatNonScalingMcRegression(
+ state:GameStateV02,
+ candidate:GeneratedShopCandidate,
+ holdSim?:SimulationSignal|undefined,
+ candSim?:SimulationSignal|undefined,
+):boolean {
+ if(candidate.action.kind!=='buy_joker'&&candidate.action.kind!=='swap_joker')return false;
+ if(!isFlatNonScalingJoker(candidate.boughtJokerCatalogId,candidate.boughtJokerEdition))return false;
+ if(isSoldExpiringDecayingJoker(state,candidate))return false;
+ if(!holdSim||!candSim)return false;
+ if(holdSim.provenance!=='simulated'||candSim.provenance!=='simulated')return false;
+ if(holdSim.legalIntervention!==undefined||candSim.legalIntervention!==undefined)return false;
+ const samples=holdSim.samples??0;
+ if(!Number.isFinite(samples)||samples<FLAT_MC_REGRESSION_MIN_SAMPLES||candSim.samples!==samples)return false;
+ const hSc=holdSim.scenario;
+ const cSc=candSim.scenario;
+ if(!hSc||!cSc||hSc.blindKind==='unknown'||cSc.blindKind==='unknown'||hSc.ante===null||cSc.ante===null)return false;
+ if(hSc.ante!==cSc.ante||hSc.blindKind!==cSc.blindKind||hSc.targetChips!==cSc.targetChips||hSc.bossName!==cSc.bossName){
+  return false;
+ }
+ if(!Number.isFinite(holdSim.candidateWinRate)||!Number.isFinite(candSim.candidateWinRate))return false;
+ if(!(candSim.candidateWinRate<holdSim.candidateWinRate))return false;
+ const baseP50=holdSim.quantiles?.p50??candSim.baseQuantiles?.p50;
+ const candP50=candSim.quantiles?.p50;
+ if(baseP50===undefined||candP50===undefined||!Number.isFinite(baseP50)||!Number.isFinite(candP50)||baseP50<=0){
+  return false;
+ }
+ if((candP50-baseP50)/baseP50>FLAT_MC_REGRESSION_P50_DROP_THRESHOLD+1e-12)return false;
+ if(
+  candSim.nextBlindBaseWinRate!==undefined
+  &&candSim.nextBlindCandidateWinRate!==undefined
+  &&Number.isFinite(candSim.nextBlindBaseWinRate)
+  &&Number.isFinite(candSim.nextBlindCandidateWinRate)
+  &&candSim.nextBlindCandidateWinRate-candSim.nextBlindBaseWinRate>FLAT_MC_REGRESSION_NEXT_BLIND_RESCUE_EPS+1e-12
+ ){
+  return false;
+ }
+ return true;
+}
 
 export interface FeatureContribution {
  feature:string;
@@ -667,6 +773,17 @@ export function assessShopShadow(
  });
 
  const holdEntry=extracted.find(e=>e.candidate.action.kind==='hold')??extracted[0]!;
+ // H3-LOG-06: When paired CRN Fast-MC flags a flat non-scaling joker regression (`p50 <= -20%` and `bw < hold`),
+ // clamp its Pass-2 score below `hold` so heuristic proxy blind spots cannot override empirical MC while keeping it visible in traces.
+ if(shop2B&&continuousDeficit&&options.simByActionId&&simHold){
+  for(const entry of extracted){
+   if(entry===holdEntry)continue;
+   const candSim=options.simByActionId.get(entry.candidate.action.actionId);
+   if(isFlatNonScalingMcRegression(state,entry.candidate,simHold,candSim)){
+    entry.score=Number(Math.min(entry.score,holdEntry.score-FLAT_MC_REGRESSION_CLAMP_MARGIN).toFixed(4));
+   }
+  }
+ }
  const regime=holdEntry.features.regime;
  const holdThreshold=interpolatedParams?interpolatedParams.holdThreshold:model.regimes[regime].holdThreshold;
  const activeWeights=interpolatedParams?interpolatedParams.weights:model.regimes[regime].weights;

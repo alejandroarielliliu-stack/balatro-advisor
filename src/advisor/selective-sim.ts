@@ -15,7 +15,29 @@ import {projectUpcomingRound} from './shop-joker-survival.js';
 import {inferPrimaryHand} from './skip-tag-strategy.js';
 import {computeContinuousDeficit,computeDeficitRelief,computeSurvivalMix,computeTacticalCashReserve,effectiveSimBaseWinRate} from './strategic-features.js';
 import type {HorizonCashCacheEntry,LegalSimIntervention,SimulationProvenance,SimulationQuantiles,SimulationScenarioMeta,SimulationSignal} from './strategic-features.js';
-import {assessShopShadow,buildSpanishReason,computeEffectiveHoldThreshold,interpolateRegimeParams,toShopRecommendation,topPositiveContributions,topPositiveContributionsWithWeights} from './utility-policy.js';
+import {
+ FLAT_MC_REGRESSION_CLAMP_MARGIN,
+ FLAT_MC_REGRESSION_MIN_SAMPLES,
+ FLAT_MC_REGRESSION_NEXT_BLIND_RESCUE_EPS,
+ FLAT_MC_REGRESSION_P50_DROP_THRESHOLD,
+ assessShopShadow,
+ buildSpanishReason,
+ computeEffectiveHoldThreshold,
+ interpolateRegimeParams,
+ isFlatNonScalingJoker,
+ isFlatNonScalingMcRegression,
+ toShopRecommendation,
+ topPositiveContributions,
+ topPositiveContributionsWithWeights,
+} from './utility-policy.js';
+export {
+ FLAT_MC_REGRESSION_CLAMP_MARGIN,
+ FLAT_MC_REGRESSION_MIN_SAMPLES,
+ FLAT_MC_REGRESSION_NEXT_BLIND_RESCUE_EPS,
+ FLAT_MC_REGRESSION_P50_DROP_THRESHOLD,
+ isFlatNonScalingJoker,
+ isFlatNonScalingMcRegression,
+};
 import type {FeatureContribution,ScoredShadowCandidate,ShadowShopAssessment,ShadowShopOptions} from './utility-policy.js';
 import {UTILITY_MODEL_V2_0_SEED} from './models/utility-v2.0-seed.js';
 import {SHOP_REVEAL_TABLE_B2} from './models/shop-reveal-b2.js';
@@ -1107,6 +1129,7 @@ export function evaluateSubsetShopRetry(
     winCount:evaluated.winCount,
     ...(evaluated.relativeDeficit!==undefined?{relativeDeficit:evaluated.relativeDeficit}:{}),
     ...(evaluated.quantiles!==undefined?{quantiles:evaluated.quantiles}:{}),
+    ...(prev.selectiveSim.baseQuantiles?{baseQuantiles:prev.selectiveSim.baseQuantiles}:{}),
     ...(evaluated.handsPerRound!==undefined?{handsPerRound:evaluated.handsPerRound}:{}),
     ...(resolved.legalIntervention?{legalIntervention:resolved.legalIntervention}:{}),
     provenance:'simulated',
