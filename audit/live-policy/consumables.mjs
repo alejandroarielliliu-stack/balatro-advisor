@@ -57,6 +57,66 @@ function activeBossName(visible) {
   return active?.type === 'BOSS' ? String(active.name ?? '') : '';
 }
 
+function isForcedHighlighted(card, isCeruleanBell) {
+  if (!card) return false;
+  if (
+    card.forced
+    || card.forced_highlight
+    || card.state?.forced
+    || card.state?.forced_highlight
+    || (Array.isArray(card.state) && (card.state.includes('FORCED') || card.state.includes('FORCED_HIGHLIGHT')))
+  ) {
+    return true;
+  }
+  if (isCeruleanBell) {
+    return Boolean(
+      card.highlight
+      || card.state?.highlight
+      || (Array.isArray(card.state) && card.state.includes('HIGHLIGHT')),
+    );
+  }
+  return false;
+}
+
+function getForcedHandIndices(visible) {
+  const handCards = visible?.hand?.cards ?? [];
+  const isCeruleanBell = activeBossName(visible) === 'Cerulean Bell';
+  const out = [];
+  for (let i = 0; i < handCards.length; i++) {
+    if (isForcedHighlighted(handCards[i], isCeruleanBell)) out.push(i);
+  }
+  return out;
+}
+
+function selectWithForced(rankedIndices, forcedIndices, { minCards = 1, maxCards, allowedSet = null } = {}) {
+  const forced = Array.isArray(forcedIndices) ? [...new Set(forcedIndices)] : [];
+  if (forced.length === 0) {
+    const out = [];
+    const seen = new Set();
+    for (const idx of rankedIndices) {
+      if (seen.has(idx)) continue;
+      seen.add(idx);
+      out.push(idx);
+      if (out.length >= maxCards) break;
+    }
+    return out.length >= minCards ? out.sort((a, b) => a - b) : null;
+  }
+  if (forced.length > maxCards) return null;
+  const effectiveAllowed = allowedSet ?? new Set(rankedIndices);
+  for (const fi of forced) {
+    if (!effectiveAllowed.has(fi)) return null;
+  }
+  const chosen = [...forced];
+  const chosenSet = new Set(chosen);
+  for (const idx of rankedIndices) {
+    if (chosen.length >= maxCards) break;
+    if (chosenSet.has(idx)) continue;
+    chosenSet.add(idx);
+    chosen.push(idx);
+  }
+  return chosen.length >= minCards ? chosen.sort((a, b) => a - b) : null;
+}
+
 const SAFE_FOOL_PLANET_KEYS = new Set([
   'c_pluto', 'c_mercury', 'c_uranus', 'c_venus', 'c_saturn', 'c_jupiter',
   'c_earth', 'c_mars', 'c_neptune', 'c_planet_x', 'c_ceres', 'c_eris',
@@ -251,14 +311,21 @@ export function planInRoundScoringConsumable(visible, handDecision) {
     .map(({ i }) => i);
 
   const findConsIndex = key => cons.findIndex(c => c && c.set === 'TAROT' && c.key === key);
+  const forcedIndices = getForcedHandIndices(visible);
 
   // Helper to select scoring targets for a played-card enhancement Tarot.
   const pickPlayedTarot = spec => {
     const consIdx = findConsIndex(spec.key);
     if (consIdx < 0 || !scoringIndices.length) return null;
-    const eligible = scoringIndices
-      .map(i => ({ i, card: handCards[i], enh: normModifier(handCards[i].modifier?.enhancement) }))
-      .filter(({ enh }) => !NEVER_OVERWRITE_PLAYED.has(enh) && (PLAYED_ENH_STRENGTH[enh] ?? 4) < spec.strength)
+    const isEnhEligible = i => {
+      const card = handCards[i];
+      if (!card || isHidden(card) || isDebuffed(card)) return false;
+      const enh = normModifier(card.modifier?.enhancement);
+      return !NEVER_OVERWRITE_PLAYED.has(enh) && (PLAYED_ENH_STRENGTH[enh] ?? 4) < spec.strength;
+    };
+    const rankedScoring = scoringIndices
+      .filter(isEnhEligible)
+      .map(i => ({ i, card: handCards[i] }))
       .sort((a, b) => {
         const pa = playedTargetPriority(a.card, activeJokerKeys);
         const pb = playedTargetPriority(b.card, activeJokerKeys);
@@ -269,11 +336,19 @@ export function planInRoundScoringConsumable(visible, handDecision) {
           || (pb.rank - pa.rank)
           || (a.i - b.i);
       })
-      .slice(0, spec.maxCards)
-      .map(x => x.i)
-      .sort((a, b) => a - b);
+      .map(x => x.i);
 
-    if (!eligible.length) return null;
+    if (!rankedScoring.length) return null;
+    const scoringSet = new Set(rankedScoring);
+    const allowedSet = forcedIndices.length > 0
+      ? new Set([...rankedScoring, ...forcedIndices.filter(isEnhEligible)])
+      : null;
+    const eligible = selectWithForced(rankedScoring, forcedIndices, {
+      minCards: 1,
+      maxCards: spec.maxCards,
+      allowedSet,
+    });
+    if (!eligible || !eligible.some(i => scoringSet.has(i))) return null;
     return {
       method: 'use',
       params: { consumable: consIdx, cards: eligible },
@@ -285,7 +360,7 @@ export function planInRoundScoringConsumable(visible, handDecision) {
   const pickChariot = () => {
     const consIdx = findConsIndex('c_chariot');
     if (consIdx < 0 || !heldIndices.length) return null;
-    const eligible = heldIndices
+    const eligibleIndices = heldIndices
       .map(i => ({ i, card: handCards[i], enh: normModifier(handCards[i].modifier?.enhancement) }))
       .filter(({ enh }) => !NEVER_OVERWRITE_HELD_STEEL.has(enh))
       .sort((a, b) => {
@@ -295,10 +370,12 @@ export function planInRoundScoringConsumable(visible, handDecision) {
           || (pb.keepBonus - pa.keepBonus)
           || (pa.rank - pb.rank)
           || (a.i - b.i);
-      });
+      })
+      .map(x => x.i);
 
-    if (!eligible.length) return null;
-    const target = eligible[0].i;
+    const chosen = selectWithForced(eligibleIndices, forcedIndices, { minCards: 1, maxCards: 1 });
+    if (!chosen) return null;
+    const target = chosen[0];
     return {
       method: 'use',
       params: { consumable: consIdx, cards: [target] },
@@ -309,16 +386,27 @@ export function planInRoundScoringConsumable(visible, handDecision) {
   // Priority: when pressured, multiplicative first (Justice x2, Chariot x1.5), then flat scoring;
   // when not pressured (Vampire feeding only), spend flat enhancement tarots on plain scoring cards so Vampire drains them.
   if (!pressured && ownsVampire) {
+    const isPlainVisible = i => {
+      const c = handCards[i];
+      if (!c || isHidden(c) || isDebuffed(c)) return false;
+      const enh = normModifier(c.modifier?.enhancement);
+      return enh === 'NONE' || enh === 'BASE';
+    };
     for (const spec of SCORING_PLAYED_TAROTS.slice(1)) {
       const consIdx = findConsIndex(spec.key);
       if (consIdx < 0 || !scoringIndices.length) continue;
-      const eligible = scoringIndices
-        .map(i => ({ i, card: handCards[i], enh: normModifier(handCards[i].modifier?.enhancement) }))
-        .filter(({ enh }) => enh === 'NONE' || enh === 'BASE')
-        .slice(0, spec.maxCards)
-        .map(x => x.i)
-        .sort((a, b) => a - b);
-      if (eligible.length) {
+      const eligibleScoring = scoringIndices.filter(isPlainVisible);
+      if (!eligibleScoring.length) continue;
+      const scoringSet = new Set(eligibleScoring);
+      const allowedSet = forcedIndices.length > 0
+        ? new Set([...eligibleScoring, ...forcedIndices.filter(isPlainVisible)])
+        : null;
+      const eligible = selectWithForced(eligibleScoring, forcedIndices, {
+        minCards: 1,
+        maxCards: spec.maxCards,
+        allowedSet,
+      });
+      if (eligible && eligible.some(i => scoringSet.has(i))) {
         return {
           method: 'use',
           params: { consumable: consIdx, cards: eligible },
@@ -416,18 +504,22 @@ export function planInRoundDeckTarotUse(visible, handDecision = null) {
     .filter(({ card }) => isPlainVisibleHandCard(card));
 
   const findTarot = key => cons.findIndex(c => c && c.set === 'TAROT' && c.key === key);
+  const forcedIndices = getForcedHandIndices(visible);
 
   // 1. The Devil (Gold card = +$3/round when held): always valuable to apply immediately to a low plain held card.
   const devilIdx = findTarot('c_devil');
   if (devilIdx >= 0) {
     const pool = heldPlain.length ? heldPlain : allPlain;
     if (pool.length) {
-      const target = [...pool].sort((a, b) => (a.rank - b.rank) || (a.i - b.i))[0].i;
-      return {
-        method: 'use',
-        params: { consumable: devilIdx, cards: [target] },
-        reason: `Uso proactivo de The Devil (Gold +$3) sobre carta [${target}] para evitar atasco.`,
-      };
+      const sortedPool = [...pool].sort((a, b) => (a.rank - b.rank) || (a.i - b.i)).map(x => x.i);
+      const targets = selectWithForced(sortedPool, forcedIndices, { minCards: 1, maxCards: 1 });
+      if (targets) {
+        return {
+          method: 'use',
+          params: { consumable: devilIdx, cards: targets },
+          reason: `Uso proactivo de The Devil (Gold +$3) sobre carta [${targets[0]}] para evitar atasco.`,
+        };
+      }
     }
   }
 
@@ -440,7 +532,7 @@ export function planInRoundDeckTarotUse(visible, handDecision = null) {
         || activeJokerKeys.has('j_baron') || activeJokerKeys.has('j_sock_and_buskin')
         || activeJokerKeys.has('j_smiley') || activeJokerKeys.has('j_scary_face') || activeJokerKeys.has('j_business');
       const protectTwos = activeJokerKeys.has('j_wee') || activeJokerKeys.has('j_hack');
-      const candidates = heldPlain
+      const eligibleHeldIndices = heldPlain
         .filter(({ card }) => {
           const r = card?.value?.rank;
           if (protectFaces && ['J', 'Q', 'K'].includes(r)) return false;
@@ -448,10 +540,9 @@ export function planInRoundDeckTarotUse(visible, handDecision = null) {
           return true;
         })
         .sort((a, b) => (a.rank - b.rank) || (a.i - b.i))
-        .slice(0, 2)
-        .map(x => x.i)
-        .sort((a, b) => a - b);
-      if (candidates.length >= 2) {
+        .map(x => x.i);
+      const candidates = selectWithForced(eligibleHeldIndices, forcedIndices, { minCards: 2, maxCards: 2 });
+      if (candidates) {
         return {
           method: 'use',
           params: { consumable: hangedIdx, cards: candidates },
@@ -463,12 +554,13 @@ export function planInRoundDeckTarotUse(visible, handDecision = null) {
 
   // 3. Death: convert left plain low card into right high-value enhanced/sealed card (respecting Balatro left->right order).
   const deathIdx = findTarot('c_death');
-  if (deathIdx >= 0 && handCards.length >= 2) {
+  if (deathIdx >= 0 && handCards.length >= 2 && forcedIndices.length <= 2) {
     let bestPair = null;
     let bestGain = 40;
     for (let i = 0; i < handCards.length; i++) {
       if (!isPlainVisibleHandCard(handCards[i])) continue;
       for (let j = i + 1; j < handCards.length; j++) {
+        if (forcedIndices.length > 0 && !forcedIndices.every(fi => fi === i || fi === j)) continue;
         const right = handCards[j];
         if (isHidden(right) || isDebuffed(right)) continue;
         const gain = modScoreForHandCard(right);
@@ -503,23 +595,32 @@ export function planInRoundDeckTarotUse(visible, handDecision = null) {
     if (spec.kind === 'held') {
       const pool = heldPlain.length ? heldPlain : allPlain;
       if (!pool.length) continue;
-      const target = [...pool].sort((a, b) => (a.rank - b.rank) || (a.i - b.i))[0].i;
+      const sortedPool = [...pool].sort((a, b) => (a.rank - b.rank) || (a.i - b.i)).map(x => x.i);
+      const targets = selectWithForced(sortedPool, forcedIndices, { minCards: 1, maxCards: 1 });
+      if (!targets) continue;
       return {
         method: 'use',
-        params: { consumable: idx, cards: [target] },
-        reason: `Uso proactivo de ${spec.label} sobre carta [${target}] (libera bandeja/escala mazo).`,
+        params: { consumable: idx, cards: targets },
+        reason: `Uso proactivo de ${spec.label} sobre carta [${targets[0]}] (libera bandeja/escala mazo).`,
       };
     }
-    const scoringPlain = scoringIndices
+    const scoringPlainSorted = scoringIndices
       .map(i => ({ i, card: handCards[i], rank: RANK_SCORE[handCards[i]?.value?.rank] ?? 0 }))
-      .filter(({ card }) => isPlainVisibleHandCard(card));
-    const pool = scoringPlain.length ? scoringPlain : allPlain;
-    if (!pool.length) continue;
-    const targets = [...pool]
+      .filter(({ card }) => isPlainVisibleHandCard(card))
       .sort((a, b) => (b.rank - a.rank) || (a.i - b.i))
-      .slice(0, spec.maxCards)
-      .map(x => x.i)
-      .sort((a, b) => a - b);
+      .map(x => x.i);
+    const allPlainSorted = [...allPlain]
+      .sort((a, b) => (b.rank - a.rank) || (a.i - b.i))
+      .map(x => x.i);
+    if (!scoringPlainSorted.length && !allPlainSorted.length) continue;
+    const targets = forcedIndices.length === 0
+      ? selectWithForced(scoringPlainSorted.length ? scoringPlainSorted : allPlainSorted, forcedIndices, { minCards: 1, maxCards: spec.maxCards })
+      : selectWithForced([...scoringPlainSorted, ...allPlainSorted], forcedIndices, {
+          minCards: 1,
+          maxCards: spec.maxCards,
+          allowedSet: new Set(allPlainSorted),
+        });
+    if (!targets) continue;
     return {
       method: 'use',
       params: { consumable: idx, cards: targets },
@@ -532,7 +633,7 @@ export function planInRoundDeckTarotUse(visible, handDecision = null) {
   if (strengthIdx >= 0 && isTrayFull && allPlain.length >= 1) {
     const avoidKing = activeJokerKeys.has('j_baron');
     const avoidTwo = activeJokerKeys.has('j_wee');
-    const pool = (heldPlain.length ? heldPlain : allPlain)
+    const eligibleIndices = (heldPlain.length ? heldPlain : allPlain)
       .filter(({ card }) => {
         const r = card?.value?.rank;
         if (r === 'A') return false;
@@ -541,10 +642,9 @@ export function planInRoundDeckTarotUse(visible, handDecision = null) {
         return true;
       })
       .sort((a, b) => (b.rank - a.rank) || (a.i - b.i))
-      .slice(0, 2)
-      .map(x => x.i)
-      .sort((a, b) => a - b);
-    if (pool.length) {
+      .map(x => x.i);
+    const pool = selectWithForced(eligibleIndices, forcedIndices, { minCards: 1, maxCards: 2 });
+    if (pool) {
       return {
         method: 'use',
         params: { consumable: strengthIdx, cards: pool },
@@ -560,13 +660,12 @@ export function planInRoundDeckTarotUse(visible, handDecision = null) {
     const jokersForSuit = SUIT_TAROT_JOKERS[suit];
     const hasSuitMatch = [...activeJokerKeys].some(k => jokersForSuit.has(k));
     if (!hasSuitMatch && !(isTrayFull && hasVisibleSuitOrFlushSynergy(visible))) continue;
-    const targets = allPlain
+    const eligibleIndices = allPlain
       .filter(({ card }) => card?.value?.suit !== suit)
       .sort((a, b) => (b.rank - a.rank) || (a.i - b.i))
-      .slice(0, 3)
-      .map(x => x.i)
-      .sort((a, b) => a - b);
-    if (targets.length) {
+      .map(x => x.i);
+    const targets = selectWithForced(eligibleIndices, forcedIndices, { minCards: 1, maxCards: 3 });
+    if (targets) {
       return {
         method: 'use',
         params: { consumable: idx, cards: targets },

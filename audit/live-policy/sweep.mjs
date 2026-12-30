@@ -155,10 +155,20 @@ function cardRankNum(c) {
   return RANK_ORDER[c?.value?.rank] ?? 0;
 }
 
+function isHiddenCard(c) {
+  return !c || Boolean(c.state?.hidden) || (Array.isArray(c.state) && c.state.includes('HIDDEN'));
+}
+
+function hasNoEditionCard(c) {
+  if (isHiddenCard(c)) return false;
+  const ed = String(c.modifier?.edition ?? 'NONE').trim().toUpperCase();
+  return ed === 'NONE' || ed === 'BASE' || !ed;
+}
+
 function isPlainCard(c) {
   const enh = String(c?.modifier?.enhancement ?? 'NONE').toUpperCase();
   const seal = String(c?.modifier?.seal ?? 'NONE').toUpperCase();
-  return !c?.state?.hidden && (enh === 'NONE' || !enh) && (seal === 'NONE' || !seal);
+  return hasNoEditionCard(c) && (enh === 'NONE' || !enh) && (seal === 'NONE' || !seal);
 }
 
 const isConsumable = card => ['PLANET', 'TAROT', 'SPECTRAL'].includes(card?.set)
@@ -175,20 +185,27 @@ const isNegativeConsumable = card =>
 /** Check whether a shop consumable can be legally executed via Balatro's native Buy & Use
  * (`buy({ card, use: true })`) without needing a free consumable slot. */
 export function isDirectlyUsableShopConsumable(card, visible) {
-  if (!card || card.state?.hidden) return false;
+  if (isHiddenCard(card)) return false;
   if (card.set === 'PLANET') return true;
   if (card.set !== 'TAROT') return false;
   if (card.key === 'c_hermit' || card.key === 'c_temperance') return true;
   if (card.key === 'c_wheel_of_fortune') {
-    return (visible?.jokers?.cards ?? []).some(j => {
-      if (!j || j.state?.hidden) return false;
-      const ed = String(j.modifier?.edition ?? 'NONE').toUpperCase();
-      return ed === 'NONE' || ed === 'BASE' || !ed;
-    });
+    return (visible?.jokers?.cards ?? []).some(hasNoEditionCard);
   }
   if (card.key === 'c_judgement') return !jokersFull(visible ?? {});
   if (card.key === 'c_emperor' || card.key === 'c_high_priestess') return !trayFull(visible ?? {});
   return false;
+}
+
+function canUseInstantFromTray(card, visible) {
+  if (isHiddenCard(card)) return false;
+  if (card.set === 'PLANET') return true;
+  if (card.set !== 'TAROT' || !INSTANT_TAROTS.has(card.key)) return false;
+  if (card.key === 'c_wheel_of_fortune') {
+    return (visible?.jokers?.cards ?? []).some(hasNoEditionCard);
+  }
+  if (card.key === 'c_judgement') return !jokersFull(visible ?? {});
+  return true;
 }
 const isEternalCard = card => Boolean(
   card?.modifier?.eternal
@@ -1138,7 +1155,7 @@ export function pickDeterministicPack(visible, options = {}) {
   // 2. Buffoon Pack: pick best scoring/econ joker (supports NEGATIVE and sell+pick upgrades at 5/5 with patched BalatroBot).
   if (packCards.every(c => c.set === 'JOKER')) {
     const ownedJokers = visible.jokers?.cards ?? [];
-    const curJokers = ownedJokers.length;
+    const curJokers = Math.max(visible.jokers?.count ?? 0, ownedJokers.length);
     const limit = visible.jokers?.limit ?? 5;
     const hasFreeSlot = curJokers < limit;
     const filterRedCardBuffoon = list => {
@@ -1244,9 +1261,10 @@ export function pickDeterministicPack(visible, options = {}) {
   })).filter(x => !x.c.state?.hidden);
   const lowPlain = [...handRanked].sort((a, b) => (b.plain - a.plain) || (a.rank - b.rank));
   const highPlain = [...handRanked].sort((a, b) => (b.plain - a.plain) || (b.rank - a.rank));
-  const jokersCount = visible.jokers?.cards?.length ?? 0;
+  const jokersCount = Math.max(visible.jokers?.count ?? 0, visible.jokers?.cards?.length ?? 0);
   const jokerLimit = visible.jokers?.limit ?? 5;
-  const consFree = (visible.consumables?.limit ?? 2) - (visible.consumables?.cards?.length ?? 0);
+  const consCount = Math.max(visible.consumables?.count ?? 0, visible.consumables?.cards?.length ?? 0);
+  const consFree = (visible.consumables?.limit ?? 2) - consCount;
 
   // 4. Arcana / Spectral Packs.
   if (firstSet === 'TAROT' || firstSet === 'SPECTRAL') {
@@ -1289,7 +1307,7 @@ export function pickDeterministicPack(visible, options = {}) {
       if ((idx = findKey('c_soul')) >= 0 && jokersCount < jokerLimit) {
         return { method: 'pack', params: { card: idx }, reason: 'Sweep Spectral: The Soul.' };
       }
-      if ((idx = findKey('c_immolate')) >= 0) {
+      if ((idx = findKey('c_immolate')) >= 0 && hand.length >= 1) {
         return { method: 'pack', params: { card: idx }, reason: 'Sweep Spectral: Immolate (+$20, adelgaza).' };
       }
       if ((idx = findKey('c_hermit')) >= 0 && moneyNow >= 8) {
@@ -1333,7 +1351,7 @@ export function pickDeterministicPack(visible, options = {}) {
       }
       return { method: 'pack', params: { skip: true }, reason: 'Sweep Arcana/Spectral (Red Card): sin Tarot/Espectral de alto impacto, omitir (+3 Mult).' };
     }
-    if ((idx = findKey('c_immolate')) >= 0) return { method: 'pack', params: { card: idx }, reason: 'Sweep Spectral: Immolate (+$20, adelgaza).' };
+    if ((idx = findKey('c_immolate')) >= 0 && hand.length >= 1) return { method: 'pack', params: { card: idx }, reason: 'Sweep Spectral: Immolate (+$20, adelgaza).' };
     if ((idx = findKey('c_hermit')) >= 0 && (visible.money ?? 0) >= 8) return { method: 'pack', params: { card: idx }, reason: 'Sweep Arcana: The Hermit.' };
     if ((idx = findKey('c_temperance')) >= 0 && jokersCount >= 2) return { method: 'pack', params: { card: idx }, reason: 'Sweep Arcana: Temperance.' };
     if ((idx = findKey('c_judgement')) >= 0 && jokersCount < jokerLimit) return { method: 'pack', params: { card: idx }, reason: 'Sweep Arcana: Judgement.' };
@@ -1341,7 +1359,10 @@ export function pickDeterministicPack(visible, options = {}) {
     if ((idx = findKey('c_deja_vu')) >= 0 && highPlain.length >= 1) return { method: 'pack', params: { card: idx, targets: [highPlain[0].idx] }, reason: 'Sweep Spectral: Red Seal.' };
     if ((idx = findKey('c_medium')) >= 0 && lowPlain.length >= 1) return { method: 'pack', params: { card: idx, targets: [lowPlain[0].idx] }, reason: 'Sweep Spectral: Purple Seal.' };
     if ((idx = findKey('c_talisman')) >= 0 && highPlain.length >= 1) return { method: 'pack', params: { card: idx, targets: [highPlain[0].idx] }, reason: 'Sweep Spectral: Gold Seal.' };
-    if ((idx = findKey('c_aura')) >= 0 && highPlain.length >= 1) return { method: 'pack', params: { card: idx, targets: [highPlain[0].idx] }, reason: 'Sweep Spectral: Aura.' };
+    if ((idx = findKey('c_aura')) >= 0) {
+      const auraTargets = highPlain.filter(x => hasNoEditionCard(x.c));
+      if (auraTargets.length >= 1) return { method: 'pack', params: { card: idx, targets: [auraTargets[0].idx] }, reason: 'Sweep Spectral: Aura.' };
+    }
     if ((idx = findKey('c_death')) >= 0) {
       const bestPair = pickBestDeathPair();
       if (bestPair) return { method: 'pack', params: { card: idx, targets: bestPair }, reason: 'Sweep Arcana: Death.' };
@@ -1357,7 +1378,7 @@ export function pickDeterministicPack(visible, options = {}) {
     if ((idx = findKey('c_emperor')) >= 0 && consFree >= 1) return { method: 'pack', params: { card: idx }, reason: 'Sweep Arcana: The Emperor.' };
     if ((idx = findKey('c_high_priestess')) >= 0 && consFree >= 1) return { method: 'pack', params: { card: idx }, reason: 'Sweep Arcana: High Priestess.' };
     if ((idx = findKey('c_devil')) >= 0 && lowPlain.length >= 1) return { method: 'pack', params: { card: idx, targets: [lowPlain[0].idx] }, reason: 'Sweep Arcana: The Devil.' };
-    if ((idx = findKey('c_wheel_of_fortune')) >= 0 && jokersCount >= 1) return { method: 'pack', params: { card: idx }, reason: 'Sweep Arcana: Wheel of Fortune.' };
+    if ((idx = findKey('c_wheel_of_fortune')) >= 0 && (visible.jokers?.cards ?? []).some(hasNoEditionCard)) return { method: 'pack', params: { card: idx }, reason: 'Sweep Arcana: Wheel of Fortune.' };
     return { method: 'pack', params: { skip: true }, reason: 'Sweep Arcana/Spectral: sin carta segura aplicable, omitir.' };
   }
 
@@ -1963,7 +1984,7 @@ export async function runSingleSweepSeed({ rpc, advisor, runId, seed, deck, stak
       if (mapped.followUpUse && vis.state === 'SHOP') {
         const afterCons = vis.consumables?.cards ?? [];
         const newIdx = afterCons.findIndex(c => !beforeConsIds.has(c.id));
-        if (newIdx >= 0 && (afterCons[newIdx].set === 'PLANET' || INSTANT_TAROTS.has(afterCons[newIdx].key))) {
+        if (newIdx >= 0 && canUseInstantFromTray(afterCons[newIdx], vis)) {
           await execStep({ method: 'use', params: { consumable: newIdx }, reason: `Sweep buy_use: ${afterCons[newIdx].key}.` }, 'sweep_policy');
         }
       }
