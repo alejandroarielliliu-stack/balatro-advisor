@@ -1,3 +1,5 @@
+import {getLocale,t} from '../i18n/index.js';
+import {editionDisplayName,stickerDisplayName} from '../i18n/entities.js';
 import {ALL_JOKER_FACTS} from '../catalog/all-joker-facts.js';
 import {rarityNames} from '../catalog/collection.js';
 import type {JokerReference} from '../catalog/collection.js';
@@ -53,13 +55,6 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, text = '', className 
 };
 const value = <T>(fact: Fact<T> | undefined): T | undefined => (fact?.status === 'known' ? fact.value : undefined);
 
-const editionLabels: Readonly<Record<string, string>> = {
- base: 'Base',
- foil: 'Laminada',
- holographic: 'Holográfica',
- polychrome: 'Polícroma',
- negative: 'Negativa',
-};
 const stickerLabels: Readonly<Record<string, string>> = {
  eternal: 'Eterno',
  perishable: 'Perecedero',
@@ -199,7 +194,7 @@ function openOwnedJokerModifierPicker(
   for (const id of ['none', 'eternal', 'perishable', 'rental'] as const) {
    const art = collectionArt(COLLECTION_EDITIONS[0]!);
    const sticker = jokerStickerArt(id);
-   const name = id === 'none' ? 'Sin pegatinas' : stickerLabels[id]!;
+   const name = id === 'none' ? (getLocale() === 'en' ? 'No stickers' : 'Sin pegatinas') : stickerDisplayName(id);
    const card = makeCard(id, name, art, id === 'none' ? currentStickers.length === 0 : currentStickers.includes(id));
    if (sticker) card.querySelector('.collection-item-art')!.append(sticker);
    grid.append(card);
@@ -342,12 +337,13 @@ export function openOwnedJokerInline(options: OwnedJokerInlineOptions): void {
   });
 
   // 2. Floating Balatro description card beside the Joker
+  const loc = getLocale();
   const info = el('div', '', 'shop-joker-info owned-inline-info');
-  info.append(el('h2', catalogEntry?.names.es ?? name));
+  info.append(el('h2', catalogEntry?.names[loc] ?? name));
   const desc = el('p', '', 'shop-joker-description');
   desc.dataset.balatroSurface = 'light';
   if (catalogEntry) {
-   desc.append(renderJokerBalatroText(catalogEntry, 'es', {stripCurrentLine: true, surface: 'light'}));
+   desc.append(renderJokerBalatroText(catalogEntry, loc, {stripCurrentLine: true, surface: 'light'}));
   } else {
    desc.textContent = ALL_JOKER_FACTS[joker.catalogId]?.name ?? name;
   }
@@ -385,8 +381,8 @@ export function openOwnedJokerInline(options: OwnedJokerInlineOptions): void {
 
   const edBtn = makeSlot(
    'owned-joker-edition',
-   currentEdition === 'base' ? '+' : (editionLabels[currentEdition] ?? 'E').slice(0, 1),
-   `Edición · ${editionLabels[currentEdition] ?? currentEdition}`,
+   currentEdition === 'base' ? '+' : editionDisplayName(currentEdition).slice(0, 1),
+   `${loc === 'en' ? 'Edition' : 'Edición'} · ${editionDisplayName(currentEdition)}`,
    currentEdition !== 'base',
    !canEdit,
    () => {
@@ -449,8 +445,8 @@ export function openOwnedJokerInline(options: OwnedJokerInlineOptions): void {
   removeBtn.type = 'button';
   removeBtn.id = 'owned-joker-remove';
   removeBtn.disabled = !canEdit;
-  removeBtn.title = 'Quitar comodín del inventario sin vender';
-  removeBtn.setAttribute('aria-label', `Quitar ${name} del inventario`);
+  removeBtn.title = loc === 'en' ? 'Remove Joker without selling' : 'Quitar comodín del inventario sin vender';
+  removeBtn.setAttribute('aria-label', loc === 'en' ? `Remove ${name}` : `Quitar ${name} del inventario`);
   removeBtn.onclick = () => {
    const err = options.removeJoker(joker.instanceId, binding);
    if (err) {
@@ -461,17 +457,17 @@ export function openOwnedJokerInline(options: OwnedJokerInlineOptions): void {
   };
   tools.append(removeBtn);
 
-  // 4. Vender button directly below the Joker card (instead of Comprar!)
-  const sellLabel = currentSell === null ? 'Vender' : `Vender +$${currentSell}`;
+  // Sell button directly below the Joker card
+  const sellLabel = currentSell === null ? t('common.sell') : `${t('common.sell')} +$${currentSell}`;
   const sellBtn = el('button', sellLabel, 'owned-inline-sell');
   sellBtn.type = 'button';
   sellBtn.id = 'owned-joker-sell';
   sellBtn.disabled = !canEdit || eternal || currentSell === null;
   sellBtn.title = eternal
-   ? 'Un comodín Eterno no se puede vender.'
+   ? (loc === 'en' ? 'An Eternal Joker cannot be sold.' : 'Un comodín Eterno no se puede vender.')
    : currentSell === null
-    ? 'Pulsa en $? arriba para indicar su valor de venta.'
-    : `Vender ${name} por $${currentSell}`;
+    ? (loc === 'en' ? 'Click $? above to set its sell value.' : 'Pulsa en $? arriba para indicar su valor de venta.')
+    : (loc === 'en' ? `Sell ${name} for $${currentSell}` : `Vender ${name} por $${currentSell}`);
   sellBtn.setAttribute('aria-label', sellBtn.title);
   sellBtn.onclick = () => {
    const err = options.sellJoker(joker.instanceId, binding);
@@ -712,8 +708,8 @@ export function openOwnedConsumableInline(options: OwnedConsumableInlineOptions)
   removeBtn.type = 'button';
   removeBtn.id = 'owned-consumable-remove';
   removeBtn.disabled = !canEdit;
-  removeBtn.title = 'Quitar consumible sin vender';
-  removeBtn.setAttribute('aria-label', `Quitar ${label}`);
+  removeBtn.title = getLocale() === 'en' ? 'Remove consumable without selling' : 'Quitar consumible sin vender';
+  removeBtn.setAttribute('aria-label', `${t('common.remove')} ${label}`);
   removeBtn.onclick = () => {
    const err = options.changeConsumables([{type: 'remove', instanceId: item.instanceId}], binding);
    if (err) {
@@ -732,7 +728,7 @@ export function openOwnedConsumableInline(options: OwnedConsumableInlineOptions)
   const canUseTargetTarot = isTargetTarot && state.phase === 'in_round';
 
   if (canUsePlanet || canUseMoneyTarot || canUseTargetTarot) {
-   const useBtn = el('button', 'Usar', 'owned-inline-use');
+   const useBtn = el('button', t('common.use'), 'owned-inline-use');
    useBtn.type = 'button';
    useBtn.id = 'owned-consumable-use';
    useBtn.disabled = !canEdit;
@@ -756,7 +752,7 @@ export function openOwnedConsumableInline(options: OwnedConsumableInlineOptions)
    actions.append(useBtn);
   }
 
-  const sellBtn = el('button', `Vender +$${item.sellValue}`, 'owned-inline-sell');
+  const sellBtn = el('button', `${t('common.sell')} +$${item.sellValue}`, 'owned-inline-sell');
   sellBtn.type = 'button';
   sellBtn.id = 'owned-consumable-sell';
   sellBtn.disabled = !canEdit;

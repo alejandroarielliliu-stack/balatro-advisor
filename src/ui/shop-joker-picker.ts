@@ -1,4 +1,5 @@
-import {rarityNames} from '../catalog/collection.js';
+import {getLocale,t} from '../i18n/index.js';
+import {editionDisplayName,rarityDisplayName,stickerDisplayName} from '../i18n/entities.js';
 import type {JokerReference} from '../catalog/collection.js';
 import {counterSpecs,initialCounters} from '../catalog/joker-counters.js';
 import type {CounterSpec} from '../catalog/joker-counters.js';
@@ -45,22 +46,23 @@ function jokerCounterMarkup(offer:ShopJokerDraft):string[] {
 function jokerBadges(joker:JokerReference,offer:ShopJokerDraft):BalatroTooltipBadge[] {
  const badges:BalatroTooltipBadge[]=[];
  const rarityTone=`rarity${Math.max(1,Math.min(4,joker.rarity))}` as BalatroTooltipBadge['tone'];
- badges.push({label:rarityNames[joker.rarity]??'',tone:rarityTone,rarity:joker.rarity});
+ badges.push({label:rarityDisplayName(joker.rarity),tone:rarityTone,rarity:joker.rarity});
  if(offer.edition&&offer.edition!=='base'&&offer.edition!=='unknown'&&editions[offer.edition]){
-  badges.push({label:editions[offer.edition]!,tone:'edition'});
+  badges.push({label:editionDisplayName(offer.edition),tone:'edition'});
  }
  for(const st of offer.stickers){
   if((st==='eternal'||st==='perishable'||st==='rental')&&stickerNames[st]){
-   badges.push({label:stickerNames[st]!,tone:st});
+   badges.push({label:stickerDisplayName(st),tone:st});
   }
  }
  return badges;
 }
 
 function jokerInfo(joker:JokerReference,offer:ShopJokerDraft){
- const info=element('div','','shop-joker-info'),name=element('h2',joker.names.es),description=element('p','','shop-joker-description');
+ const loc=getLocale();
+ const info=element('div','','shop-joker-info'),name=element('h2',joker.names[loc]),description=element('p','','shop-joker-description');
  description.dataset.balatroSurface='light';
- description.append(renderJokerBalatroText(joker,'es',{stripCurrentLine:true,surface:'light'}));
+ description.append(renderJokerBalatroText(joker,loc,{stripCurrentLine:true,surface:'light'}));
  const counterLines=jokerCounterMarkup(offer);
  if(counterLines.length){
   const current=element('span','','shop-joker-current');
@@ -68,7 +70,7 @@ function jokerInfo(joker:JokerReference,offer:ShopJokerDraft){
   current.append(renderBalatroText(counterLines,undefined,{inline:true,surface:'light'}));
   description.append(current);
  }
- const rarity=element('span',rarityNames[joker.rarity]??'','shop-joker-rarity');rarity.dataset.rarity=String(joker.rarity);
+ const rarity=element('span',rarityDisplayName(joker.rarity),'shop-joker-rarity');rarity.dataset.rarity=String(joker.rarity);
  info.append(name,description,rarity);return info;
 }
 
@@ -80,8 +82,9 @@ export function previewShopJoker(offer:ShopJokerDraft,trigger:HTMLElement):()=>v
  void catalog().then(data=>{
   if(!active||!trigger.isConnected||document.getElementById('shop-joker-inline'))return;
   const joker=data.jokers.find(item=>jokerPickerCatalogId(item)===offer.catalogId);if(!joker)return;
+  const loc=getLocale();
   const body=document.createDocumentFragment();
-  body.append(renderJokerBalatroText(joker,'es',{stripCurrentLine:true,surface:'light'}));
+  body.append(renderJokerBalatroText(joker,loc,{stripCurrentLine:true,surface:'light'}));
   const counterLines=jokerCounterMarkup(offer);
   if(counterLines.length){
    const current=element('span','','shop-joker-current');
@@ -91,7 +94,7 @@ export function previewShopJoker(offer:ShopJokerDraft,trigger:HTMLElement):()=>v
   }
   stopTooltip=showBalatroTooltip(trigger,{
    id:'shop-joker-preview',
-   title:joker.names.es,
+   title:joker.names[loc],
    body,
    badges:jokerBadges(joker,offer),
    className:'shop-joker-info shop-joker-preview',
@@ -119,7 +122,7 @@ export function openShopJokerPicker(options:ShopJokerPickerOptions,trigger?:HTML
  if(inline&&same)return;
  const dialog=element('dialog','',inline?'shop-joker-inline':'shop-joker-picker');dialog.id=inline?'shop-joker-inline':'shop-joker-picker';
  if(options.offer)dialog.dataset.offerId=options.offer.offerId;
- dialog.setAttribute('aria-label','Comodines de la tienda');
+ dialog.setAttribute('aria-label',t('shop.jokerPickerTitle'));
  const stage=element('div','','shop-joker-stage'),panel=element('section','','shop-joker-panel');
  panel.tabIndex=-1;stage.append(panel);dialog.append(stage);
  const original=options.offer?structuredClone(options.offer):undefined;
@@ -160,7 +163,7 @@ export function openShopJokerPicker(options:ShopJokerPickerOptions,trigger?:HTML
  };
  const unchanged=()=>!!original&&JSON.stringify(draft)===JSON.stringify(original);
  const finish=(operation:()=>string|null)=>{
-  if(!options.canWrite()){showError('Esta tienda está en modo lectura.');return;}
+  if(!options.canWrite()){showError(t('shop.readOnly'));return;}
   const problem=operation();if(problem){showError(problem);return;}
   dialog.close();
  };
@@ -173,10 +176,10 @@ export function openShopJokerPicker(options:ShopJokerPickerOptions,trigger?:HTML
  function renderGallery(jokers:readonly JokerReference[]){
   dialog.dataset.mode='gallery';resize();
   modifier=null;panel.className='shop-joker-panel shop-joker-gallery';panel.removeAttribute('id');
-  const closeButton=button('Cerrar','shop-joker-close',close);closeButton.id='game-shop-close';
-  const gallery=createJokerPickerGallery({prefix:'shop-joker',title:'Comodines',close:closeButton,cardData:'shopJoker',choose:select});
+  const closeButton=button(t('common.close'),'shop-joker-close',close);closeButton.id='game-shop-close';
+  const gallery=createJokerPickerGallery({prefix:'shop-joker',title:t('collection.cat.joker'),close:closeButton,cardData:'shopJoker',choose:select});
   gallery.setJokers(jokers);
-  const back=button('Volver','shop-joker-back',close);
+  const back=button(t('common.back'),'shop-joker-back',close);
   const footer=element('div','','shop-joker-footer');footer.append(back);
   error=element('p','','shop-joker-error');error.id='game-shop-editor-error';error.setAttribute('role','alert');
   panel.replaceChildren(gallery.heading,gallery.grid,gallery.pagination,footer,error);
@@ -184,31 +187,32 @@ export function openShopJokerPicker(options:ShopJokerPickerOptions,trigger?:HTML
  }
  function renderDetail(){
   if(!chosen)return;
+  const loc=getLocale();
   dialog.dataset.mode='detail';resize();
   const joker=chosen,specs=specsFor(draft.catalogId);
   const quote=calculatePrice();
   panel.className='shop-joker-panel shop-joker-detail';panel.id='shop-joker-detail';
-  const closeButton=button('×','shop-joker-close',close);closeButton.id='game-shop-close';closeButton.setAttribute('aria-label','Cerrar ficha');
-  const portrait=element('div','','shop-joker-portrait shop-joker-art');portrait.dataset.jokerEdition=draft.edition;portrait.append(jokerArt(joker.id,joker.names.es));
+  const closeButton=button('×','shop-joker-close',close);closeButton.id='game-shop-close';closeButton.setAttribute('aria-label',t('common.close'));
+  const portrait=element('div','','shop-joker-portrait shop-joker-art');portrait.dataset.jokerEdition=draft.edition;portrait.append(jokerArt(joker.id,joker.names[loc]));
   const info=jokerInfo(joker,draft);
   const tools=element('div','','shop-joker-tools');
   const slot=(id:string,label:string,selected:boolean,action:()=>void)=>{
    const node=button('+','shop-joker-slot',action);node.id=id;node.setAttribute('aria-label',label);node.setAttribute('aria-expanded',String(modifier===id.replace('shop-joker-','')));node.dataset.selected=String(selected);tools.append(node);return node;
   };
-  const editionButton=slot('shop-joker-edition','Edición · '+(editions[draft.edition]??draft.edition),draft.edition!=='base',()=>openModifier('edition'));
-  editionButton.title='Edición';if(draft.edition!=='base')editionButton.textContent=draft.edition==='unknown'?'?':editions[draft.edition]!.slice(0,1);
-  const stickerButton=slot('shop-joker-stickers','Pegatinas'+(draft.stickers.length?' · '+draft.stickers.map(id=>stickerNames[id]??id).join(', '):''),draft.stickers.length>0,()=>openModifier('stickers'));
-  stickerButton.title='Pegatinas';if(draft.stickers.length)stickerButton.textContent=draft.stickers.includes('unknown')?'?':'✓';
-  const pencil=slot('shop-joker-counters','Editar valores actuales',!!draft.counters,()=>openModifier('counters'));pencil.textContent='✎';pencil.disabled=!Object.keys(specs).length;pencil.title=pencil.disabled?'Este comodín no tiene valores variables.':'Valores actuales';
+  const editionButton=slot('shop-joker-edition',(loc==='en'?'Edition · ':'Edición · ')+editionDisplayName(draft.edition),draft.edition!=='base',()=>openModifier('edition'));
+  editionButton.title=loc==='en'?'Edition':'Edición';if(draft.edition!=='base')editionButton.textContent=draft.edition==='unknown'?'?':editionDisplayName(draft.edition).slice(0,1);
+  const stickerButton=slot('shop-joker-stickers',(loc==='en'?'Stickers':'Pegatinas')+(draft.stickers.length?' · '+draft.stickers.map(id=>stickerDisplayName(id)).join(', '):''),draft.stickers.length>0,()=>openModifier('stickers'));
+  stickerButton.title=loc==='en'?'Stickers':'Pegatinas';if(draft.stickers.length)stickerButton.textContent=draft.stickers.includes('unknown')?'?':'✓';
+  const pencil=slot('shop-joker-counters',loc==='en'?'Edit current values':'Editar valores actuales',!!draft.counters,()=>openModifier('counters'));pencil.textContent='✎';pencil.disabled=!Object.keys(specs).length;pencil.title=pencil.disabled?(loc==='en'?'This Joker has no variable values.':'Este comodín no tiene valores variables.'):(loc==='en'?'Current values':'Valores actuales');
   for(const control of [editionButton,stickerButton,pencil])control.disabled||=!options.canWrite();
   const priceLabel=element('div','','shop-joker-price'),price=element('output',draft.price===null?'$—':'$'+draft.price);
-  price.id='game-shop-price';price.setAttribute('aria-label','Precio calculado');price.setAttribute('aria-live','polite');
-  priceLabel.append(element('span','Precio'),price);
+  price.id='game-shop-price';price.setAttribute('aria-label',loc==='en'?'Calculated price':'Precio calculado');price.setAttribute('aria-live','polite');
+  priceLabel.append(element('span',loc==='en'?'Price':'Precio'),price);
   error=element('p','','shop-joker-error');error.id='game-shop-editor-error';error.setAttribute('role','alert');
   const actions=element('div','','shop-joker-actions');
-  if(original&&options.buy){const buy=button('Comprar','shop-joker-buy',()=>finish(()=>options.buy!()));buy.id='game-shop-buy';buy.disabled=!options.canWrite()||!unchanged()||!!modifier;actions.append(buy);}
+  if(original&&options.buy){const buy=button(t('common.buy'),'shop-joker-buy',()=>finish(()=>options.buy!()));buy.id='game-shop-buy';buy.disabled=!options.canWrite()||!unchanged()||!!modifier;actions.append(buy);}
   const remove=original&&options.remove?button('×','shop-joker-remove',()=>finish(()=>options.remove!())):null;
-  if(remove){remove.id='game-shop-remove';remove.title='Quitar oferta de la tienda';remove.setAttribute('aria-label',remove.title);remove.disabled=!options.canWrite()||!!modifier;}
+  if(remove){remove.id='game-shop-remove';remove.title=t('shop.removeOffer');remove.setAttribute('aria-label',remove.title);remove.disabled=!options.canWrite()||!!modifier;}
   panel.replaceChildren(info,tools,priceLabel,error,actions);if(!inline)panel.prepend(closeButton,portrait);if(remove)panel.append(remove);
   if(draft.price===null&&quote.reason)showError(quote.reason);
   if(modifier)renderModifier();
@@ -320,13 +324,13 @@ export function openShopJokerPicker(options:ShopJokerPickerOptions,trigger?:HTML
  if(inline){trigger!.parentElement!.append(dialog);trigger!.closest('.game-shop-joker')?.classList.add('is-selected');dialog.show();document.addEventListener('pointerdown',outside);document.addEventListener('keydown',escape);}
  else {(document.getElementById('app-shell')??document.body).append(dialog);dialog.showModal();}
  resize();window.addEventListener('resize',resize);window.addEventListener('hashchange',onRoute);
- panel.append(element('p','Cargando comodines…','shop-joker-loading'),button('Cerrar','shop-joker-back',close));
- const load=()=>{panel.replaceChildren(element('p','Cargando comodines…','shop-joker-loading'),button('Cerrar','shop-joker-back',close));void catalog().then(collection=>{
+ panel.append(element('p',t('jokerGallery.loading'),'shop-joker-loading'),button(t('common.close'),'shop-joker-back',close));
+ const load=()=>{panel.replaceChildren(element('p',t('jokerGallery.loading'),'shop-joker-loading'),button(t('common.close'),'shop-joker-back',close));void catalog().then(collection=>{
   if(!dialog.open)return;
   const selected=original?collection.jokers.find(joker=>jokerPickerCatalogId(joker)===original.catalogId):undefined;
   if(selected){chosen=selected;renderDetail();}else renderGallery(collection.jokers);
  }).catch(()=>{
-  if(!dialog.open)return;panel.replaceChildren(element('p','No se pudo cargar la colección.','shop-joker-error'),button('Reintentar','shop-joker-back',load),button('Cerrar','shop-joker-back',close));
+  if(!dialog.open)return;panel.replaceChildren(element('p',t('jokerGallery.loadError'),'shop-joker-error'),button(getLocale()==='en'?'Retry':'Reintentar','shop-joker-back',load),button(t('common.close'),'shop-joker-back',close));
  });};
  load();
 }

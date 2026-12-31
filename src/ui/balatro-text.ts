@@ -1,3 +1,4 @@
+import {getLocale} from '../i18n/index.js';
 import {BALATRO_DESCRIPTIONS} from '../catalog/balatro-descriptions.js';
 import type {JokerReference} from '../catalog/collection.js';
 
@@ -333,7 +334,7 @@ export function renderBalatroEntity(
  fallbackPlainText = '',
  options: BalatroTextOptions = {},
 ): DocumentFragment {
- const entry = BALATRO_DESCRIPTIONS[id];
+ const entry = getLocale() === 'en' ? undefined : BALATRO_DESCRIPTIONS[id];
  if (!entry) {
   const fragment = document.createDocumentFragment();
   if (fallbackPlainText) fragment.append(document.createTextNode(fallbackPlainText));
@@ -386,18 +387,20 @@ export function setJokerBalatroText(
 
 /** Format an observed counter value using Balatro's native markup syntax. */
 export function formatObservedCounterMarkup(key: string, specLabel: string, value: number): string {
+ const en = getLocale() === 'en';
+ const cur = en ? 'Currently' : 'Actual';
  if (key === 'x100') {
-  const formatted = (value / 100).toLocaleString('es');
-  return `{C:inactive}(Actual {X:mult,C:white} X${formatted} {C:inactive} multi){}`;
+  const formatted = (value / 100).toLocaleString(en ? 'en-US' : 'es');
+  return `{C:inactive}(${cur} {X:mult,C:white} X${formatted} {C:inactive} ${en ? 'Mult' : 'multi'}){}`;
  }
  if (key === 'mult' || key === 'greenMult') {
-  return `{C:inactive}(Actual {C:mult}+${value}{} {C:inactive}multi){}`;
+  return `{C:inactive}(${cur} {C:mult}+${value}{} {C:inactive}${en ? 'Mult' : 'multi'}){}`;
  }
  if (key === 'chips') {
-  return `{C:inactive}(Actual {C:chips}+${value}{} {C:inactive}fichas){}`;
+  return `{C:inactive}(${cur} {C:chips}+${value}{} {C:inactive}${en ? 'Chips' : 'fichas'}){}`;
  }
  if (key === 'money' || key === 'dollars' || key === 'sellValue') {
-  return `{C:inactive}(Actual {C:money}$${value}{}{C:inactive}){}`;
+  return `{C:inactive}(${cur} {C:money}$${value}{}{C:inactive}){}`;
  }
  return `{C:inactive}(${specLabel}: {C:attention}${value}{}{C:inactive}){}`;
 }

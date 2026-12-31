@@ -1,3 +1,4 @@
+import {t} from '../i18n/index.js';
 import {ALL_JOKER_FACTS} from '../catalog/all-joker-facts.js';
 import {CONSUMABLE_KINDS} from '../catalog/generation-jokers.js';
 import {jokerDefinition} from '../catalog/initial.js';
@@ -339,7 +340,7 @@ export function openAddOwnedJokerDialog(options:AddOwnedJokerDialogOptions,trigg
  dialog.setAttribute('aria-labelledby','owned-joker-add-title');
  const stage=el('div','','balatro-modal-stage');
  const panel=el('div','','balatro-modal-panel shop-joker-panel shop-joker-gallery owned-joker-add-panel');
- const close=el('button','Cerrar','shop-joker-close');
+ const close=el('button',t('common.close'),'shop-joker-close');
  close.type='button';close.id='owned-joker-add-close';close.onclick=()=>dialog.close();
 
  let selectedId:string|undefined;
@@ -356,7 +357,7 @@ export function openAddOwnedJokerDialog(options:AddOwnedJokerDialogOptions,trigg
  error.setAttribute('role','alert');
 
  const gallery=createJokerPickerGallery({
-  prefix:'owned-joker',title:'Añadir comodín',titleId:'owned-joker-add-title',close,cardData:'addJokerId',
+  prefix:'owned-joker',title:t('shop.jokerAddTitle'),titleId:'owned-joker-add-title',close,cardData:'addJokerId',
   choose:joker=>{
    selectedId=jokerPickerCatalogId(joker);
    selectedName.textContent=joker.names.es;
@@ -570,7 +571,7 @@ export function openOwnedConsumablesDialog(options:OwnedConsumablesDialogOptions
 
   panel.dataset.ownedView='tray';
   const header=el('header','','owned-consumables-header');
-  const title=el('h2','Consumibles');
+  const title=el('h2',t('pack.consumables'));
   title.id='owned-consumables-title';
   header.append(title);
   if(items!==undefined){
@@ -656,7 +657,7 @@ export function openOwnedConsumablesDialog(options:OwnedConsumablesDialogOptions
      const canUseTargetTarot=isTargetTarot&&state.phase==='in_round';
 
      if(canUsePlanet||canUseMoneyTarot||canUseTargetTarot){
-      const useBtn=el('button','Usar','balatro-modal-btn tone-green');
+      const useBtn=el('button',t('common.use'),'balatro-modal-btn tone-green');
       useBtn.type='button';useBtn.dataset.useConsumable=item.instanceId;
       useBtn.disabled=!canEdit;
       useBtn.onclick=()=>{
@@ -676,7 +677,7 @@ export function openOwnedConsumablesDialog(options:OwnedConsumablesDialogOptions
       rowBtns.append(useBtn);
      }
 
-     const sellBtn=el('button',`Vender +$${item.sellValue}`,'balatro-modal-btn tone-orange');
+     const sellBtn=el('button',`${t('common.sell')} +$${item.sellValue}`,'balatro-modal-btn tone-orange');
      sellBtn.type='button';sellBtn.dataset.sellConsumable=item.instanceId;sellBtn.disabled=!canEdit;
      sellBtn.onclick=()=>{
       const problem=options.sellConsumable(item.instanceId,binding);

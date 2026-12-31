@@ -1,3 +1,4 @@
+import {onLocaleChange,t} from '../i18n/index.js';
 import {mountCandidates} from './storefront.js';
 import type {ShopContext} from './storefront.js';
 import {attachJokerDrag} from './joker-drag.js';
@@ -20,8 +21,15 @@ export function mountWorkspace(bridge:RunStartBridge){
  history.replaceState(null,'',location.pathname+location.search+'#menu');
  mountLandscape();
  const menu=mountMainMenu(bridge);
- const screens={menu:['','Balatro Advisor'],blind:['','Selección de ciega'],collection:['COMODINES Y CIEGAS · 1.0.1o','Colección'],evaluation:['MANOS Y ESCENARIOS','Análisis'],archive:['PARTIDA REGISTRADA','Registro y copias']} as const;
+ const screenMeta=()=>({
+  menu:['',t('app.title')],
+  blind:[t('screen.blind.kicker'),t('screen.blind.title')],
+  collection:[t('screen.collection.kicker'),t('screen.collection.title')],
+  evaluation:[t('screen.evaluation.kicker'),t('screen.evaluation.title')],
+  archive:[t('screen.archive.kicker'),t('screen.archive.title')],
+ } as const);
  const show=()=>{
+  const screens=screenMeta();
   const requested=location.hash.slice(1);
   const hash=requested==='table'?'archive':requested==='blind'||requested==='pack'?savedRunRoute(bridge.snapshot().record?.state):requested;
   if(hash!==requested)history.replaceState(history.state,'','#'+hash);
@@ -38,7 +46,7 @@ export function mountWorkspace(bridge:RunStartBridge){
   menu.setSetupOpen(home&&hash==='setup');
   document.getElementById('main')!.hidden=home||game||collection;
   document.querySelector<HTMLElement>('.app-header')!.hidden=home||game||collection||pack;
-  document.title=home?'Balatro Advisor':`${pack?'Sobre abierto':screens[screen][1]} · Balatro Advisor`;
+  document.title=home?t('app.title'):t('app.titleWithScreen',{screen:pack?t('screen.pack.title'):screens[screen][1]});
   menu.setActive(home||collection);
   document.querySelectorAll<HTMLElement>('[data-page]').forEach(e=>e.hidden=e.dataset.page!==screen&&!(collection&&e.dataset.page==='menu'));
   document.querySelectorAll<HTMLElement>('[data-screen]').forEach(e=>{if(e.dataset.screen===screen)e.setAttribute('aria-current','page');else e.removeAttribute('aria-current');});
@@ -46,10 +54,11 @@ export function mountWorkspace(bridge:RunStartBridge){
   const next=document.getElementById('next-view') as HTMLAnchorElement;
   next.hidden=home||game||collection;
   next.href=screen==='evaluation'?'#blind':'#evaluation';
-  next.textContent=screen==='evaluation'?'← Volver a la partida':'Calcular manos →';
+  next.textContent=screen==='evaluation'?t('nav.backToRun'):t('nav.nextEvaluation');
   const skip=document.querySelector<HTMLAnchorElement>('.skip-link')!,focusId=pack?'pack-panel':home?'menu-play':game?'blind-screen':'main';
   skip.href='#'+focusId;skip.onclick=event=>{event.preventDefault();if(home&&hash==='setup')menu.focusSetup();else document.getElementById(focusId)?.focus();};
  };
+ onLocaleChange(show);
  window.addEventListener('hashchange',()=>{
   show();
   if(location.hash==='#pack'){

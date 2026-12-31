@@ -1,10 +1,12 @@
+import {formatNumber,getLocale,setLocale,t} from '../i18n/index.js';
+import type {Locale} from '../i18n/index.js';
+import {blindKindDisplayName,bossDisplayDescription,bossDisplayName,bossDisplayShort,deckDisplayName,handDisplayName,planetDisplayName,stakeDisplayName,tagDisplayDescription,tagDisplayName,voucherDisplayDescription,voucherDisplayName} from '../i18n/entities.js';
 import {blindRequirement} from '../catalog/blinds.js';
 import {bossDefinition} from '../catalog/bosses.js';
-import {DECK_PROFILES,deckDefinition} from '../catalog/decks.js';
+import {DECK_PROFILES} from '../catalog/decks.js';
 import {HAND_BASES} from '../catalog/initial.js';
 import type {HandId} from '../catalog/initial.js';
 import {stakeDefinition} from '../catalog/stakes.js';
-import {tagDefinition} from '../catalog/tags.js';
 import {VOUCHER_CATALOG} from '../catalog/voucher-catalog.js';
 import {observedOrbitalHand} from '../run/progress.js';
 import {HAND_LEVEL_DELTAS} from '../rules/random-jokers.js';
@@ -68,36 +70,6 @@ const STANDARD_HAND_ORDER:ReadonlyArray<HandId>=[
  'high_card',
 ];
 const SECRET_HAND_ORDER:ReadonlyArray<HandId>=['flush_five','flush_house','five_kind'];
-
-const HAND_LABELS:Readonly<Record<HandId,string>>={
- flush_five:'Cinco de color',
- flush_house:'Full de color',
- five_kind:'Cinco iguales',
- straight_flush:'Escalera de color',
- four_kind:'Póker',
- full_house:'Full',
- flush:'Color',
- straight:'Escalera',
- three_kind:'Trío',
- two_pair:'Doble pareja',
- pair:'Pareja',
- high_card:'Carta alta',
-};
-
-const PLANET_LABELS:Readonly<Record<HandId,string>>={
- flush_five:'Eris',
- flush_house:'Ceres',
- five_kind:'Planeta X',
- straight_flush:'Neptuno',
- four_kind:'Marte',
- full_house:'Tierra',
- flush:'Júpiter',
- straight:'Saturno',
- three_kind:'Venus',
- two_pair:'Urano',
- pair:'Mercurio',
- high_card:'Plutón',
-};
 
 const voucherEntries=new Map(COLLECTION_VOUCHERS.map(entry=>[entry.id,entry]));
 const tagDescriptions=new Map(COLLECTION_TAGS.map(entry=>[entry.id,entry.description]));
@@ -188,20 +160,20 @@ function resolveAnteBlindStatuses(state:GameState,history:ConfirmedRecord['histo
  const skippedTotal=value(value(state.observed.jokerContext)?.blindsSkipped);
  const pastOutcome=(kind:'small'|'big'|'boss',pastCount:number):BlindStatusInfo=>{
   const explicit=recordedOutcome.get(kind);
-  if(explicit==='skipped')return {label:'Saltada',tone:'skipped'};
-  if(explicit==='defeated')return {label:'Derrotada',tone:'defeated'};
+  if(explicit==='skipped')return {label:t('runInfo.status.skipped'),tone:'skipped'};
+  if(explicit==='defeated')return {label:t('runInfo.status.defeated'),tone:'defeated'};
   // When ante 1 has exact skip count matching all past blinds, we can infer without guessing.
   if(anteValue===1&&skippedTotal!==undefined){
-   if(skippedTotal===0)return {label:'Derrotada',tone:'defeated'};
-   if(skippedTotal>=pastCount)return {label:'Saltada',tone:'skipped'};
+   if(skippedTotal===0)return {label:t('runInfo.status.defeated'),tone:'defeated'};
+   if(skippedTotal>=pastCount)return {label:t('runInfo.status.skipped'),tone:'skipped'};
   }
-  return {label:'Derrotada',tone:'defeated'};
+  return {label:t('runInfo.status.defeated'),tone:'defeated'};
  };
 
  const result:Record<'small'|'big'|'boss',BlindStatusInfo>={
-  small:{label:'Próximamente',tone:'future'},
-  big:{label:'Próximamente',tone:'future'},
-  boss:{label:'Próximamente',tone:'future'},
+  small:{label:t('blind.upcoming'),tone:'future'},
+  big:{label:t('blind.upcoming'),tone:'future'},
+  boss:{label:t('blind.upcoming'),tone:'future'},
  };
 
  if(state.phase==='shop'||state.phase==='open_pack'){
@@ -211,10 +183,10 @@ function resolveAnteBlindStatuses(state:GameState,history:ConfirmedRecord['histo
     const k=order[idx]!;
     result[k]=pastOutcome(k,originIdx);
    }
-   result[origin.kind]={label:'Derrotada',tone:'defeated'};
+   result[origin.kind]={label:t('runInfo.status.defeated'),tone:'defeated'};
    const nextIdx=originIdx+1;
    if(nextIdx<order.length){
-    result[order[nextIdx]!]={label:'Próxima',tone:'upcoming'};
+    result[order[nextIdx]!]={label:t('runInfo.status.upcoming'),tone:'upcoming'};
    }
    return result;
   }
@@ -224,7 +196,7 @@ function resolveAnteBlindStatuses(state:GameState,history:ConfirmedRecord['histo
     const k=order[idx]!;
     result[k]=pastOutcome(k,currentIdx);
    }
-   result[current.kind]={label:'Próxima',tone:'upcoming'};
+   result[current.kind]={label:t('runInfo.status.upcoming'),tone:'upcoming'};
    return result;
   }
  }
@@ -236,9 +208,9 @@ function resolveAnteBlindStatuses(state:GameState,history:ConfirmedRecord['histo
    result[k]=pastOutcome(k,currentIdx);
   }
   if(state.phase==='in_round'||state.phase==='cashout'){
-   result[current.kind]={label:'Actual',tone:'current'};
+   result[current.kind]={label:t('runInfo.status.current'),tone:'current'};
   }else{
-   result[current.kind]={label:'Próxima',tone:'upcoming'};
+   result[current.kind]={label:t('runInfo.status.upcoming'),tone:'upcoming'};
   }
  }
  return result;
@@ -248,7 +220,7 @@ function formatBlindReward(reward:number|undefined,isShopStyle=true):string {
  if(reward===undefined)return '—';
  if(reward<=0)return '$0';
  if(reward<=8)return '$'.repeat(reward)+(isShopStyle?'+':'');
- return `$${reward.toLocaleString('es')}${isShopStyle?'+':''}`;
+ return `$${formatNumber(reward)}${isShopStyle?'+':''}`;
 }
 
 /** Opens Balatro's 3-tab Run Info modal (Poker Hands, Blinds, Vouchers) over #blind-screen. */
@@ -260,7 +232,7 @@ export function openRunInfoDialog(options:RunInfoDialogOptions):void {
  const dialog=el('dialog','','balatro-modal-dialog run-info-dialog');
  dialog.id='run-info-dialog';
  dialog.setAttribute('closedby','any');
- dialog.setAttribute('aria-label','Información de la partida');
+ dialog.setAttribute('aria-label',t('runInfo.dialogAria'));
 
  const stage=el('div','','balatro-modal-stage');
  const panel=el('div','','balatro-modal-panel run-info-panel');
@@ -286,9 +258,9 @@ export function openRunInfoDialog(options:RunInfoDialogOptions):void {
  };
 
  const tabSpecs:ReadonlyArray<{id:RunInfoTabId;buttonId:string;panelId:string;label:string}>=[
-  {id:'hands',buttonId:'run-info-tab-hands',panelId:'run-info-panel-hands',label:'Manos de póker'},
-  {id:'blinds',buttonId:'run-info-tab-blinds',panelId:'run-info-panel-blinds',label:'Ciegas'},
-  {id:'vouchers',buttonId:'run-info-tab-vouchers',panelId:'run-info-panel-vouchers',label:'Vales'},
+  {id:'hands',buttonId:'run-info-tab-hands',panelId:'run-info-panel-hands',label:t('runInfo.tab.hands')},
+  {id:'blinds',buttonId:'run-info-tab-blinds',panelId:'run-info-panel-blinds',label:t('runInfo.tab.blinds')},
+  {id:'vouchers',buttonId:'run-info-tab-vouchers',panelId:'run-info-panel-vouchers',label:t('runInfo.tab.vouchers')},
  ];
 
  function switchTab(nextTab:RunInfoTabId,focusTab=false):void {
@@ -359,13 +331,15 @@ export function openRunInfoDialog(options:RunInfoDialogOptions):void {
   };
 
   for(const handId of handsToShow){
+   const loc=getLocale();
    const baseVal=value(bases[handId]);
    const [defaultChips,defaultMult]=HAND_BASES[handId];
    const [deltaChips,deltaMult]=HAND_LEVEL_DELTAS[handId];
    const initialLevel=baseVal?.level??1;
-   const levelText=baseVal?`niv.${baseVal.level}`:'niv.?';
-   const chipsText=baseVal?baseVal.chips.toLocaleString('es'):defaultChips.toLocaleString('es');
-   const multText=baseVal?baseVal.mult.toLocaleString('es'):defaultMult.toLocaleString('es');
+   const levelPrefix=loc==='en'?'lvl.':'niv.';
+   const levelText=baseVal?`${levelPrefix}${baseVal.level}`:`${levelPrefix}?`;
+   const chipsText=baseVal?formatNumber(baseVal.chips):formatNumber(defaultChips);
+   const multText=baseVal?formatNumber(baseVal.mult):formatNumber(defaultMult);
    const recordedCount=value(ctx?.handCounts?.[handId]);
    const initialCount=recordedCount??0;
    const countText=recordedCount!==undefined?String(recordedCount):zeroRunHands?'0':'0';
@@ -377,7 +351,9 @@ export function openRunInfoDialog(options:RunInfoDialogOptions):void {
    row.dataset.editable=String(canEdit);
    if(isEditingLevel||isEditingCount)row.dataset.editing=isEditingLevel?'level':'count';
 
-   const name=el('span',HAND_LABELS[handId],'run-hand-name');
+   const hLabel=handDisplayName(handId,loc);
+   const pLabel=planetDisplayName(handId,loc);
+   const name=el('span',hLabel,'run-hand-name');
    const score=el('span','','run-hand-score');
    const chipsBadge=el('b',chipsText,'run-hand-chips');
    const multBadge=el('b',multText,'run-hand-mult');
@@ -387,7 +363,7 @@ export function openRunInfoDialog(options:RunInfoDialogOptions):void {
     const form=el('form','',`run-hand-inline-form run-hand-${field}-form`);
     form.noValidate=true;
     const inputId=field==='level'?'run-hand-level-input':'run-hand-count-input';
-    const label=el('label',field==='level'?`Nivel de ${HAND_LABELS[handId]}`:`Veces jugada ${HAND_LABELS[handId]}`,'visually-hidden');
+    const label=el('label',field==='level'?(loc==='en'?`Level of ${hLabel}`:`Nivel de ${hLabel}`):(loc==='en'?`Times played ${hLabel}`:`Veces jugada ${hLabel}`),'visually-hidden');
     label.htmlFor=inputId;
     const input=el('input','','run-hand-inline-input');
     input.id=inputId;
@@ -401,7 +377,7 @@ export function openRunInfoDialog(options:RunInfoDialogOptions):void {
     input.autocomplete='off';
     input.value=String(field==='level'?initialLevel:initialCount);
     if(field==='level'){
-     const prefix=el('span','niv.','run-hand-inline-prefix');
+     const prefix=el('span',levelPrefix,'run-hand-inline-prefix');
      prefix.setAttribute('aria-hidden','true');
      form.append(label,prefix,input);
     }else{
@@ -508,8 +484,8 @@ export function openRunInfoDialog(options:RunInfoDialogOptions):void {
     lvl.dataset.handLevel=handId;
     lvl.disabled=!canEdit;
     if(baseVal&&baseVal.level>1)lvl.dataset.leveled='true';
-    lvl.title=canEdit?`Editar nivel de ${HAND_LABELS[handId]} (${PLANET_LABELS[handId]}: +${deltaChips} fichas, +${deltaMult} multi / niv.)`:`${HAND_LABELS[handId]} · ${levelText}`;
-    lvl.setAttribute('aria-label',`${levelText} · ${HAND_LABELS[handId]}${canEdit?' · Editar nivel':''}`);
+    lvl.title=canEdit?(loc==='en'?`Edit level of ${hLabel} (${pLabel}: +${deltaChips} chips, +${deltaMult} Mult / lvl.)`:`Editar nivel de ${hLabel} (${pLabel}: +${deltaChips} fichas, +${deltaMult} multi / niv.)`):`${hLabel} · ${levelText}`;
+    lvl.setAttribute('aria-label',`${levelText} · ${hLabel}${canEdit?(loc==='en'?' · Edit level':' · Editar nivel'):''}`);
     lvl.onclick=event=>{
      event.stopPropagation();
      if(!canEdit)return;
@@ -527,8 +503,8 @@ export function openRunInfoDialog(options:RunInfoDialogOptions):void {
     countBtn.type='button';
     countBtn.dataset.handCount=handId;
     countBtn.disabled=!canEdit;
-    countBtn.title=canEdit?`Editar veces jugada ${HAND_LABELS[handId]}`:`${HAND_LABELS[handId]} · jugada ${countText} veces`;
-    countBtn.setAttribute('aria-label',`${countText} · Veces jugada ${HAND_LABELS[handId]}${canEdit?' · Editar':''}`);
+    countBtn.title=canEdit?(loc==='en'?`Edit times played ${hLabel}`:`Editar veces jugada ${hLabel}`):(loc==='en'?`${hLabel} · played ${countText} times`:`${hLabel} · jugada ${countText} veces`);
+    countBtn.setAttribute('aria-label',`${countText} · ${loc==='en'?`Times played ${hLabel}`:`Veces jugada ${hLabel}`}${canEdit?(loc==='en'?' · Edit':' · Editar'):''}`);
     countBtn.onclick=event=>{
      event.stopPropagation();
      if(!canEdit)return;
@@ -561,9 +537,9 @@ export function openRunInfoDialog(options:RunInfoDialogOptions):void {
   const boss=value(state.observed.visibleBoss);
   const visibleBoss=boss?.ante===anteValue?boss:current?.kind==='boss'?current:undefined;
   const statuses=resolveAnteBlindStatuses(state,history,anteValue);
-  const labels={small:'Ciega pequeña',big:'Ciega grande',boss:'Ciega jefe'} as const;
 
   for(const kind of ['small','big','boss'] as const){
+   const loc=getLocale();
    const col=el('section','',`run-blind-col run-blind-col-${kind}`);
    col.dataset.blindCol=kind;
    const statusInfo=statuses[kind];
@@ -573,7 +549,7 @@ export function openRunInfoDialog(options:RunInfoDialogOptions):void {
    const bossId=kind==='boss'?value(visibleBoss?.bossId):undefined;
    const knownBossId=bossId&&bossId!=='none'?bossId:undefined;
    const definition=knownBossId?bossDefinition(knownBossId):undefined;
-   const blindTitle=kind==='boss'?(definition?.name??knownBossId??labels.boss):labels[kind];
+   const blindTitle=kind==='boss'?(definition?bossDisplayName(definition.id,loc):knownBossId??blindKindDisplayName('boss',loc)):blindKindDisplayName(kind,loc);
 
    const canPickBoss=kind==='boss'&&canEdit&&!!current&&statusInfo.tone!=='defeated';
    const banner=canPickBoss
@@ -582,7 +558,7 @@ export function openRunInfoDialog(options:RunInfoDialogOptions):void {
    if(banner instanceof HTMLButtonElement){
     banner.type='button';
     banner.id='run-info-boss-banner';
-    banner.title='Cambiar jefe visible de este ante';
+    banner.title=loc==='en'?'Change visible boss for this Ante':'Cambiar jefe visible de este ante';
     banner.onclick=()=>options.pickBoss(banner,()=>render());
    }
 
@@ -592,7 +568,7 @@ export function openRunInfoDialog(options:RunInfoDialogOptions):void {
    if(token instanceof HTMLButtonElement){
     token.type='button';
     token.id='run-info-boss-picker';
-    token.setAttribute('aria-label',knownBossId?`Cambiar jefe: ${blindTitle}`:'Introducir jefe visible');
+    token.setAttribute('aria-label',knownBossId?t('blind.changeBoss',{name:blindTitle}):t('blind.pickBoss'));
     token.onclick=()=>options.pickBoss(token,()=>render());
    }
    if(kind==='boss'){
@@ -625,28 +601,28 @@ export function openRunInfoDialog(options:RunInfoDialogOptions):void {
    if(kind==='boss'){
     const effect=el('p','','run-blind-effect');
     if(definition){
-     setBalatroEntityText(effect,definition.id,definition.shortDescription,{inline:true,surface:'dark'});
-     effect.title=definition.description;
+     setBalatroEntityText(effect,definition.id,bossDisplayShort(definition.id,loc),{inline:true,surface:'dark'});
+     effect.title=bossDisplayDescription(definition.id,loc);
     }else{
      effect.textContent=knownBossId
-      ?'Jefe registrado.'
+      ?(loc==='en'?'Boss recorded.':'Jefe registrado.')
       :canPickBoss
-       ?'Pulsa + para registrar el jefe'
-       :'Jefe sin registrar';
+       ?(loc==='en'?'Click + to record boss':'Pulsa + para registrar el jefe')
+       :(loc==='en'?'Unrecorded boss':'Jefe sin registrar');
     }
     col.append(effect);
    }
 
    const scoreBox=el('div','','run-blind-score-box');
-   scoreBox.append(el('span','Puntúa al menos','run-blind-score-kicker'));
+   scoreBox.append(el('span',t('blind.scoreAtLeast'),'run-blind-score-kicker'));
    const targetRow=el('div','','run-blind-target-row');
    targetRow.append(
     stakeChipBurstIcon(),
-    el('strong',target===undefined?'—':target.toLocaleString('es'),'run-blind-target'),
+    el('strong',target===undefined?'—':formatNumber(target),'run-blind-target'),
    );
    const rewardRow=el('span','','run-blind-reward');
    rewardRow.append(
-    document.createTextNode('Premio: '),
+    document.createTextNode(loc==='en'?'Reward: ':'Premio: '),
     el('b',formatBlindReward(reward,true)),
    );
    scoreBox.append(targetRow,rewardRow);
@@ -657,12 +633,12 @@ export function openRunInfoDialog(options:RunInfoDialogOptions):void {
     const activeSelect=state.phase==='blind_select'&&current?.ante===anteValue&&current?.kind===kind;
     const tagId=activeSelect&&state.schemaVersion==='0.2'?value(state.phaseData.skipTag)??value(saved):value(saved);
     const orbital=tagId==='tag_orbital'&&anteValue!==undefined?observedOrbitalHand(state,{ante:anteValue,kind}):undefined;
-    const tagName=tagId?tagDefinition(tagId)?.name??tagId:'';
-    const fullTagLabel=orbital?`${tagName} · ${HAND_LABELS[orbital]}`:tagName;
-    const tagDesc=tagId?tagDescriptions.get(tagId):undefined;
+    const tagName=tagId?tagDisplayName(tagId,loc):'';
+    const fullTagLabel=orbital?`${tagName} · ${handDisplayName(orbital,loc)}`:tagName;
+    const tagDesc=tagId?tagDisplayDescription(tagId,tagDescriptions.get(tagId)??'',loc):undefined;
 
     const canPickTag=canEdit&&state.phase==='blind_select'&&!!current&&statusInfo.tone!=='skipped'&&statusInfo.tone!=='defeated';
-    const orLabel=el('div','o','run-blind-or');
+    const orLabel=el('div',t('common.or'),'run-blind-or');
     const skipRow=el('div','','run-blind-skip-row');
 
     const tagSlot=canPickTag
@@ -672,13 +648,13 @@ export function openRunInfoDialog(options:RunInfoDialogOptions):void {
     if(tagSlot instanceof HTMLButtonElement){
      tagSlot.type='button';
      tagSlot.dataset.runInfoTagSlot=kind;
-     tagSlot.setAttribute('aria-label',tagId?`Cambiar ${fullTagLabel}`:`Introducir etiqueta: ${labels[kind]}`);
+     tagSlot.setAttribute('aria-label',tagId?t('blind.changeTag',{name:fullTagLabel}):t('blind.pickTag',{kind:blindKindDisplayName(kind,loc)}));
      tagSlot.onclick=()=>options.pickTag(kind,tagSlot,()=>render());
     }
     if(fullTagLabel)tagSlot.title=tagDesc?`${fullTagLabel} · ${tagDesc}`:fullTagLabel;
     tagSlot.append(tagId?tagArt(tagId,fullTagLabel):el('span','','blind-pixel-plus'));
 
-    const skipBadge=el('div','Premio salto','run-blind-skip-badge');
+    const skipBadge=el('div',loc==='en'?'Skip tag':'Premio salto','run-blind-skip-badge');
     if(fullTagLabel){
      skipBadge.title=tagDesc?`${fullTagLabel}: ${tagDesc}`:fullTagLabel;
     }
@@ -698,7 +674,8 @@ export function openRunInfoDialog(options:RunInfoDialogOptions):void {
   const canToggleVouchers=canEdit&&state.observed.outOfScope.status==='known';
 
   if(canToggleVouchers){
-   const toggleBtn=el('button',editingVouchers?'Listo':'+ Vale','run-vouchers-manage');
+   const loc=getLocale();
+   const toggleBtn=el('button',editingVouchers?(loc==='en'?'Done':'Listo'):(loc==='en'?'+ Voucher':'+ Vale'),'run-vouchers-manage');
    toggleBtn.type='button';
    toggleBtn.id='run-info-manage-vouchers';
    toggleBtn.onclick=()=>{
@@ -710,21 +687,23 @@ export function openRunInfoDialog(options:RunInfoDialogOptions):void {
   }
 
   if(editingVouchers&&canToggleVouchers){
+   const loc=getLocale();
    const pickerBox=el('div','','run-vouchers-picker');
-   const hint=el('p','Marca los vales canjeados en esta partida:','run-vouchers-picker-title');
+   const hint=el('p',loc==='en'?'Select vouchers redeemed in this run:':'Marca los vales canjeados en esta partida:','run-vouchers-picker-title');
    const grid=el('div','','run-vouchers-picker-grid');
    const activeSet=new Set(redeemed);
 
    for(const voucher of VOUCHER_CATALOG){
     const entry=voucherEntries.get(voucher.id);
     const active=activeSet.has(voucher.id);
+    const vName=voucherDisplayName(voucher.id,loc);
     const item=el('button','','run-voucher-choice');
     item.type='button';
     item.dataset.voucherChoice=voucher.id;
     item.setAttribute('aria-pressed',String(active));
-    item.title=`${voucher.name} — ${voucher.description}`;
-    if(entry)item.append(collectionArt(entry));
-    item.append(el('span',voucher.name));
+    item.title=`${vName} — ${voucherDisplayDescription(voucher.id,loc)}`;
+    if(entry)item.append(collectionArt(entry,vName));
+    item.append(el('span',vName));
     item.onclick=()=>{
      const next=new Set(activeSet);
      if(next.has(voucher.id)){
@@ -760,7 +739,7 @@ export function openRunInfoDialog(options:RunInfoDialogOptions):void {
 
   if(!redeemed.length){
    const empty=el('div','','run-vouchers-empty');
-   empty.append(el('p','Ningún vale canjeado en esta partida'));
+   empty.append(el('p',t('runInfo.noVouchers')));
    wrap.append(empty);
    return wrap;
   }
@@ -772,12 +751,10 @@ export function openRunInfoDialog(options:RunInfoDialogOptions):void {
   const shelf=el('div','','run-vouchers-shelf');
   const caption=el('div','','run-vouchers-caption');
   const paintCaption=(id:string)=>{
-   const catalog=VOUCHER_CATALOG.find(item=>item.id===id);
-   const entry=voucherEntries.get(id);
    const desc=el('span');
-   setBalatroEntityText(desc,id,catalog?.description??entry?.description??'Vale canjeado en esta partida.',{inline:true,surface:'dark'});
+   setBalatroEntityText(desc,id,voucherDisplayDescription(id),{inline:true,surface:'dark'});
    caption.replaceChildren(
-    el('strong',catalog?.name??entry?.name??id),
+    el('strong',voucherDisplayName(id)),
     desc,
    );
   };
@@ -789,9 +766,9 @@ export function openRunInfoDialog(options:RunInfoDialogOptions):void {
    card.type='button';
    card.dataset.redeemedVoucher=id;
    card.setAttribute('aria-pressed',String(id===selectedVoucherId));
-   card.setAttribute('aria-label',catalog?`${catalog.name}: ${catalog.description}`:id);
-   if(entry)card.append(collectionArt(entry));
-   else card.append(el('span',catalog?.name??id));
+   card.setAttribute('aria-label',catalog?`${voucherDisplayName(id)}: ${voucherDisplayDescription(id)}`:id);
+   if(entry)card.append(collectionArt(entry,voucherDisplayName(id)));
+   else card.append(el('span',voucherDisplayName(id)));
    const inspect=()=>{
     selectedVoucherId=id;
     shelf.querySelectorAll<HTMLElement>('[data-redeemed-voucher]').forEach(node=>node.setAttribute('aria-pressed',String(node===card)));
@@ -864,7 +841,7 @@ export function openRunInfoDialog(options:RunInfoDialogOptions):void {
    body.append(tabPanel);
   }
 
-  const close=el('button','Volver','balatro-modal-back');
+  const close=el('button',t('common.back'),'balatro-modal-back');
   close.type='button';
   close.id='run-info-close';
   close.onclick=()=>dialog.close();
@@ -942,7 +919,7 @@ export function openBlindOptionsDialog(options:BlindOptionsDialogOptions):void {
  const dialog=el('dialog','','balatro-modal-dialog blind-options-dialog');
  dialog.id='blind-options-dialog';
  dialog.setAttribute('closedby','any');
- dialog.setAttribute('aria-label','Opciones de la partida');
+ dialog.setAttribute('aria-label',t('options.dialogAria'));
 
  const stage=el('div','','balatro-modal-stage');
  const panel=el('div','','balatro-modal-panel blind-options-panel');
@@ -971,35 +948,36 @@ export function openBlindOptionsDialog(options:BlindOptionsDialogOptions):void {
  };
 
  function renderMenuView():void {
+  dialog.setAttribute('aria-label',t('options.dialogAria'));
   panel.dataset.optionsView='menu';
   const list=el('div','','blind-options-menu-list');
   list.setAttribute('focusgroup','menu nomemory');
-  list.setAttribute('aria-label','Opciones');
+  list.setAttribute('aria-label',t('options.menuAria'));
 
   const actions:ReadonlyArray<{id:string;label:string;run:()=>void;disabled?:boolean}>=[
    {
     id:'blind-options-settings',
-    label:'Ajustes',
-    run:()=>{statusNote='';view='settings';resize();render();panel.querySelector<HTMLElement>('input[name="blind-motion"]:checked')?.focus({preventScroll:true});},
+    label:t('options.settings'),
+    run:()=>{statusNote='';view='settings';resize();render();panel.querySelector<HTMLElement>('input[name="blind-language"]:checked,input[name="blind-motion"]:checked')?.focus({preventScroll:true});},
    },
    {
     id:'blind-options-new-run',
-    label:'Nueva partida',
+    label:t('options.newRun'),
     run:()=>navigateTo('setup'),
    },
    {
     id:'blind-options-main-menu',
-    label:'Menú principal',
+    label:t('options.mainMenu'),
     run:()=>navigateTo('menu'),
    },
    {
     id:'blind-options-stats',
-    label:'Estadísticas',
+    label:t('options.stats'),
     run:()=>{statusNote='';view='stats';resize();render();panel.querySelector<HTMLElement>('#blind-options-sub-back')?.focus({preventScroll:true});},
    },
    {
     id:'blind-options-collection',
-    label:'Colección',
+    label:t('options.collection'),
     run:()=>{
      closingForChildOrNav=true;
      dialog.close();
@@ -1008,7 +986,7 @@ export function openBlindOptionsDialog(options:BlindOptionsDialogOptions):void {
    },
    {
     id:'blind-options-deck',
-    label:'Personalizar mazo',
+    label:t('options.customizeDeck'),
     disabled:!options.snapshot().state,
     run:()=>{
      closingForChildOrNav=true;
@@ -1041,7 +1019,7 @@ export function openBlindOptionsDialog(options:BlindOptionsDialogOptions):void {
    enabled[next]?.focus({preventScroll:true});
   });
 
-  const back=el('button','Volver','balatro-modal-back');
+  const back=el('button',t('common.back'),'balatro-modal-back');
   back.type='button';
   back.id='blind-options-close';
   back.onclick=()=>dialog.close();
@@ -1061,17 +1039,41 @@ export function openBlindOptionsDialog(options:BlindOptionsDialogOptions):void {
  }
 
  function renderSettingsSubView():void {
+  dialog.setAttribute('aria-label',t('options.dialogAria'));
   panel.dataset.optionsView='settings';
-  const top=makeSubHeader('Ajustes');
+  const top=makeSubHeader(t('options.settings'));
   const content=el('div','','blind-options-sub-body');
 
+  const langBox=el('fieldset','','blind-options-group');
+  langBox.append(el('legend',t('settings.language')));
+  const currentLang=getLocale();
+  const langRow=el('div','','blind-options-radios');
+  for(const [val,labelText] of [['es','Español'],['en','English']] as const){
+   const label=el('label','','blind-options-radio');
+   const input=el('input');
+   input.type='radio';
+   input.name='blind-language';
+   input.value=val;
+   input.checked=currentLang===val;
+   input.onchange=()=>{
+    if(!input.checked)return;
+    const problem=setLocale(val as Locale);
+    statusNote=problem??t('settings.languageUpdated');
+    render();
+    panel.querySelector<HTMLElement>(`input[name="blind-language"][value="${val}"]`)?.focus({preventScroll:true});
+   };
+   label.append(input,el('span',labelText));
+   langRow.append(label);
+  }
+  langBox.append(langRow);
+
   const motionBox=el('fieldset','','blind-options-group');
-  motionBox.append(el('legend','Fondo animado'));
+  motionBox.append(el('legend',t('settings.motion')));
   const currentMotion=options.getMotion();
   const choices:ReadonlyArray<readonly [MotionPreference,string]>=[
-   ['system','Según el sistema'],
-   ['on','Activado'],
-   ['off','Desactivado'],
+   ['system',t('settings.motion.system')],
+   ['on',t('settings.motion.on')],
+   ['off',t('settings.motion.off')],
   ];
   const radioRow=el('div','','blind-options-radios');
   for(const [val,labelText] of choices){
@@ -1084,7 +1086,7 @@ export function openBlindOptionsDialog(options:BlindOptionsDialogOptions):void {
    input.onchange=()=>{
     if(!input.checked)return;
     const problem=options.setMotion(val);
-    statusNote=problem??'Preferencia visual actualizada.';
+    statusNote=problem??t('settings.visualUpdated');
     note.textContent=statusNote;
    };
    label.append(input,el('span',labelText));
@@ -1093,7 +1095,7 @@ export function openBlindOptionsDialog(options:BlindOptionsDialogOptions):void {
   motionBox.append(radioRow);
 
   const workspaceBox=el('div','','blind-options-group');
-  workspaceBox.append(el('strong','Herramientas avanzadas del asesor','blind-options-group-title'));
+  workspaceBox.append(el('strong',t('options.advancedTools'),'blind-options-group-title'));
   const toolLinks=el('div','','blind-options-tool-grid');
   const makeNavButton=(id:string,label:string,hash:string)=>{
    const btn=el('button',label,'balatro-modal-btn tone-slate');
@@ -1103,16 +1105,16 @@ export function openBlindOptionsDialog(options:BlindOptionsDialogOptions):void {
    return btn;
   };
   toolLinks.append(
-   makeNavButton('blind-options-open-eval','Cálculo de manos','evaluation'),
-   makeNavButton('blind-options-open-archive','Registro y copias','archive'),
+   makeNavButton('blind-options-open-eval',t('options.openEval'),'evaluation'),
+   makeNavButton('blind-options-open-archive',t('options.openArchive'),'archive'),
   );
   workspaceBox.append(toolLinks);
 
   const note=el('p',statusNote,'blind-options-note');
   note.setAttribute('role','status');
-  content.append(motionBox,workspaceBox,note);
+  content.append(langBox,motionBox,workspaceBox,note);
 
-  const back=el('button','Volver','balatro-modal-back');
+  const back=el('button',t('common.back'),'balatro-modal-back');
   back.type='button';
   back.id='blind-options-sub-back';
   back.onclick=()=>{
@@ -1126,13 +1128,14 @@ export function openBlindOptionsDialog(options:BlindOptionsDialogOptions):void {
  }
 
  function renderStatsSubView():void {
+  const loc=getLocale();
   panel.dataset.optionsView='stats';
-  const top=makeSubHeader('Estadísticas');
+  const top=makeSubHeader(t('options.stats'));
   const content=el('div','','blind-options-sub-body');
   const {state,history,writable,dirty}=options.snapshot();
 
   if(!state){
-   content.append(el('p','No hay una partida activa registrada.','blind-options-note'));
+   content.append(el('p',t('options.noActiveRun'),'blind-options-note'));
   }else{
    const current=value(state.observed.nextBlind);
    const pack=state.schemaVersion==='0.2'&&state.phase==='open_pack'?state.phaseData.context:undefined;
@@ -1147,8 +1150,8 @@ export function openBlindOptionsDialog(options:BlindOptionsDialogOptions):void {
 
    const deckId=value(state.observed.deckId)??'';
    const stakeId=value(state.observed.stakeId)??'';
-   const deckName=deckDefinition(deckId)?.name??DECK_PROFILES[deckId as keyof typeof DECK_PROFILES]?.name??'Sin registrar';
-   const stakeName=stakeDefinition(stakeId)?.name??'Sin registrar';
+   const deckName=deckId&&DECK_PROFILES[deckId as keyof typeof DECK_PROFILES]?deckDisplayName(deckId,loc):t('common.unrecorded');
+   const stakeName=stakeId&&stakeDefinition(stakeId)?stakeDisplayName(stakeId,loc):t('common.unrecorded');
    const cards=currentDeckCards(state);
    const jokers=value(state.observed.jokers);
    const jokerSlots=value(state.observed.resources.jokerSlots);
@@ -1164,7 +1167,7 @@ export function openBlindOptionsDialog(options:BlindOptionsDialogOptions):void {
      const count=value(fact)??0;
      if(count>bestCount){bestCount=count;bestHand=id;}
     }
-    if(bestHand&&bestCount>0)topHandLabel=`${HAND_LABELS[bestHand]} (${bestCount})`;
+    if(bestHand&&bestCount>0)topHandLabel=`${handDisplayName(bestHand,loc)} (${bestCount})`;
    }
 
    const statsGrid=el('dl','','blind-stats-grid');
@@ -1173,29 +1176,29 @@ export function openBlindOptionsDialog(options:BlindOptionsDialogOptions):void {
     item.append(el('dt',label),el('dd',val));
     statsGrid.append(item);
    };
-   addStat('Baraja',deckName);
-   addStat('Pozo',stakeName);
-   addStat('Ante',(roundRef?.ante??'—')+'/8');
-   addStat('Ronda',roundNumber===undefined?'—':String(roundNumber));
-   addStat('Saldo actual',value(state.observed.money)===undefined?'—':`$${value(state.observed.money)}`);
-   addStat('Cartas en mazo',cards?String(cards.length):'—');
-   addStat('Comodines',`${jokers?.length??'—'}/${jokerSlots??'—'}`);
-   addStat('Vales canjeados',vouchers?String(vouchers.length):'—');
-   addStat('Ciegas saltadas',skipped===undefined?'—':String(skipped));
-   addStat('Tarots usados',tarotsUsed===undefined?'—':String(tarotsUsed));
-   addStat('Planetas registrados',planetsUsed?String(planetsUsed.length):'—');
-   addStat('Mano más jugada',topHandLabel);
+   addStat(t('options.statsDeck'),deckName);
+   addStat(t('options.statsStake'),stakeName);
+   addStat(t('options.statsAnte'),(roundRef?.ante??'—')+'/8');
+   addStat(t('options.statsRound'),roundNumber===undefined?'—':String(roundNumber));
+   addStat(t('options.statsMoney'),value(state.observed.money)===undefined?'—':`$${value(state.observed.money)}`);
+   addStat(loc==='en'?'Cards in deck':'Cartas en mazo',cards?String(cards.length):'—');
+   addStat(t('options.statsJokers'),`${jokers?.length??'—'}/${jokerSlots??'—'}`);
+   addStat(loc==='en'?'Vouchers redeemed':'Vales canjeados',vouchers?String(vouchers.length):'—');
+   addStat(loc==='en'?'Blinds skipped':'Ciegas saltadas',skipped===undefined?'—':String(skipped));
+   addStat(loc==='en'?'Tarots used':'Tarots usados',tarotsUsed===undefined?'—':String(tarotsUsed));
+   addStat(loc==='en'?'Planets recorded':'Planetas registrados',planetsUsed?String(planetsUsed.length):'—');
+   addStat(t('summary.mostPlayed'),topHandLabel);
    content.append(statsGrid);
 
    const journalRow=el('div','','blind-stats-journal');
-   journalRow.append(el('span',`Revisión ${state.revision} · ${history.length} acciones registradas`));
+   journalRow.append(el('span',loc==='en'?`Revision ${state.revision} · ${history.length} recorded actions`:`Revisión ${state.revision} · ${history.length} acciones registradas`));
    if(writable&&!dirty&&historyTargets(history).undo){
-    const undoBtn=el('button','Deshacer último registro','balatro-modal-btn tone-red');
+    const undoBtn=el('button',loc==='en'?'Undo last action':'Deshacer último registro','balatro-modal-btn tone-red');
     undoBtn.type='button';
     undoBtn.id='blind-options-undo';
     undoBtn.onclick=()=>{
      const problem=options.undoLatest();
-     statusNote=problem??'Se deshizo el último registro en el asesor.';
+     statusNote=problem??(loc==='en'?'Undid the last recorded action.':'Se deshizo el último registro en el asesor.');
      render();
     };
     journalRow.append(undoBtn);
@@ -1208,7 +1211,7 @@ export function openBlindOptionsDialog(options:BlindOptionsDialogOptions):void {
    }
   }
 
-  const back=el('button','Volver','balatro-modal-back');
+  const back=el('button',t('common.back'),'balatro-modal-back');
   back.type='button';
   back.id='blind-options-sub-back';
   back.onclick=()=>{

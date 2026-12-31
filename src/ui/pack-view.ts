@@ -1,3 +1,5 @@
+import {getLocale,t} from '../i18n/index.js';
+import {handDisplayName} from '../i18n/entities.js';
 import {quoteShopPrice} from '../rules/shop-pricing.js';
 import type {Fact,GameState,JokerInstance} from '../state/model.js';
 import {UNRESOLVED_STANDARD_STONE} from '../state/pack-contract.js';
@@ -30,7 +32,6 @@ import {openPackCardPicker} from './pack-card-picker.js';
 const el=<K extends keyof HTMLElementTagNameMap>(tag:K,text='',cls='')=>{const e=document.createElement(tag);e.textContent=text;e.className=cls;return e;};
 const known=<T>(value:T):Fact<T>=>({status:'known',source:'manual',value});
 const value=<T>(f:Fact<T>|undefined)=>f?.status==='known'?f.value:undefined;
-const hands:Record<string,string>={high_card:'Carta alta',pair:'Pareja',two_pair:'Doble pareja',three_kind:'Trío',straight:'Escalera',flush:'Color',full_house:'Full',four_kind:'Póquer',straight_flush:'Escalera de color',five_kind:'Cinco iguales',flush_house:'Flush House',flush_five:'Flush Five'};
 const planets:Record<string,string>=Object.fromEntries([...Object.keys(PLANET_HANDS),'c_black_hole'].map(id=>[id,consumableLabel(id)+(id==='c_black_hole'?' · uso pendiente':'')]));
 const editions:[string,string][]=[['base','Base'],['foil','Laminada'],['holographic','Holográfica'],['polychrome','Polícroma']];
 const enhancements:[string,string][]=[['none','Sin mejora'],['bonus','Bonificación'],['mult','Mult'],['wild','Comodín'],['glass','Cristal'],['steel','Acero'],['stone','Piedra'],['gold','Oro'],['lucky','Suerte']];
@@ -42,8 +43,8 @@ const packDrafts=new WeakMap<HTMLElement,{key:string;cards:Map<number,string>;re
 const arcanaEntry=(entryId:string,catalogId:string):PackEntry=>({entryId,catalogId,kind:tarotUseDefinition(catalogId)?'tarot':'unsupported'});
 export function packEntryLabel(entry:PackEntry):string {
  if(entry.kind==='joker')return ALL_JOKER_FACTS[entry.joker.catalogId]?.name??entry.joker.catalogId;
- if(entry.kind==='playing_card')return entry.card.enhancement==='stone'?'Carta de piedra':tarotCardLabel(entry.card);
- if(entry.kind==='unsupported'&&entry.catalogId===UNRESOLVED_STANDARD_STONE)return 'Carta de piedra · rango o palo sin registrar';
+ if(entry.kind==='playing_card')return entry.card.enhancement==='stone'?t('pack.stoneCard'):tarotCardLabel(entry.card);
+ if(entry.kind==='unsupported'&&entry.catalogId===UNRESOLVED_STANDARD_STONE)return t('pack.stoneUnresolved');
  return consumableLabel(entry.catalogId);
 }
 function playingFace(card:Pick<Card,'enhancement'|'edition'|'seal'>&Partial<Pick<Card,'rank'|'suit'>>):HTMLElement {
@@ -78,7 +79,7 @@ function entryArt(entry:PackEntry):HTMLElement {
 /** Render H2's supplied before/after facts; no scoring or level formula here. */
 export function renderPackOutcome(before:GameState,after:GameState){
  const changes=immediateConsequences(before,after),host=renderImmediateConsequences(changes),old=observedHandBases(before),current=observedHandBases(after);
- for(const key of Object.keys(current) as (keyof typeof current)[]){const b=value(old[key]),a=value(current[key]);if(b&&a&&(b.level!==a.level||b.chips!==a.chips||b.mult!==a.mult))host.append(el('small',`${hands[key]??key} · nivel ${b.level} → ${a.level} · ${b.chips} × ${b.mult} → ${a.chips} × ${a.mult}`));}
+ for(const key of Object.keys(current) as (keyof typeof current)[]){const b=value(old[key]),a=value(current[key]);if(b&&a&&(b.level!==a.level||b.chips!==a.chips||b.mult!==a.mult))host.append(el('small',`${handDisplayName(key)} · ${getLocale()==='en'?'lvl':'nivel'} ${b.level} → ${a.level} · ${b.chips} × ${b.mult} → ${a.chips} × ${a.mult}`));}
  for(const c of changes.counters){const b=value(c.before??undefined),a=value(c.after??undefined);if(b===undefined||a===undefined)continue;host.append(el('small',`${ALL_JOKER_FACTS[c.catalogId]?.name??c.catalogId} · ${c.key==='x100'?`×${b/100} → ×${a/100}`:`${counterSpecs(c.catalogId)[c.key]?.label??c.key}: ${b} → ${a}`}`));}
  return host;
 }
@@ -102,8 +103,8 @@ function packInventory(state:GameState):HTMLElement{
  };
  const jokers=value(state.observed.jokers),context=value(state.observed.jokerContext),consumables=value(context?.consumables);
  inventory.append(
-  tray('Comodines',jokers?.length,value(state.observed.resources.jokerSlots),(jokers??[]).map(joker=>entryArt({entryId:joker.instanceId,kind:'joker',joker}))),
-  tray('Consumibles',consumables?.length,value(context?.consumableSlots),(consumables??[]).map(item=>{
+  tray(t('pack.jokers'),jokers?.length,value(state.observed.resources.jokerSlots),(jokers??[]).map(joker=>entryArt({entryId:joker.instanceId,kind:'joker',joker}))),
+  tray(t('pack.consumables'),consumables?.length,value(context?.consumableSlots),(consumables??[]).map(item=>{
    const art=cardArt.get(item.catalogId);
    if(!art)return el('span',consumableLabel(item.catalogId),'pack-inventory-unknown');
    const portrait=collectionArt(art,consumableLabel(item.catalogId));

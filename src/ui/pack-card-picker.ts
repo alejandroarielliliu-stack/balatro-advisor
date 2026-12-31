@@ -1,3 +1,5 @@
+import {t} from '../i18n/index.js';
+import {collectionEntryDescription,collectionEntryName} from '../i18n/entities.js';
 import {collectionArt,COLLECTION_PLANETS,COLLECTION_SPECTRAL,COLLECTION_TAROT} from './collection-data.js';
 import type {CollectionEntry} from './collection-data.js';
 import {setBalatroEntityText} from './balatro-text.js';
@@ -47,7 +49,8 @@ export function openPackCardPicker(options:PackCardPickerOptions):void {
  if(document.getElementById('pack-card-picker'))return;
  const config=familyConfig[options.family];
  const {entries,pageSize,category}=config;
- const label=`${config.title} · Carta ${options.slotNumber}`;
+ const familyTitle=t(`pack.cardPicker.${options.family}` as Parameters<typeof t>[0]);
+ const label=t('pack.cardPicker.header',{title:familyTitle,slot:options.slotNumber});
 
  const dialog=el('dialog','','collection-overlay pack-card-picker');
  dialog.id='pack-card-picker';
@@ -60,7 +63,7 @@ export function openPackCardPicker(options:PackCardPickerOptions):void {
  panel.setAttribute('aria-label',label);
 
  const header=el('header','','pack-card-picker-header');
- const badge=el('span',`${config.title} · Carta ${options.slotNumber}`,'pack-card-picker-tab');
+ const badge=el('span',label,'pack-card-picker-tab');
  header.append(badge);
 
  const well=el('div','','collection-well');
@@ -76,13 +79,13 @@ export function openPackCardPicker(options:PackCardPickerOptions):void {
  prev.type=next.type='button';
  prev.id='pack-card-prev';
  next.id='pack-card-next';
- prev.setAttribute('aria-label','Página anterior');
- next.setAttribute('aria-label','Página siguiente');
+ prev.setAttribute('aria-label',t('common.prevPage'));
+ next.setAttribute('aria-label',t('common.nextPage'));
  pageLabel.id='pack-card-page';
  pageLabel.setAttribute('role','status');
  pagination.append(prev,pageLabel,next);
 
- const back=el('button','Volver','collection-back');
+ const back=el('button',t('common.back'),'collection-back');
  back.id='pack-card-back';
  back.type='button';
  back.onclick=()=>dialog.close();
@@ -91,18 +94,18 @@ export function openPackCardPicker(options:PackCardPickerOptions):void {
  error.hidden=true;
 
  const note=el('div','','collection-note pack-card-picker-note');
- const noteName=el('strong','Pasa el cursor o pulsa una carta para elegirla');
+ const noteName=el('strong',t('pack.cardPicker.hoverHint'));
  const noteDesc=el('span','');
  note.append(noteName,noteDesc,error);
 
  const showNote=(entry:CollectionEntry|undefined)=>{
   if(!entry){
-   noteName.textContent=`Elige la Carta ${options.slotNumber}`;
+   noteName.textContent=t('pack.cardPicker.chooseSlot',{slot:options.slotNumber});
    noteDesc.textContent='';
    return;
   }
-  noteName.textContent=entry.name;
-  setBalatroEntityText(noteDesc,entry.id,entry.description,{inline:true,surface:'dark'});
+  noteName.textContent=collectionEntryName(entry);
+  setBalatroEntityText(noteDesc,entry.id,collectionEntryDescription(entry),{inline:true,surface:'dark'});
  };
 
  const pages=Math.max(1,Math.ceil(entries.length/pageSize));
@@ -115,17 +118,19 @@ export function openPackCardPicker(options:PackCardPickerOptions):void {
   grid.replaceChildren();
   panel.dataset.collectionPage=String(page+1);
   panel.dataset.collectionPages=String(pages);
-  pageLabel.textContent=`Página ${page+1}/${pages}`;
+  pageLabel.textContent=t('common.page',{page:page+1,pages});
   pagination.hidden=pages<=1;
 
   for(const entry of entries.slice(page*pageSize,(page+1)*pageSize)){
    const card=el('button','','collection-item collection-card');
    const portrait=el('span','','collection-item-art');
+   const name=collectionEntryName(entry);
+   const desc=collectionEntryDescription(entry);
    card.type='button';
    card.dataset.collectionItem=entry.id;
    card.dataset.packCardChoice=entry.id;
-   card.setAttribute('aria-label',`${entry.name} · ${entry.description}`);
-   card.title=`${entry.name} — ${entry.description}`;
+   card.setAttribute('aria-label',`${name} · ${desc}`);
+   card.title=`${name} — ${desc}`;
    card.disabled=!options.canWrite();
 
    const isCurrent=entry.id===options.selected;
@@ -133,7 +138,7 @@ export function openPackCardPicker(options:PackCardPickerOptions):void {
    if(isCurrent)card.setAttribute('aria-current','true');
    if(!isCurrent&&options.usedIds?.has(entry.id))card.dataset.usedElsewhere='true';
 
-   portrait.append(collectionArt(entry));
+   portrait.append(collectionArt(entry,name));
    card.append(portrait);
 
    card.onmouseenter=()=>showNote(entry);

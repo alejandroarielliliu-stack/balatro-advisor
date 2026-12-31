@@ -1,3 +1,4 @@
+import {t} from '../i18n/index.js';
 import {BOOSTER_CATALOG} from '../catalog/booster-catalog.js';
 import {COLLECTION_BOOSTERS,COLLECTION_PLANETS,COLLECTION_SPECTRAL,COLLECTION_TAROT,COLLECTION_VOUCHERS} from './collection-data.js';
 import {collectionCategoryButton,collectionOfferGallery,resizeCollectionStage} from './collection.js';
@@ -25,17 +26,17 @@ const el=<K extends keyof HTMLElementTagNameMap>(tag:K,text='',className='')=>{
 
 export function openShopCatalogPicker(options:ShopCatalogPickerOptions):()=>void {
  const {selected,kind}=options,entries=kind==='voucher'?COLLECTION_VOUCHERS:packs;
- const label=kind==='voucher'?'Vales de la tienda':'Sobres de la tienda';
+ const label=t(kind==='voucher'?'shop.catalogVouchers':'shop.catalogPacks');
  const dialog=el('dialog','','collection-overlay'),error=el('p','','game-shop-editor-error shop-modifier-error');
  dialog.id='shop-catalog-picker';dialog.setAttribute('aria-label',label);
  error.id='game-shop-editor-error';error.setAttribute('role','alert');
  const stage=el('div','','collection-stage'),initialHash=location.hash;
  const panel=el('section','','collection-panel');panel.setAttribute('aria-label',label);
  const gallery=collectionOfferGallery(panel,kind,entries,entry=>{
-  const problem=options.canWrite()?options.choose(entry.id):'Esta tienda está en modo lectura.';
+  const problem=options.canWrite()?options.choose(entry.id):t('shop.readOnly');
   if(problem)error.textContent=problem;else dialog.close();
  },'shop-catalog',selected);
- const back=el('button','Volver','collection-back');
+ const back=el('button',t('common.back'),'collection-back');
  back.id='shop-catalog-back';back.type='button';back.onclick=()=>dialog.close();
  panel.append(gallery.well,gallery.pagination,back,error);stage.append(panel);dialog.append(stage);
  const sync=()=>{
@@ -81,32 +82,33 @@ export function openDirectShopPicker(options:DirectShopPickerOptions):void{
  if(viewport)observer.observe(viewport);
  const route=()=>{if(location.hash!==initialHash)dialog.close();};
  window.addEventListener('hashchange',route);
- const back=el('button','Volver','collection-back');back.id='shop-direct-back';back.type='button';
+ const directLabel=(kind:keyof typeof directCatalog)=>t(kind==='tarot'?'shop.directArcana':kind==='planet'?'shop.directPlanets':'shop.directSpectral');
+ const back=el('button',t('common.back'),'collection-back');back.id='shop-direct-back';back.type='button';
  let selected:keyof typeof directCatalog|undefined,opensNext=false;
  function home(){
   selected=undefined;
-  const label='Carta visible en la tienda';
+  const label=t('shop.directTitle');
   panel.dataset.category='direct';dialog.setAttribute('aria-label',label);
   const heading=el('h2',label,'shop-direct-heading'),categories=el('div','','shop-direct-categories');
   const launch=(target:()=>void)=>{if(!options.canWrite())return;opensNext=true;dialog.close();target();};
-  categories.append(collectionCategoryButton('joker','Jokers',()=>launch(options.openJokers)));
+  categories.append(collectionCategoryButton('joker',t('shop.directJokers'),()=>launch(options.openJokers)));
   for(const kind of ['tarot','planet','spectral'] as const){
    if(kind==='spectral'&&!options.spectral)continue;
-   categories.append(collectionCategoryButton(kind,directCatalog[kind].label,()=>gallery(kind)));
+   categories.append(collectionCategoryButton(kind,directLabel(kind),()=>gallery(kind)));
   }
-  const cards=collectionCategoryButton('playing_card','Cartas de la baraja',()=>launch(options.openPlayingCards));
+  const cards=collectionCategoryButton('playing_card',t('shop.directPlayingCards'),()=>launch(options.openPlayingCards));
   cards.disabled=!options.playingCards;
-  if(!options.playingCards)cards.append(el('small','Requiere Truco de magia'));
+  if(!options.playingCards)cards.append(el('small',t('shop.directRequiresMagicTrick')));
   categories.append(cards);panel.replaceChildren(heading,categories,back);
   categories.querySelector('button')?.focus({preventScroll:true});
  }
  function gallery(kind:keyof typeof directCatalog){
   if(!options.canWrite())return;
   selected=kind;
-  const {label,entries}=directCatalog[kind],error=el('p','','shop-direct-error');error.setAttribute('role','alert');
-  dialog.setAttribute('aria-label',label+' de la tienda');
+  const {entries}=directCatalog[kind],label=directLabel(kind),error=el('p','','shop-direct-error');error.setAttribute('role','alert');
+  dialog.setAttribute('aria-label',label);
   const grid=collectionOfferGallery(panel,kind,entries,entry=>{
-   const problem=options.canWrite()?options.choose(kind,entry.id):'Esta tienda está en modo lectura.';
+   const problem=options.canWrite()?options.choose(kind,entry.id):t('shop.readOnly');
    if(problem)error.textContent=problem;else dialog.close();
   },'shop-direct');
   panel.replaceChildren(grid.well,grid.pagination,back,error);

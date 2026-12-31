@@ -1,3 +1,4 @@
+import {getLocale,t} from '../i18n/index.js';
 import {ACTIVE_SHOP_ENGINE,ACTIVE_SHOP_POLICY_VERSION,LEGACY_MC_SHOP_POLICY_VERSION,LEGACY_UTILITY_SHOP_POLICY_VERSION,RUN_DIAGNOSIS_POLICY} from '../advisor/run-diagnosis.js';
 import type {RunAssessment,ShopDiagnosisEngine} from '../advisor/run-diagnosis.js';
 import type {GameState} from '../state/model.js';
@@ -72,7 +73,8 @@ export function createRunDiagnosisController(changed:()=>void,options?:RunDiagno
     :engine==='utility-2.1-mc'
      ?LEGACY_MC_SHOP_POLICY_VERSION
      :ACTIVE_SHOP_POLICY_VERSION;
-  const key=input?JSON.stringify(canonical([policyVersion,analysisBinding(input),input,objective??null])):null;
+  const locale=getLocale();
+  const key=input?JSON.stringify(canonical([locale,policyVersion,analysisBinding(input),input,objective??null])):null;
   if(key===currentKey)return;
   currentKey=key;
   const request=++requestId;
@@ -87,7 +89,7 @@ export function createRunDiagnosisController(changed:()=>void,options?:RunDiagno
    const fail=()=>{
     if(request!==requestId||key!==currentKey)return;
     disposeWorker();
-    view={status:'unavailable',reason:'La estimación no está disponible en este momento.'};
+    view={status:'unavailable',reason:t('advisor.unavailable')};
     changed();
    };
    try{worker??=new Worker(new URL('./run-diagnosis-worker.js',import.meta.url),{type:'module'});}
@@ -104,7 +106,7 @@ export function createRunDiagnosisController(changed:()=>void,options?:RunDiagno
    active.onmessageerror=()=>{if(worker===active)fail();};
    inFlight=true;
    timeout=setTimeout(fail,15_000);
-   try{active.postMessage({requestId:request,key,state:input,engine,...(objective?{objective}:{})});}
+   try{active.postMessage({requestId:request,key,state:input,engine,locale,...(objective?{objective}:{})});}
    catch{fail();}
   },80);
  }

@@ -1,3 +1,4 @@
+import {t} from '../i18n/index.js';
 import {guideBlindChoice} from '../advisor/blind-guidance.js';
 import type {BlindGuidanceOptions} from '../advisor/blind-guidance.js';
 import type {BlindSurvivalEstimate} from '../advisor/next-blind-survival.js';
@@ -13,8 +14,8 @@ interface PendingJob {
 
 const running=new Map<string,PendingJob>();
 const completed=new Map<string,BlindSurvivalEstimate>();
-const unavailable:BlindSurvivalEstimate={status:'unavailable',reason:'La estimación de puntuación no está disponible en este momento.'};
-const provisional:BlindSurvivalEstimate={status:'unavailable',reason:'Calculando consejo…'};
+const unavailableEstimate=():BlindSurvivalEstimate=>({status:'unavailable',reason:t('advisor.survivalUnavailable')});
+const provisionalEstimate=():BlindSurvivalEstimate=>({status:'unavailable',reason:t('advisor.calculating')});
 
 function scoringKey([state,context]:BlindSurvivalJob):string {
  return JSON.stringify(canonical([context,state.rulesetId,state.observed]),(_key,value:unknown)=>{
@@ -42,11 +43,11 @@ function start(key:string,input:BlindSurvivalJob):PendingJob|undefined {
   if(completed.size>8)completed.delete(completed.keys().next().value!);
   for(const callback of job.listeners)callback();
  };
- const job:PendingJob={worker,listeners:new Set(),timer:setTimeout(()=>finish(unavailable),15_000)};
+ const job:PendingJob={worker,listeners:new Set(),timer:setTimeout(()=>finish(unavailableEstimate()),15_000)};
  running.set(key,job);
  worker.onmessage=({data}:MessageEvent<BlindSurvivalEstimate>)=>finish(data);
- worker.onerror=event=>{event.preventDefault();finish(unavailable);};
- worker.onmessageerror=()=>finish(unavailable);
+ worker.onerror=event=>{event.preventDefault();finish(unavailableEstimate());};
+ worker.onmessageerror=()=>finish(unavailableEstimate());
  try{worker.postMessage(input);}
  catch{stop(key,job);return undefined;}
  return job;
@@ -67,9 +68,9 @@ export function createBlindGuidanceView(){
      const key=scoringKey(input);
      const cached=completed.get(key);
      if(cached)return cached;
-     if(!visible){pending=true;return provisional;}
+     if(!visible){pending=true;return provisionalEstimate();}
      const job=running.get(key)??start(key,input);
-     if(!job)return unavailable;
+     if(!job)return unavailableEstimate();
      const listener=()=>{if(request===generation)refresh();};
      job.listeners.add(listener);
      release=()=>{
@@ -77,7 +78,7 @@ export function createBlindGuidanceView(){
       if(!job.listeners.size&&running.get(key)===job)stop(key,job);
      };
      pending=true;
-     return provisional;
+     return provisionalEstimate();
     });
     return {guidance,pending};
    }finally{previous?.();}

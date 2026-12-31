@@ -1,3 +1,4 @@
+import {applyDomTranslations,onLocaleChange,t} from '../i18n/index.js';
 import {ALL_JOKER_FACTS} from '../catalog/all-joker-facts.js';
 import {evaluateJokerFit,evaluateOwnedFits} from '../advisor/quick-fit.js';
 import {renderQuickFit,fitLabel,fitReason,fitTone} from './quick-fit-view.js';
@@ -148,9 +149,9 @@ function commit<T>(operation:()=>Result<T>):boolean{
 }
 function updateOwnership(){
   const area=$('ownership');if(!area)return;area.replaceChildren();
-  const badge=document.querySelector('.local-badge');if(badge)badge.textContent=lock.owned?'● Local':'◌ Solo lectura';
-  area.append(node('span',!lock.supported?'Solo lectura: este navegador no ofrece Web Locks en este origen. Usa un navegador compatible en localhost.':lock.owned?'Esta pestaña tiene el control de escritura.':lock.waiting?'Esperando control: libera la pestaña escritora o ciérrala.':'Modo lectura: otra pestaña puede tener el control de escritura.'));
-  area.append(button(lock.owned?'Liberar control':lock.waiting?'Cancelar solicitud':'Solicitar control',()=>lock.owned||lock.waiting?lock.release():lock.acquire(true)));
+  const badge=document.querySelector('.local-badge');if(badge)badge.textContent=t(lock.owned?'ownership.badgeLocal':'ownership.badgeReadOnly');
+  area.append(node('span',!lock.supported?t('ownership.unsupported'):lock.owned?t('ownership.owned'):lock.waiting?t('ownership.waiting'):t('ownership.readonly')));
+  area.append(button(lock.owned?t('ownership.releaseControl'):lock.waiting?t('ownership.cancelRequest'):t('ownership.takeControl'),()=>lock.owned||lock.waiting?lock.release():lock.acquire(true)));
   if(!lock.owned && $('confirmation')?.hasAttribute('open')){$<HTMLDialogElement>('confirmation').close();dialogAction=null;}
   document.querySelectorAll<HTMLButtonElement>('[data-write]').forEach(b=>b.disabled=!lock.owned||loadFailed||b.dataset.localDisabled==='true');
   refreshBlindScreen();
@@ -1395,6 +1396,12 @@ refreshBlindScreen=blindScreen.refresh;
 refreshRunDiagnosis=blindScreen.refreshDiagnosis;
 refreshRunSetup=mountWorkspace(runStartBridge);
 const openGameCollection=mountCollection();
+onLocaleChange(()=>{
+  applyDomTranslations();
+  updateOwnership();
+  runDiagnosis.update(dirty||loadFailed?null:record?.state??null);
+  refreshRunDiagnosis();
+});
 renderScenarios();reload();lock.acquire();
 
 

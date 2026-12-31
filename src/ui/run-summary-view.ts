@@ -1,3 +1,5 @@
+import {formatNumber,getLocale,t} from '../i18n/index.js';
+import {handDisplayName} from '../i18n/entities.js';
 import {bossDefinition} from '../catalog/bosses.js';
 import type {HandId} from '../catalog/initial.js';
 import type {Fact,GameState} from '../state/model.js';
@@ -188,29 +190,34 @@ export function buildAdvisorPostmortem(stats: RunSummaryStats): string {
   if (stats.blind) parts.push(`Superaste ${stats.blind.name} y completaste el ante 8.`);
   else parts.push('Completaste los 8 antes de la partida.');
   if (stats.mostPlayedHand) {
-   parts.push(`Tu mano base fue ${stats.mostPlayedHand.label} (${stats.mostPlayedHand.count}).`);
+   parts.push(getLocale() === 'en'
+    ? `Your most played hand was ${handDisplayName(stats.mostPlayedHand.handId)} (${stats.mostPlayedHand.count}).`
+    : `Tu mano base fue ${stats.mostPlayedHand.label} (${stats.mostPlayedHand.count}).`);
   } else if (stats.finalMoney !== null) {
-   parts.push(`Cerraste con $${stats.finalMoney} y ${stats.cardsPurchased ?? 0} compras.`);
+   parts.push(getLocale() === 'en'
+    ? `Finished with $${stats.finalMoney} and ${stats.cardsPurchased ?? 0} purchases.`
+    : `Cerraste con $${stats.finalMoney} y ${stats.cardsPurchased ?? 0} compras.`);
   }
   return parts.join(' ');
  }
 
+ const loc = getLocale();
  if (stats.ante !== null && stats.blind) {
-  parts.push(`Caíste en ante ${stats.ante} ante ${stats.blind.name}.`);
+  parts.push(loc === 'en' ? `Defeated in Ante ${stats.ante} by ${stats.blind.name}.` : `Caíste en ante ${stats.ante} ante ${stats.blind.name}.`);
  } else if (stats.blind) {
-  parts.push(`Caíste ante ${stats.blind.name}.`);
+  parts.push(loc === 'en' ? `Defeated by ${stats.blind.name}.` : `Caíste ante ${stats.blind.name}.`);
  } else {
-  parts.push('Partida finalizada.');
+  parts.push(loc === 'en' ? 'Run ended.' : 'Partida finalizada.');
  }
 
  if (stats.finalMoney !== null && stats.finalMoney >= 25 && (stats.cardsPurchased ?? 0) <= 2) {
-  parts.push(`Quedaron $${stats.finalMoney} sin invertir en la tienda.`);
+  parts.push(loc === 'en' ? `$${stats.finalMoney} left unspent in the shop.` : `Quedaron $${stats.finalMoney} sin invertir en la tienda.`);
  } else if (stats.mostPlayedHand) {
-  parts.push(`Tu mano más jugada fue ${stats.mostPlayedHand.label} (${stats.mostPlayedHand.count}).`);
+  parts.push(loc === 'en' ? `Your most played hand was ${handDisplayName(stats.mostPlayedHand.handId)} (${stats.mostPlayedHand.count}).` : `Tu mano más jugada fue ${stats.mostPlayedHand.label} (${stats.mostPlayedHand.count}).`);
  } else if (stats.jokerCount !== null && stats.jokerCount <= 1 && (stats.ante ?? 1) >= 2) {
-  parts.push(`Llegaste con ${stats.jokerCount === 0 ? 'sin comodines' : 'solo 1 comodín'} en equipo.`);
+  parts.push(loc === 'en' ? `Reached here with ${stats.jokerCount === 0 ? 'no Jokers' : 'only 1 Joker'}.` : `Llegaste con ${stats.jokerCount === 0 ? 'sin comodines' : 'solo 1 comodín'} en equipo.`);
  } else if (stats.cardsPurchased !== null && stats.timesRerolled !== null) {
-  parts.push(`Registraste ${stats.cardsPurchased} compras y ${stats.timesRerolled} renovaciones.`);
+  parts.push(loc === 'en' ? `Recorded ${stats.cardsPurchased} purchases and ${stats.timesRerolled} rerolls.` : `Registraste ${stats.cardsPurchased} compras y ${stats.timesRerolled} renovaciones.`);
  }
  return parts.join(' ');
 }
@@ -257,20 +264,21 @@ export function mountRunSummaryOverlay(stage: HTMLElement, options: RunSummaryOv
 
   const canUndo = writable && Boolean(historyTargets(history).undo);
   const stats = computeRunSummaryStats(state, history);
-  const token = JSON.stringify([stats, canUndo]);
+  const loc = getLocale();
+  const token = JSON.stringify([loc, stats, canUndo]);
   if (token === renderedToken) return;
   renderedToken = token;
 
   const isWin = stats.outcome === 'won';
   overlay.dataset.outcome = stats.outcome;
-  overlay.setAttribute('aria-label', isWin ? 'Victoria — Resumen de la partida' : 'Game Over — Resumen de la partida');
+  overlay.setAttribute('aria-label', isWin ? t('summary.won') : t('summary.lost'));
 
   const layout = el('div', '', 'run-summary-layout');
 
   // Left: Jimbo Joker + confetti accents + Advisor postmortem bubble
   const advisorCol = el('div', '', 'run-summary-advisor');
   const jimboWrap = el('div', '', 'run-summary-jimbo');
-  jimboWrap.append(jokerArt('j_joker', 'Comodín asesor'));
+  jimboWrap.append(jokerArt('j_joker', t('blind.advisorAvatar')));
   const speech = el('div', '', 'run-summary-speech');
   speech.id = 'run-summary-advisor-message';
   speech.textContent = buildAdvisorPostmortem(stats);
@@ -278,7 +286,7 @@ export function mountRunSummaryOverlay(stage: HTMLElement, options: RunSummaryOv
 
   // Center: Balatro Game Over / Victory panel
   const panel = el('div', '', 'run-summary-panel');
-  const heading = el('h1', isWin ? '¡VICTORIA!' : 'GAME OVER', 'run-summary-title');
+  const heading = el('h1', isWin ? t('summary.won').toUpperCase() : 'GAME OVER', 'run-summary-title');
   heading.id = 'run-summary-title';
 
   const well = el('div', '', 'run-summary-well');
@@ -286,12 +294,12 @@ export function mountRunSummaryOverlay(stage: HTMLElement, options: RunSummaryOv
   // Top wide rows (Best Hand + Most Played Hand)
   const bestRow = el('div', '', 'run-summary-row is-wide');
   bestRow.dataset.stat = 'best-hand';
-  bestRow.append(el('span', 'Mejor mano', 'run-summary-label'));
+  bestRow.append(el('span', t('summary.bestHand'), 'run-summary-label'));
   const bestVal = el('strong', '', 'run-summary-value tone-red');
   if (stats.bestHandScore !== null) {
    const chip = el('span', '✺', 'run-summary-chip-icon');
    chip.setAttribute('aria-hidden', 'true');
-   bestVal.append(chip, ' ', stats.bestHandScore.toLocaleString('es'));
+   bestVal.append(chip, ' ', formatNumber(stats.bestHandScore));
   } else {
    bestVal.textContent = '—';
    bestVal.classList.add('is-unknown');
@@ -299,8 +307,8 @@ export function mountRunSummaryOverlay(stage: HTMLElement, options: RunSummaryOv
   bestRow.append(bestVal);
 
   const mostRow = makeStatRow(
-   'Mano más jugada',
-   stats.mostPlayedHand ? `${stats.mostPlayedHand.label} [${stats.mostPlayedHand.count}]` : '—',
+   t('summary.mostPlayed'),
+   stats.mostPlayedHand ? `${handDisplayName(stats.mostPlayedHand.handId, loc)} [${stats.mostPlayedHand.count}]` : '—',
    stats.mostPlayedHand ? 'light' : 'muted',
    true,
   );
@@ -311,32 +319,32 @@ export function mountRunSummaryOverlay(stage: HTMLElement, options: RunSummaryOv
   const leftCol = el('div', '', 'run-summary-col');
   const rightCol = el('div', '', 'run-summary-col');
 
-  const playedRow = makeStatRow('Cartas jugadas', stats.cardsPlayed !== null ? String(stats.cardsPlayed) : '—', stats.cardsPlayed !== null ? 'blue' : 'muted');
+  const playedRow = makeStatRow(t('summary.cardsPlayed'), stats.cardsPlayed !== null ? String(stats.cardsPlayed) : '—', stats.cardsPlayed !== null ? 'blue' : 'muted');
   playedRow.dataset.stat = 'cards-played';
-  const discardedRow = makeStatRow('Cartas descartadas', stats.cardsDiscarded !== null ? String(stats.cardsDiscarded) : '—', stats.cardsDiscarded !== null ? 'red' : 'muted');
+  const discardedRow = makeStatRow(t('summary.cardsDiscarded'), stats.cardsDiscarded !== null ? String(stats.cardsDiscarded) : '—', stats.cardsDiscarded !== null ? 'red' : 'muted');
   discardedRow.dataset.stat = 'cards-discarded';
-  const boughtRow = makeStatRow('Cartas compradas', stats.cardsPurchased !== null ? String(stats.cardsPurchased) : '—', stats.cardsPurchased !== null ? 'gold' : 'muted');
+  const boughtRow = makeStatRow(t('summary.cardsPurchased'), stats.cardsPurchased !== null ? String(stats.cardsPurchased) : '—', stats.cardsPurchased !== null ? 'gold' : 'muted');
   boughtRow.dataset.stat = 'cards-purchased';
-  const rerollRow = makeStatRow('Renovaciones', stats.timesRerolled !== null ? String(stats.timesRerolled) : '—', stats.timesRerolled !== null ? 'teal' : 'muted');
+  const rerollRow = makeStatRow(t('summary.timesRerolled'), stats.timesRerolled !== null ? String(stats.timesRerolled) : '—', stats.timesRerolled !== null ? 'teal' : 'muted');
   rerollRow.dataset.stat = 'times-rerolled';
   const moneyRow = makeStatRow(
-   'Dinero final',
+   loc === 'en' ? 'Final Money' : 'Dinero final',
    stats.finalMoney !== null ? (stats.finalMoney < 0 ? `-$${Math.abs(stats.finalMoney)}` : `$${stats.finalMoney}`) : '—',
    stats.finalMoney !== null ? 'gold' : 'muted',
   );
   moneyRow.dataset.stat = 'final-money';
 
   const seedGroup = el('div', '', 'run-summary-seed-group');
-  const seedRow = makeStatRow('Semilla', stats.seed ?? '—', stats.seed ? 'light' : 'muted');
+  const seedRow = makeStatRow(t('summary.seed'), stats.seed ?? '—', stats.seed ? 'light' : 'muted');
   seedRow.dataset.stat = 'seed';
   seedGroup.append(seedRow);
 
   if (stats.seed) {
    const copyWrap = el('div', '', 'run-summary-copy-wrap');
-   const copyBtn = el('button', 'Copiar', 'run-summary-copy-btn');
+   const copyBtn = el('button', loc === 'en' ? 'Copy' : 'Copiar', 'run-summary-copy-btn');
    copyBtn.type = 'button';
    copyBtn.id = 'run-summary-copy-seed';
-   copyBtn.setAttribute('aria-label', `Copiar semilla ${stats.seed}`);
+   copyBtn.setAttribute('aria-label', `${loc === 'en' ? 'Copy seed' : 'Copiar semilla'} ${stats.seed}`);
    const copyTip = el('span', '', 'run-summary-copy-tip');
    copyTip.setAttribute('role', 'status');
    copyBtn.onclick = async () => {
@@ -348,7 +356,7 @@ export function mountRunSummaryOverlay(stage: HTMLElement, options: RunSummaryOv
     } catch {
      ok = false;
     }
-    let msg = ok ? '¡Copiada!' : 'No se pudo copiar';
+    let msg = ok ? (loc === 'en' ? 'Copied!' : '¡Copiada!') : (loc === 'en' ? 'Copy failed' : 'No se pudo copiar');
     if (msg === lastCopyMessage) msg += '\u00A0';
     lastCopyMessage = msg;
     copyBtn.dataset.copied = String(ok);
@@ -364,14 +372,14 @@ export function mountRunSummaryOverlay(stage: HTMLElement, options: RunSummaryOv
 
   leftCol.append(playedRow, discardedRow, boughtRow, rerollRow, moneyRow, seedGroup);
 
-  const anteRow = makeStatRow('Ante', stats.ante !== null ? String(stats.ante) : '—', stats.ante !== null ? 'gold' : 'muted');
+  const anteRow = makeStatRow(t('summary.ante'), stats.ante !== null ? String(stats.ante) : '—', stats.ante !== null ? 'gold' : 'muted');
   anteRow.dataset.stat = 'ante';
-  const roundRow = makeStatRow('Ronda', stats.round !== null ? String(stats.round) : '—', stats.round !== null ? 'gold' : 'muted');
+  const roundRow = makeStatRow(t('summary.round'), stats.round !== null ? String(stats.round) : '—', stats.round !== null ? 'gold' : 'muted');
   roundRow.dataset.stat = 'round';
 
   const blindCard = el('div', '', 'run-summary-blind-card');
   blindCard.dataset.stat = 'blind';
-  blindCard.append(el('span', isWin ? 'Jefe vencido' : 'Derrotado por', 'run-summary-blind-heading'));
+  blindCard.append(el('span', isWin ? (loc === 'en' ? 'Boss Defeated' : 'Jefe vencido') : (loc === 'en' ? 'Defeated By' : 'Derrotado por'), 'run-summary-blind-heading'));
   const blindBody = el('div', '', 'run-summary-blind-body');
   if (stats.blind) {
    blindBody.append(
@@ -389,12 +397,12 @@ export function mountRunSummaryOverlay(stage: HTMLElement, options: RunSummaryOv
 
   // Bottom action buttons (New Run, Main Menu, plus Undo for accidental defeat!)
   const actions = el('div', '', 'run-summary-actions');
-  const newRunBtn = el('button', 'Nueva partida', 'run-summary-btn');
+  const newRunBtn = el('button', t('summary.newRun'), 'run-summary-btn');
   newRunBtn.type = 'button';
   newRunBtn.id = 'run-summary-new';
   newRunBtn.onclick = options.onNewRun;
 
-  const mainMenuBtn = el('button', 'Menú principal', 'run-summary-btn');
+  const mainMenuBtn = el('button', t('summary.mainMenu'), 'run-summary-btn');
   mainMenuBtn.type = 'button';
   mainMenuBtn.id = 'run-summary-menu';
   mainMenuBtn.onclick = options.onMainMenu;

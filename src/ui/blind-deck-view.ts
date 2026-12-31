@@ -1,3 +1,5 @@
+import {getLocale,t} from '../i18n/index.js';
+import {deckDisplayEffect,deckDisplayName,editionDisplayName,enhancementChoiceLabel,enhancementDisplayName,sealDisplayName,suitDisplayName} from '../i18n/entities.js';
 import {DECK_PROFILES,deckDefinition} from '../catalog/decks.js';
 import {RANKS} from '../catalog/initial.js';
 import type {Card} from '../catalog/initial.js';
@@ -56,11 +58,6 @@ const sealChoices:ReadonlyArray<readonly [string,string]>=[
  ['gold','Dorado'],
  ['purple','Morado'],
 ];
-const enhancementLabels:Readonly<Record<string,string>>={
- none:'Sin mejora',bonus:'Bonificación',mult:'Mult',wild:'Comodín',
- glass:'Cristal',steel:'Acero',stone:'Piedra',gold:'Oro',lucky:'Suerte',
-};
-const editionLabels:Readonly<Record<string,string>>=Object.fromEntries(editionChoices);
 const sealLabels:Readonly<Record<string,string>>={red:'rojo',blue:'azul',gold:'dorado',purple:'morado'};
 const suitSymbols:Readonly<Record<Card['suit'],string>>={S:'♠',H:'♥',C:'♣',D:'♦'};
 
@@ -143,6 +140,7 @@ function suitIconTile(suit:Card['suit']):HTMLElement {
 }
 
 function deckDescriptionText(deckId:string):string {
+ if(getLocale()==='en')return deckDisplayEffect(deckId,'en')||'Current run deck';
  const localized:Readonly<Record<string,string>>={
   red:'+1 descarte en cada ronda',
   blue:'+1 mano en cada ronda',
@@ -213,26 +211,29 @@ export function createBalatroDeckCard(card:Card):HTMLButtonElement {
 }
 
 function deckCardLabel(card:Card):string {
+ const en=getLocale()==='en';
  return [
   `${card.rank}${suitSymbols[card.suit]}`,
-  enhancementLabels[card.enhancement]??card.enhancement,
-  card.edition==='base'?'':editionLabels[card.edition]??card.edition,
-  card.seal==='none'?'':`Sello ${sealLabels[card.seal]??card.seal}`,
-  card.extraChips?`+${card.extraChips} fichas`:'',
-  card.debuff?'Debilitada':'',
+  enhancementDisplayName(card.enhancement),
+  card.edition==='base'?'':editionDisplayName(card.edition),
+  card.seal==='none'?'':(en?`${sealDisplayName(card.seal)} seal`:`Sello ${sealLabels[card.seal]??card.seal}`),
+  card.extraChips?(en?`+${card.extraChips} chips`:`+${card.extraChips} fichas`):'',
+  card.debuff?(en?'Debuffed':'Debilitada'):'',
  ].filter(Boolean).join(' · ');
 }
 
 export function renderBalatroDeckGrid(cards:readonly Card[],bind:(button:HTMLButtonElement,card:Card)=>void):HTMLElement {
+ const en=getLocale()==='en';
  const well=el('div','','blind-deck-well');
  for(const suit of suits){
+  const sName=suitDisplayName(suit.id);
   const suitCards=cards.filter(card=>card.suit===suit.id)
    .sort((a,b)=>RANKS.indexOf(b.rank)-RANKS.indexOf(a.rank));
   const row=el('section','','blind-deck-suit-row');
-  row.setAttribute('aria-label',`${suit.name} (${suitCards.length})`);
+  row.setAttribute('aria-label',`${sName} (${suitCards.length})`);
   const rowCards=el('div','','blind-deck-row-cards');
   rowCards.style.setProperty('--suit-count',String(Math.max(1,suitCards.length)));
-  if(!suitCards.length)rowCards.append(el('span',`Sin ${suit.name.toLocaleLowerCase()}`,'blind-deck-suit-empty'));
+  if(!suitCards.length)rowCards.append(el('span',en?`No ${sName}`:`Sin ${suit.name.toLocaleLowerCase()}`,'blind-deck-suit-empty'));
 
   suitCards.forEach((card,index)=>{
    const button=createBalatroDeckCard(card);
@@ -391,17 +392,18 @@ export function openBlindDeckDialog(options:BlindDeckDialogOptions|{selection:Bl
   const pointer=el('span','','blind-deck-pointer');
   pointer.setAttribute('aria-hidden','true');
   const tab=el('div','','blind-deck-tab');
-  const title=el('h1',selection?'Selecciona la mano visible':'Mazo completo');
+  const loc=getLocale();
+  const title=el('h1',selection?(loc==='en'?'Select visible hand':'Selecciona la mano visible'):t('deck.dialogTitle'));
   title.id='blind-deck-title';
   if(selection)title.tabIndex=-1;
   tab.append(title);
   top.append(pointer,tab);
 
-  const add=el('button','+ Carta','blind-deck-add');
+  const add=el('button',loc==='en'?'+ Card':'+ Carta','blind-deck-add');
   add.type='button';
   add.id='blind-deck-add';
   add.disabled=!canEdit||!cards||cards.length>=200;
-  add.title='Añadir una carta al mazo';
+  add.title=loc==='en'?'Add a card to the deck':'Añadir una carta al mazo';
   add.onclick=()=>{
    errorMessage='';
    editing=editing?.mode==='add'?null:{mode:'add'};
@@ -409,16 +411,16 @@ export function openBlindDeckDialog(options:BlindDeckDialogOptions|{selection:Bl
    panel.querySelector<HTMLElement>('#blind-deck-card-rank')?.focus({preventScroll:true});
   };
 
-  const close=el('button',selection?'Cancelar':'Volver','blind-deck-close');
+  const close=el('button',selection?t('common.cancel'):t('common.back'),'blind-deck-close');
   close.type='button';
   close.id=selection?'pack-hand-cancel':'blind-deck-close';
   close.onclick=()=>dialog.close();
 
   const deckId=value(state.observed.deckId)??'';
-  const deckName=deckDefinition(deckId)?.name??DECK_PROFILES[deckId as keyof typeof DECK_PROFILES]?.name??'Baraja';
+  const deckName=deckId&&DECK_PROFILES[deckId as keyof typeof DECK_PROFILES]?deckDisplayName(deckId,loc):(loc==='en'?'Deck':'Baraja');
   const main=el('div','','blind-deck-main');
   const sidebar=el('aside','','blind-deck-sidebar');
-  sidebar.setAttribute('aria-label',' Estadísticas de la baraja');
+  sidebar.setAttribute('aria-label',loc==='en'?'Deck statistics':'Estadísticas de la baraja');
   const leftCards=el('div','','blind-deck-left-cards');
 
   const profile=el('div','','blind-deck-profile');
@@ -427,11 +429,11 @@ export function openBlindDeckDialog(options:BlindDeckDialogOptions|{selection:Bl
 
   if(!cards){
    const baseBox=el('div','','blind-deck-base-box');
-   baseBox.append(el('h2','Cartas base','blind-deck-base-title'),el('p','Sin registrar','blind-deck-empty-small'));
+   baseBox.append(el('h2',loc==='en'?'Base Cards':'Cartas base','blind-deck-base-title'),el('p',t('common.unrecorded'),'blind-deck-empty-small'));
    leftCards.append(baseBox);
    sidebar.append(leftCards,el('div','','blind-deck-ranks'));
    const well=el('div','','blind-deck-well blind-deck-well-empty');
-   well.append(el('p','La composición actual de este mazo todavía no está registrada.','blind-deck-empty'));
+   well.append(el('p',loc==='en'?'The current deck composition is not recorded yet.':'La composición actual de este mazo todavía no está registrada.','blind-deck-empty'));
    main.append(sidebar,well);
    panel.replaceChildren(top,...(selection?[]:[add]),main,close);
    return;
@@ -445,7 +447,7 @@ export function openBlindDeckDialog(options:BlindDeckDialogOptions|{selection:Bl
   const numbers=Math.max(0,cards.length-aces-faces-stones);
 
   const baseBox=el('div','','blind-deck-base-box');
-  const baseTitle=el('h2','Cartas base','blind-deck-base-title');
+  const baseTitle=el('h2',loc==='en'?'Base Cards':'Cartas base','blind-deck-base-title');
   const typeRow=el('div','','blind-deck-type-row');
   const statCell=(icon:HTMLElement,count:number,label:string)=>{
    const item=el('div','','blind-deck-counter');
@@ -454,9 +456,9 @@ export function openBlindDeckDialog(options:BlindDeckDialogOptions|{selection:Bl
    return item;
   };
   typeRow.append(
-   statCell(baseTypeIcon('ace'),aces,'Ases'),
-   statCell(baseTypeIcon('face'),faces,'Figuras'),
-   statCell(baseTypeIcon('number'),numbers,'Cartas numeradas'),
+   statCell(baseTypeIcon('ace'),aces,loc==='en'?'Aces':'Ases'),
+   statCell(baseTypeIcon('face'),faces,loc==='en'?'Face cards':'Figuras'),
+   statCell(baseTypeIcon('number'),numbers,loc==='en'?'Number cards':'Cartas numeradas'),
   );
 
   const suitGrid=el('div','','blind-deck-suit-grid');
@@ -515,28 +517,28 @@ export function openBlindDeckDialog(options:BlindDeckDialogOptions|{selection:Bl
    const currentCard=activeEdit.mode==='edit'?cards.find(card=>card.instanceId===activeEdit.instanceId):undefined;
    const form=el('form','','blind-deck-editor');
    form.noValidate=true;
-   form.setAttribute('aria-label',activeEdit.mode==='add'?'Añadir carta al mazo':'Editar carta seleccionada');
+   form.setAttribute('aria-label',activeEdit.mode==='add'?(loc==='en'?'Add card to deck':'Añadir carta al mazo'):(loc==='en'?'Edit selected card':'Editar carta seleccionada'));
 
    const fields=el('div','','blind-deck-editor-fields');
-   const rank=selectControl('blind-deck-card-rank','Categoría',ranksHighFirst.map(r=>[r,r] as const),currentCard?.rank??'A');
-   const suit=selectControl('blind-deck-card-suit','Palo',suits.map(s=>[s.id,`${s.symbol} ${s.name}`] as const),currentCard?.suit??'S');
-   const enhancement=selectControl('blind-deck-card-enhancement','Mejora',enhancementChoices,currentCard?.enhancement??'none');
-   const edition=selectControl('blind-deck-card-edition','Edición',editionChoices,currentCard?.edition??'base');
-   const seal=selectControl('blind-deck-card-seal','Sello',sealChoices,currentCard?.seal??'none');
+   const rank=selectControl('blind-deck-card-rank',loc==='en'?'Rank':'Categoría',ranksHighFirst.map(r=>[r,r] as const),currentCard?.rank??'A');
+   const suit=selectControl('blind-deck-card-suit',loc==='en'?'Suit':'Palo',suits.map(s=>[s.id,`${s.symbol} ${suitDisplayName(s.id,loc)}`] as const),currentCard?.suit??'S');
+   const enhancement=selectControl('blind-deck-card-enhancement',t('shop.playingCardEnhancement'),enhancementChoices.map(([v])=>[v,enhancementChoiceLabel(v,loc)] as const),currentCard?.enhancement??'none');
+   const edition=selectControl('blind-deck-card-edition',t('shop.playingCardEdition'),editionChoices.map(([v])=>[v,editionDisplayName(v,loc)] as const),currentCard?.edition??'base');
+   const seal=selectControl('blind-deck-card-seal',loc==='en'?'Seal':'Sello',sealChoices.map(([v])=>[v,sealDisplayName(v,loc)] as const),currentCard?.seal??'none');
    for(const control of [rank,suit,enhancement,edition,seal]){
     control.select.disabled=!canEdit;
     fields.append(control.wrap);
    }
 
    const actions=el('div','','blind-deck-editor-actions');
-   const save=el('button',activeEdit.mode==='add'?'Añadir al mazo':'Guardar carta','blind-deck-btn blind-deck-save-btn');
+   const save=el('button',activeEdit.mode==='add'?(loc==='en'?'Add to deck':'Añadir al mazo'):(loc==='en'?'Save card':'Guardar carta'),'blind-deck-btn blind-deck-save-btn');
    save.type='submit';
    save.id='blind-deck-save';
    save.disabled=!canEdit||(activeEdit.mode==='add'&&cards.length>=200);
    actions.append(save);
 
    if(activeEdit.mode==='edit'&&currentCard){
-    const remove=el('button','Eliminar','blind-deck-btn blind-deck-remove-btn');
+    const remove=el('button',loc==='en'?'Delete':'Eliminar','blind-deck-btn blind-deck-remove-btn');
     remove.type='button';
     remove.id='blind-deck-remove';
     remove.disabled=!canEdit;
@@ -549,7 +551,7 @@ export function openBlindDeckDialog(options:BlindDeckDialogOptions|{selection:Bl
     actions.append(remove);
    }
 
-   const cancelEdit=el('button','Cancelar','blind-deck-btn blind-deck-cancel-btn');
+   const cancelEdit=el('button',t('common.cancel'),'blind-deck-btn blind-deck-cancel-btn');
    cancelEdit.type='button';
    cancelEdit.id='blind-deck-cancel-edit';
    cancelEdit.onclick=()=>{

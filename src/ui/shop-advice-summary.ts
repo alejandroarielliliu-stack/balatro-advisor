@@ -1,3 +1,5 @@
+import {t} from '../i18n/index.js';
+import {translateAdvisorText} from '../i18n/advisor-translate.js';
 import type {ActionCapability,ShopDecision} from '../advisor/decision.js';
 import type {ShopOption} from '../advisor/shop-context.js';
 import {QUICK_SHOP_POLICY} from '../advisor/quick-shop-policy.js';
@@ -16,16 +18,22 @@ export function comparedShopPurchase(decision:ShopDecision){
  const action=decision.actions.find(item=>item.optionId===preferred.offerId&&item.action.type==='buy');
  return action?.confirmation==='explicit_confirmation_required'?preferred:null;
 }
-const resourceLabels:Record<string,string>={handsPerRound:'manos/ronda',discardsPerRound:'descartes/ronda',handSize:'cartas en mano',jokerSlots:'espacios de comodines',interestCap:'tope de interés ($)'};
+const resourceLabel=(field:string)=>({
+ handsPerRound:t('shop.advice.res.handsPerRound'),
+ discardsPerRound:t('shop.advice.res.discardsPerRound'),
+ handSize:t('shop.advice.res.handSize'),
+ jokerSlots:t('shop.advice.res.jokerSlots'),
+ interestCap:t('shop.advice.res.interestCap'),
+}[field]??field);
 const name=(id:string)=>ALL_JOKER_FACTS[id]?.name??Object.values(ALL_JOKER_FACTS).find(j=>j.artId===id)?.name??id;
 
 function preparedBenefit(option:ShopOption):string|null {
  const own=option.findings?.find(f=>f.ruleId===QUICK_SHOP_POLICY.rules.additionalScoring)?.values?.ownMult;
- if(typeof own==='number')return `+${own} Mult propio; no es el cambio de puntuación total de la mano.`;
+ if(typeof own==='number')return t('shop.advice.ownMult',{mult:own});
  const resources=Object.entries(option.resourceChanges??{});
- if(resources.length)return 'Totales tras comprar: '+resources.map(([field,n])=>`${n} ${resourceLabels[field]??field}`).join(', ')+'.';
- if(option.fit?.readiness==='ready')return option.fit.signals.find(s=>s.id==='preparation')?.text??null;
- if(option.fit?.readiness==='potential')return 'Puede aportar su efecto si se cumplen las condiciones indicadas.';
+ if(resources.length)return t('shop.advice.totalsAfterBuy',{list:resources.map(([field,n])=>`${n} ${resourceLabel(field)}`).join(', ')});
+ if(option.fit?.readiness==='ready'){const txt=option.fit.signals.find(s=>s.id==='preparation')?.text;return txt?translateAdvisorText(txt):null;}
+ if(option.fit?.readiness==='potential')return t('shop.advice.potentialEffect');
  return null;
 }
 function sacrifice(option:ShopOption|undefined,capability:Capability|undefined):string|null {
@@ -34,15 +42,18 @@ function sacrifice(option:ShopOption|undefined,capability:Capability|undefined):
  // retained in choices, but never promoted to a validated replacement cost.
  const net=capability?.consequences?.money.delta;
  const netCost=net===null||net===undefined?option?.fit?.purchase.status==='legal'?option.fit.purchase.netCost:undefined:-net;
- if(netCost!==undefined)parts.push(`Coste neto $${netCost}${capability?.moneyAfter!==null&&capability?.moneyAfter!==undefined?`; quedan $${capability.moneyAfter}`:option?.fit?.purchase.moneyAfter!==undefined?`; quedan $${option.fit.purchase.moneyAfter}`:''}`);
+ if(netCost!==undefined){
+  const moneyAfter=capability?.moneyAfter??option?.fit?.purchase.moneyAfter;
+  parts.push(t('shop.advice.netCost',{cost:netCost})+(moneyAfter!==null&&moneyAfter!==undefined?t('shop.advice.moneyLeftSuffix',{money:moneyAfter}):''));
+ }
  const removed=capability?.consequences?.removed??[];
  for(const joker of removed){
-  const counters=Object.entries(joker.counters).map(([key,f])=>`${key}=${f.status==='known'?f.value:'desconocido'}`);
-  const effect=option?.findings?.some(f=>f.ruleId===QUICK_SHOP_POLICY.rules.generationLoss)?' y su generación futura si liberas huecos':' y su efecto';
-  parts.push(`pierdes ${name(joker.catalogId)}${counters.length?' ('+counters.join(', ')+')':''}${effect}; sus contadores no se heredan`);
+  const counters=Object.entries(joker.counters).map(([key,f])=>`${key}=${f.status==='known'?f.value:t('common.unknown').toLowerCase()}`);
+  const effect=option?.findings?.some(f=>f.ruleId===QUICK_SHOP_POLICY.rules.generationLoss)?t('shop.advice.loseGeneration'):t('shop.advice.loseEffect');
+  parts.push(t('shop.advice.loseJoker',{name:name(joker.catalogId),counters:counters.length?' ('+counters.join(', ')+')':'',effect}));
  }
  const interest=option?.economics?.interest;
- if(interest&&interest.change!==0)parts.push(`interés aislado $${interest.before} → $${interest.after}, solo si ganas y mantienes esos saldos hasta cobrar`);
+ if(interest&&interest.change!==0)parts.push(t('shop.advice.isolatedInterest',{before:interest.before,after:interest.after}));
  return parts.length?parts.join('; ')+'.':null;
 }
 
@@ -63,23 +74,23 @@ function pending(decision:ShopDecision,selected:ShopOption[],capabilities:Capabi
   return [...new Set(labels)].map(text=>selected.length>1?`${option.title}: ${text}`:text);
  });
  const withConditions=(message:string|null)=>[...new Set([...(message?[message]:[]),...conditions])].join(' ')||null;
- if(relevant.some(c=>c.status==='pending_evidence'))return withConditions('Modo estricto: faltan observaciones en partida de las reglas necesarias; la transacción no está habilitada.');
+ if(relevant.some(c=>c.status==='pending_evidence'))return withConditions(t('shop.advice.strictPending'));
  const illegal=relevant.find(c=>c.status==='illegal'||c.status==='invalid');
- if(illegal)return withConditions(illegal.errors.map(e=>e.message).join(' '));
+ if(illegal)return withConditions(illegal.errors.map(e=>translateAdvisorText(e.message)).join(' '));
  const unsupported=relevant.find(c=>c.status==='unsupported');
- if(unsupported)return withConditions('Fuera del cálculo compatible: '+unsupported.errors.map(e=>e.message).join(' '));
+ if(unsupported)return withConditions(t('shop.advice.unsupportedPrefix',{message:unsupported.errors.map(e=>translateAdvisorText(e.message)).join(' ')}));
  const missing=relevant.find(c=>c.status==='missing_data');
  if(missing){
   const option=decision.context.options.find(o=>o.id===missing.optionId);
-  if(option?.price===null)return withConditions(option.kind==='reroll'?`Indica el precio actual de ${option.title}.`:`Completa los efectos de ${option.title} para calcular su precio.`);
+  if(option?.price===null)return withConditions(option.kind==='reroll'?t('shop.advice.missingRerollPrice',{title:option.title}):t('shop.advice.missingEffects',{title:option.title}));
   const question=decision.questions.find(q=>q.operationIds.includes(missing.id));
-  return withConditions(question?.message??missing.errors.map(e=>e.message).join(' '));
+  return withConditions(translateAdvisorText(question?.message??missing.errors.map(e=>e.message).join(' ')));
  }
  const unknownOffer=decision.context.options.find(o=>o.kind!=='hold'&&o.kind!=='reroll'&&o.kind!=='pack'&&o.affordability!=='unaffordable'&&(o.kind==='other'||o.fit?.purchase.status==='unknown'||o.fit?.readiness==='unknown'||o.price===null));
  if(unknownOffer){
-  if(unknownOffer.price===null)return withConditions(`Falta el precio de ${unknownOffer.title}; podría cambiar la elección.`);
+  if(unknownOffer.price===null)return withConditions(t('shop.advice.missingOfferPrice',{title:unknownOffer.title}));
   const missingPreparation=unknownOffer.fit?.readiness==='unknown'?unknownOffer.fit.signals.find(s=>s.id==='preparation')?.text:null;
-  return withConditions(missingPreparation?`${unknownOffer.title}: ${missingPreparation}`:`${unknownOffer.title} tiene datos o efectos sin evaluar y podría cambiar la elección.`);
+  return withConditions(missingPreparation?`${unknownOffer.title}: ${translateAdvisorText(missingPreparation)}`:t('shop.advice.unevaluatedOffer',{title:unknownOffer.title}));
  }
  const questions=decision.questions.filter(q=>q.operationIds.some(id=>relevant.some(c=>c.id===id)||selected.some(o=>id==='fit:'+o.id)));
  if(questions.length)return withConditions(questions[0]!.message);
@@ -101,16 +112,16 @@ export function buildShopAdviceSummary(decision:ShopDecision):ShopAdviceSummary 
  const capabilities:Capability[]=[...decision.actions,...decision.voucherActions,...decision.packActions];
  let benefit:string|null=null,cost:string|null=null;
  if(recommendation.status!=='abstain'){
-  if(selected.length===1){const option=selected[0]!,comparison=decision.context.comparisons?.find(c=>c.preferredId===option.id);benefit=comparison?`Mult propio con este inventario: +${comparison.values.preferredMult} por $${comparison.values.preferredNetCost}, frente a +${comparison.values.otherMult} por $${comparison.values.otherNetCost}.`:preparedBenefit(option);cost=sacrifice(option,capabilities.find(c=>c.optionId===option.id));
-   if(option.kind==='reroll'&&option.price!==null&&option.moneyAfter!==null){cost=`Renovar cuesta $${option.price}. Te quedarían $${option.moneyAfter} para comprar.`;}
+  if(selected.length===1){const option=selected[0]!,comparison=decision.context.comparisons?.find(c=>c.preferredId===option.id);benefit=comparison?t('shop.advice.comparisonMult',{preferredMult:comparison.values.preferredMult,preferredCost:comparison.values.preferredNetCost,otherMult:comparison.values.otherMult,otherCost:comparison.values.otherNetCost}):preparedBenefit(option);cost=sacrifice(option,capabilities.find(c=>c.optionId===option.id));
+   if(option.kind==='reroll'&&option.price!==null&&option.moneyAfter!==null){cost=t('shop.advice.rerollCost',{price:option.price,money:option.moneyAfter});}
   }
-  else if(selected.length>1){benefit='Las compras ofrecen efectos distintos; el cálculo no demuestra una ganadora.';cost='Compara los saldos y lo que sustituye cada opción en sus detalles.';}
-  else if(choices.some(o=>o.id==='hold')){const hold=choices.find(o=>o.id==='hold')!;benefit=hold.moneyAfter===null?'Conservas tus comodines actuales.':`Conservas $${hold.moneyAfter} y tus comodines actuales.`;
+  else if(selected.length>1){benefit=t('shop.advice.multipleEffects');cost=t('shop.advice.compareDetails');}
+  else if(choices.some(o=>o.id==='hold')){const hold=choices.find(o=>o.id==='hold')!;benefit=hold.moneyAfter===null?t('shop.advice.keepJokers'):t('shop.advice.keepMoneyAndJokers',{money:hold.moneyAfter});
    const investment=decision.context.options.find(o=>o.findings?.some(f=>f.ruleId===QUICK_SHOP_POLICY.rules.futureInvestment));
-   if(investment)benefit+=` ${investment.title} deja $${investment.moneyAfter??'?'} y ese saldo no aprovecha el tope mayor; su utilidad exige preparar un saldo futuro.`;
+   if(investment)benefit+=t('shop.advice.futureInvestment',{title:investment.title,money:investment.moneyAfter??'?'});
   }
  }
  const provisional=capabilities.some(c=>c.status==='provisional');
- const scope=(decision.context.recommendation.scope==='evaluated-options'?'Comparación parcial · ':'')+(decision.scenarios===null?'Heurístico · supervivencia sin evaluar':'Heurístico · consulta los resultados de los planes fijos; no predicen la partida')+(provisional?' · reglas provisionales':'');
- return {title:recommendation.title,status:recommendation.status,benefit,sacrifice:cost,pending:pending(decision,selected,capabilities),scope,choices,planReason:recommendation.planReason??null};
+ const scope=(decision.context.recommendation.scope==='evaluated-options'?t('shop.advice.partialScope'):'')+t(decision.scenarios===null?'shop.advice.heuristicNoSurvival':'shop.advice.heuristicScenarios')+(provisional?t('shop.advice.provisionalRules'):'');
+ return {title:translateAdvisorText(recommendation.title),status:recommendation.status,benefit,sacrifice:cost,pending:pending(decision,selected,capabilities),scope,choices,planReason:recommendation.planReason?translateAdvisorText(recommendation.planReason):null};
 }

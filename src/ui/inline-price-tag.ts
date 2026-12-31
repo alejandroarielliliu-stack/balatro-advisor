@@ -1,3 +1,4 @@
+import {t} from '../i18n/index.js';
 export interface DirectPriceTagOptions {
  price: number | null;
  prefix?: string;
@@ -28,8 +29,8 @@ export function createDirectPriceTag(options: DirectPriceTagOptions): HTMLElemen
 
  tag.setAttribute('role', 'button');
  tag.tabIndex = 0;
- tag.setAttribute('aria-label', `${options.ariaLabel} (${formatText(options.price)}). Pulsa para editar.`);
- tag.title = 'Pulsa para editar el precio';
+ tag.setAttribute('aria-label', t('common.editPriceAria', {label: options.ariaLabel, price: formatText(options.price)}));
+ tag.title = t('common.editPriceTitle');
 
  let editing = false;
  let committing = false;
@@ -65,14 +66,14 @@ export function createDirectPriceTag(options: DirectPriceTagOptions): HTMLElemen
    const raw = input.value.trim();
    if (input.validity.badInput || raw === '') {
     input.setAttribute('aria-invalid', 'true');
-    options.onError?.('Introduce un precio en dólares enteros ($0 o más).');
+    options.onError?.(t('common.editPriceError'));
     input.focus({preventScroll: true});
     return;
    }
    const parsed = Number(raw);
    if (!Number.isSafeInteger(parsed) || parsed < 0) {
     input.setAttribute('aria-invalid', 'true');
-    options.onError?.('Introduce un precio en dólares enteros ($0 o más).');
+    options.onError?.(t('common.editPriceError'));
     input.focus({preventScroll: true});
     return;
    }

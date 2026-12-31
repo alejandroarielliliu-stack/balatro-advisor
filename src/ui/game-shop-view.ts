@@ -1,3 +1,6 @@
+import {getLocale,onLocaleChange,t} from '../i18n/index.js';
+import {translateAdvisorText} from '../i18n/advisor-translate.js';
+import {boosterDisplayName,voucherDisplayDescription,voucherDisplayName} from '../i18n/entities.js';
 import type {Fact,GameState} from '../state/model.js';
 import type {ShopSnapshot} from '../advisor/shop-context.js';
 import {recordedShopSnapshot} from '../advisor/shop-context.js';
@@ -54,13 +57,13 @@ interface GameShopOptions {
 
 /** A view of manually observed offers. Rendering and opening an editor never acquire them. */
 export function mountGameShop(stage:HTMLElement,options:GameShopOptions){
- const section=el('section','','game-shop');section.id='game-shop';section.hidden=true;section.setAttribute('aria-label','Tienda');
- const controls=el('div','','game-shop-controls'),next=el('button','Siguiente\nronda','game-shop-next'),reroll=el('button','','game-shop-reroll');
+ const section=el('section','','game-shop');section.id='game-shop';section.hidden=true;section.setAttribute('aria-label',t('shop.aria'));
+ const controls=el('div','','game-shop-controls'),next=el('button',t('shop.nextRound'),'game-shop-next'),reroll=el('button','','game-shop-reroll');
  next.id='game-shop-next';next.type='button';reroll.id='game-shop-reroll';reroll.type='button';
- const rerollLabel=el('span','Renovar'),rerollPrice=el('b','$—');reroll.append(rerollLabel,rerollPrice);controls.append(next,reroll);
- const cards=el('div','','game-shop-card-well'),cardShelf=el('div','','game-shop-shelf');cards.append(cardShelf);cards.setAttribute('aria-label','Cartas de venta directa');
- const voucher=el('div','','game-shop-voucher-well'),voucherCaption=el('span','VALE','game-shop-voucher-caption'),voucherShelf=el('div','','game-shop-shelf');voucher.append(voucherCaption,voucherShelf);voucher.setAttribute('aria-label','Vales de la tienda');
- const packs=el('div','','game-shop-pack-well'),packShelf=el('div','','game-shop-shelf');packs.append(packShelf);packs.setAttribute('aria-label','Sobres de la tienda');
+ const rerollLabel=el('span',t('shop.reroll')),rerollPrice=el('b','$—');reroll.append(rerollLabel,rerollPrice);controls.append(next,reroll);
+ const cards=el('div','','game-shop-card-well'),cardShelf=el('div','','game-shop-shelf');cards.append(cardShelf);cards.setAttribute('aria-label',t('shop.directCardsAria'));
+ const voucher=el('div','','game-shop-voucher-well'),voucherCaption=el('span',t('shop.voucherCaption'),'game-shop-voucher-caption'),voucherShelf=el('div','','game-shop-shelf');voucher.append(voucherCaption,voucherShelf);voucher.setAttribute('aria-label',t('shop.vouchersAria'));
+ const packs=el('div','','game-shop-pack-well'),packShelf=el('div','','game-shop-shelf');packs.append(packShelf);packs.setAttribute('aria-label',t('shop.packsAria'));
  const error=el('p','','game-shop-error');error.id='game-shop-error';error.setAttribute('role','alert');
  section.append(controls,cards,voucher,packs,error);stage.append(section);
  let state:GameState|null=null,snapshot:ShopSnapshot={id:crypto.randomUUID(),jokers:[],vouchers:[],packs:[],rerollCost:null},writable=false,rendered='';
@@ -81,22 +84,22 @@ export function mountGameShop(stage:HTMLElement,options:GameShopOptions){
   const actions=el('div','','game-shop-extra-actions game-shop-direct-actions');
   actions.id='game-shop-extra-actions';
   actions.setAttribute('role','group');
-  actions.setAttribute('aria-label','Acciones de '+offer.name);
+  actions.setAttribute('aria-label',t('shop.actionsOf',{name:offer.name}));
 
   if(offer.card){
    const preview=writable?probeWithCustomOfferPrice(initial,'playing_card',offer.offerId,s=>applyShopPlayingCard(s,{type:'buy_playing_card',offerId:offer.offerId},mutation)):null;
-   const unavailable=!preview?'Esta tienda está en modo lectura.':preview.ok?null:preview.errors[0]?.message??'No se puede comprar este naipe.';
-   const buy=el('button','Comprar','game-shop-extra-buy');
+   const unavailable=!preview?t('shop.readOnly'):preview.ok?null:preview.errors[0]?.message??t('shop.buyPlayingCardError');
+   const buy=el('button',t('common.buy'),'game-shop-extra-buy');
    buy.id='game-shop-playing-buy';buy.type='button';buy.disabled=!!unavailable;
-   buy.title=unavailable??`Comprar ${offer.name}`;
+   buy.title=unavailable??`${t('common.buy')} ${offer.name}`;
    buy.onclick=()=>fail(options.confirmPlayingCard(offer.offerId,binding));
    const swap=el('button','⇄','game-shop-extra-tool');
    swap.id='game-shop-playing-edit';swap.type='button';swap.disabled=!writable;
-   swap.title='Cambiar naipe';swap.setAttribute('aria-label','Cambiar naipe');
+   swap.title=t('shop.changeCard');swap.setAttribute('aria-label',t('shop.changeCard'));
    swap.onclick=()=>{closeExtraOffer();editPlayingCard(initial,trigger,offer.offerId,offer);};
    const remove=el('button','×','game-shop-extra-tool is-remove');
    remove.id='game-shop-playing-remove';remove.type='button';remove.disabled=!writable;
-   remove.title='Quitar oferta';remove.setAttribute('aria-label','Quitar oferta');
+   remove.title=t('shop.removeOffer');remove.setAttribute('aria-label',t('shop.removeOffer'));
    remove.onclick=()=>{
     const changed=structuredClone(snapshot);
     changed.others=changed.others?.filter(item=>item.offerId!==offer.offerId)??[];
@@ -108,12 +111,12 @@ export function mountGameShop(stage:HTMLElement,options:GameShopOptions){
    const buyProbe=writable?probeWithCustomOfferPrice(initial,'consumable',offer.offerId,s=>applyShopConsumableAction(s,{type:'buy_consumable',offerId:offer.offerId},mutation)):null;
    const useProbe=writable?probeWithCustomOfferPrice(initial,'consumable',offer.offerId,s=>applyShopConsumableAction(s,{type:'buy_use_consumable',offerId:offer.offerId},mutation)):null;
    const canBuyAndUse=Boolean(useProbe&&(useProbe.ok||!useProbe.errors.some(err=>err.code==='unsupported_consumable'||err.code==='unsupported_action'||err.code==='wrong_phase')));
-   const buyUnavailable=!buyProbe?'Esta tienda está en modo lectura.':buyProbe.ok?null:buyProbe.errors[0]?.message??'No se puede comprar.';
-   const useUnavailable=!useProbe?'Esta tienda está en modo lectura.':useProbe.ok?null:useProbe.errors[0]?.message??'No se puede comprar y usar.';
+   const buyUnavailable=!buyProbe?t('shop.readOnly'):buyProbe.ok?null:buyProbe.errors[0]?.message??t('shop.buyPlayingCardError');
+   const useUnavailable=!useProbe?t('shop.readOnly'):useProbe.ok?null:useProbe.errors[0]?.message??t('shop.buyPlayingCardError');
 
-   const buy=el('button','Comprar','game-shop-extra-buy');
+   const buy=el('button',t('common.buy'),'game-shop-extra-buy');
    buy.id='game-shop-consumable-store';buy.type='button';buy.disabled=!!buyUnavailable;
-   buy.title=buyUnavailable??`Comprar y guardar ${offer.name}`;
+   buy.title=buyUnavailable??t('shop.buyAndStore',{name:offer.name});
    buy.setAttribute('aria-label',buy.title);
    buy.onclick=()=>{
     const problem=options.confirmConsumable(offer.offerId,false,binding);
@@ -123,9 +126,9 @@ export function mountGameShop(stage:HTMLElement,options:GameShopOptions){
    actions.append(buy);
 
    if(canBuyAndUse){
-    const buyUse=el('button','Comprar y usar','game-shop-extra-buy is-use');
+    const buyUse=el('button',t('shop.buyAndUse'),'game-shop-extra-buy is-use');
     buyUse.id='game-shop-consumable-use';buyUse.type='button';buyUse.disabled=!!useUnavailable;
-    buyUse.title=useUnavailable??`Comprar y usar ${offer.name}`;
+    buyUse.title=useUnavailable??t('shop.buyAndUseAria',{name:offer.name});
     buyUse.setAttribute('aria-label',buyUse.title);
     buyUse.onclick=()=>{
      const problem=options.confirmConsumable(offer.offerId,true,binding);
@@ -137,7 +140,7 @@ export function mountGameShop(stage:HTMLElement,options:GameShopOptions){
 
    const remove=el('button','×','game-shop-extra-tool is-remove');
    remove.id='game-shop-consumable-remove';remove.type='button';remove.disabled=!writable;
-   remove.title='Quitar oferta';remove.setAttribute('aria-label','Quitar oferta');
+   remove.title=t('shop.removeOffer');remove.setAttribute('aria-label',t('shop.removeOffer'));
    remove.onclick=()=>{
     const changed=structuredClone(snapshot);
     changed.others=changed.others?.filter(item=>item.offerId!==offer.offerId)??[];
@@ -214,10 +217,12 @@ export function mountGameShop(stage:HTMLElement,options:GameShopOptions){
    button.removeAttribute('aria-description');
    if(selected&&recommendation){
     button.dataset.offerPreference='compared';
-    button.setAttribute('aria-description',(recommendation.kind==='pack'?'Sobre gratis recomendado. ':'Compra recomendada. ')+recommendation.reason);
+    const prefix=recommendation.kind==='pack'?(getLocale()==='en'?'Recommended free pack. ':'Sobre gratis recomendado. '):(getLocale()==='en'?'Recommended purchase. ':'Compra recomendada. ');
+    button.setAttribute('aria-description',prefix+translateAdvisorText(recommendation.reason));
    }else if(conditional&&recommendation){
     button.dataset.offerPreference='conditional';
-    button.setAttribute('aria-description',(recommendation.kind==='pack'?'Sobre sugerido. ':'Mejor compra evaluada. ')+recommendation.reason);
+    const prefix=recommendation.kind==='pack'?(getLocale()==='en'?'Suggested pack. ':'Sobre sugerido. '):(getLocale()==='en'?'Best evaluated purchase. ':'Mejor compra evaluada. ');
+    button.setAttribute('aria-description',prefix+translateAdvisorText(recommendation.reason));
    }
   }
   const manual=allowManualFallback&&advice?.choices.length===1&&advice.status==='conditional'?advice.choices[0]?.id:null;
@@ -318,23 +323,23 @@ export function mountGameShop(stage:HTMLElement,options:GameShopOptions){
   const preview=writable?(kind==='voucher'
    ?probeWithCustomOfferPrice(state,'voucher',offerId,s=>applyVoucherPurchase(s,{type:'buy_voucher',offerId},mutation))
    :probeWithCustomOfferPrice(state,'pack',offerId,s=>applyPackAction(s,{type:'buy_pack',offerId},mutation))):null;
-  const unavailable=!preview?'Esta tienda está en modo lectura.':preview.ok?null:preview.errors[0]?.message??'La acción no está disponible.';
+  const unavailable=!preview?t('shop.readOnly'):preview.ok?null:preview.errors[0]?.message??(getLocale()==='en'?'Action unavailable.':'La acción no está disponible.');
   const actions=el('div','','game-shop-extra-actions');
   actions.id='game-shop-extra-actions';
-  const buy=el('button',kind==='voucher'?'Canjear':'Abrir','game-shop-extra-buy');
+  const buy=el('button',kind==='voucher'?(getLocale()==='en'?'Redeem':'Canjear'):t('common.open'),'game-shop-extra-buy');
   buy.id='game-shop-buy';buy.type='button';buy.disabled=!!unavailable;
-  const name=trigger.dataset.offerName??(kind==='voucher'?'vale':'sobre');
-  actions.setAttribute('role','group');actions.setAttribute('aria-label','Acciones de '+name);
+  const name=trigger.dataset.offerName??t(`shop.empty.${kind}` as Parameters<typeof t>[0]);
+  actions.setAttribute('role','group');actions.setAttribute('aria-label',t('shop.actionsOf',{name}));
   buy.setAttribute('aria-label',buy.textContent+' '+name+(unavailable?'. '+unavailable:''));
   if(unavailable){actions.title=unavailable;actions.setAttribute('aria-description',unavailable);}
-  if(kind==='pack')buy.title='Registra que ya abriste este sobre en Balatro';
+  if(kind==='pack')buy.title=getLocale()==='en'?'Record that you opened this pack in Balatro':'Registra que ya abriste este sobre en Balatro';
   buy.onclick=()=>fail(kind==='pack'?options.openPack(offerId,binding):options.confirm(kind,offerId,binding));
   const tool=(text:string,label:string,id:string,action:()=>void)=>{
    const button=el('button',text,'game-shop-extra-tool');button.type='button';button.id=id;button.disabled=!writable;
    button.title=label;button.setAttribute('aria-label',label);button.onclick=action;return button;
   };
-  const change=tool('⇄','Cambiar oferta','game-shop-change',()=>openExtraCatalog(kind,offer,trigger));
-  const remove=tool('×','Quitar oferta','game-shop-remove',()=>{
+  const change=tool('⇄',getLocale()==='en'?'Change offer':'Cambiar oferta','game-shop-change',()=>openExtraCatalog(kind,offer,trigger));
+  const remove=tool('×',t('shop.removeOffer'),'game-shop-remove',()=>{
    const changed=structuredClone(snapshot);
    if(kind==='voucher')changed.vouchers=changed.vouchers.filter(item=>item.offerId!==offerId);
    else changed.packs=changed.packs.filter(item=>item.offerId!==offerId);
@@ -366,12 +371,12 @@ export function mountGameShop(stage:HTMLElement,options:GameShopOptions){
  });
  const tile=(kind:Kind,offer?:JokerOffer|VoucherOffer|PackOffer,isBonusTagVoucher=false)=>{
   const button=el('button','','game-shop-offer');button.type='button';button.dataset.gameShopKind=kind;button.dataset.gameShopEmpty=String(!offer);
-  if(!offer){const label=kind==='joker'?'Carta':kind==='voucher'?'Vale':'Sobre';button.classList.add('game-shop-empty');button.append(el('span','＋'),el('small',label));button.setAttribute('aria-label','Registrar '+label.toLowerCase()+' de la tienda');button.disabled=!writable;}
+  if(!offer){const label=t(`shop.empty.${kind}` as Parameters<typeof t>[0]);button.classList.add('game-shop-empty');button.append(el('span','＋'),el('small',label));button.setAttribute('aria-label',t('shop.emptyAria',{label:label.toLowerCase()}));button.disabled=!writable;}
   else {
    button.dataset.gameShopOffer=offer.offerId;let name='',art:HTMLElement;
    if(kind==='joker'){const joker=offer as JokerOffer,definition=ALL_JOKER_FACTS[joker.catalogId];name=definition?.name??joker.catalogId;art=definition?jokerArt(engineArt[joker.catalogId]!,name):el('span','?','game-shop-unknown-art');}
-   else if(kind==='voucher'){const item=offer as VoucherOffer,definition=VOUCHER_CATALOG.find(entry=>entry.id===item.catalogId);name=definition?.name??item.catalogId;if(definition)button.dataset.offerDescription=definition.description;art=el('span','','voucher-art '+item.catalogId);art.setAttribute('role','img');art.setAttribute('aria-label',name);}
-   else {const pack=offer as PackOffer;name=BOOSTER_CATALOG.find(entry=>entry.family===pack.family&&entry.size===pack.size)?.name??'Sobre';art=el('span','','booster-art pack-'+pack.family+'-'+pack.size);art.setAttribute('role','img');art.setAttribute('aria-label',name);}
+   else if(kind==='voucher'){const item=offer as VoucherOffer,definition=VOUCHER_CATALOG.find(entry=>entry.id===item.catalogId);name=definition?voucherDisplayName(item.catalogId):item.catalogId;if(definition)button.dataset.offerDescription=voucherDisplayDescription(item.catalogId);art=el('span','','voucher-art '+item.catalogId);art.setAttribute('role','img');art.setAttribute('aria-label',name);}
+   else {const pack=offer as PackOffer;name=boosterDisplayName(pack.family,pack.size);art=el('span','','booster-art pack-'+pack.family+'-'+pack.size);art.setAttribute('role','img');art.setAttribute('aria-label',name);}
    const portrait=el('span','','game-shop-offer-art');
    if(kind==='joker'){portrait.classList.add('shop-joker-art');portrait.dataset.jokerEdition=(offer as JokerOffer).edition;}
    portrait.append(art);
@@ -380,11 +385,11 @@ export function mountGameShop(stage:HTMLElement,options:GameShopOptions){
     price:offer.price,
     className:'game-shop-price-tag',
     editable:writable,
-    ariaLabel:`Precio de ${name}`,
-    onCommit:newPrice=>state?options.updatePrice(kind,offer.offerId,newPrice,{runId:state.runId,revision:state.revision}):'No hay tienda activa.',
+    ariaLabel:t('shop.priceOf',{name}),
+    onCommit:newPrice=>state?options.updatePrice(kind,offer.offerId,newPrice,{runId:state.runId,revision:state.revision}):t('shop.noActiveShop'),
     onError:fail,
    });
-   button.append(price,portrait);button.setAttribute('aria-label',`${name} · ${offer.price===null?'precio desconocido':'$'+offer.price}`);
+   button.append(price,portrait);button.setAttribute('aria-label',`${name} · ${offer.price===null?t('common.priceUnknown'):'$'+offer.price}`);
    button.dataset.offerName=name;
   }
   if(kind==='joker'){
@@ -410,11 +415,11 @@ export function mountGameShop(stage:HTMLElement,options:GameShopOptions){
   state=current;writable=canWrite&&current.phase==='shop';next.disabled=!writable;reroll.disabled=!writable;
   section.querySelectorAll<HTMLButtonElement>('[data-game-shop-empty="true"]').forEach(button=>button.disabled=!writable);
   syncCatalogControls();
-  const plan=currentShopPlan(current),token=JSON.stringify([current,writable,dirty,plan]);if(token===rendered)return;
+  const plan=currentShopPlan(current),token=JSON.stringify([getLocale(),current,writable,dirty,plan]);if(token===rendered)return;
   cancelAdvice();rendered=token;snapshot=readSnapshot(current);
   const result=!dirty&&plan?inspectShopDecision(current,snapshot,{shopPlan:plan}):null;
   advice=result?.ok?buildShopAdviceSummary(result.value):null;
-  error.textContent='';rerollPrice.textContent=snapshot.rerollCost===null?'$—':'$'+snapshot.rerollCost;reroll.title=snapshot.rerollCost===null?'Registra la renovación con el saldo que ves en Balatro.':`Registrar renovación · $${snapshot.rerollCost}`;
+  error.textContent='';rerollPrice.textContent=snapshot.rerollCost===null?'$—':'$'+snapshot.rerollCost;reroll.title=snapshot.rerollCost===null?t('shop.rerollTitleUnknown'):t('shop.rerollTitle',{price:snapshot.rerollCost});
   const selected=cardShelf.querySelector<HTMLElement>('.game-shop-joker.is-selected'),selectedId=selected?.dataset.jokerOffer;
   if(selected&&!snapshot.jokers.some(offer=>offer.offerId===selectedId))(selected.querySelector('dialog') as HTMLDialogElement|null)?.close();
   cardShelf.replaceChildren();voucherShelf.replaceChildren();packShelf.replaceChildren();
@@ -432,24 +437,25 @@ export function mountGameShop(stage:HTMLElement,options:GameShopOptions){
    const button=el('button','','game-shop-offer');button.type='button';
    button.dataset.gameShopOffer=offer.offerId;button.dataset.gameShopKind=kind;button.dataset.gameShopEmpty='false';
    const priceText=offer.price===null?'$?':'$'+offer.price;
-   button.dataset.offerName=offer.name;
+   const name=offer.card?offer.name:offer.catalogId?consumableLabel(offer.catalogId):offer.name;
+   button.dataset.offerName=name;
    const portrait=el('span','','game-shop-offer-art'),entry=offer.catalogId?consumableArt.get(offer.catalogId):undefined;
    if(offer.card){
     const face=createBalatroDeckCard(offer.card);
     portrait.classList.add('balatro-deck-card','game-shop-playing-art');portrait.dataset.edition=offer.card.edition;
     portrait.append(...Array.from(face.children));
-   }else if(entry){portrait.classList.add('game-shop-direct-art');portrait.append(collectionArt(entry));button.dataset.offerDescription=entry.description;}
-   else portrait.append(el('span',offer.name,'game-shop-unknown-art'));
+   }else if(entry){portrait.classList.add('game-shop-direct-art');portrait.append(collectionArt(entry,name));button.dataset.offerDescription=getLocale()==='en'?entry.descriptionEn:entry.description;}
+   else portrait.append(el('span',name,'game-shop-unknown-art'));
    const priceTag=createDirectPriceTag({
     price:offer.price,
     className:'game-shop-price-tag',
     editable:writable,
-    ariaLabel:`Precio de ${offer.name}`,
-    onCommit:newPrice=>state?options.updatePrice(kind,offer.offerId,newPrice,{runId:state.runId,revision:state.revision}):'No hay tienda activa.',
+    ariaLabel:t('shop.priceOf',{name}),
+    onCommit:newPrice=>state?options.updatePrice(kind,offer.offerId,newPrice,{runId:state.runId,revision:state.revision}):t('shop.noActiveShop'),
     onError:fail,
    });
    button.append(priceTag,portrait);
-   button.setAttribute('aria-label',offer.name+' · '+priceText);
+   button.setAttribute('aria-label',name+' · '+priceText);
    button.setAttribute('aria-expanded','false');
    if(!offer.card&&offer.catalogId){
     attachHoverFocusTooltip(button,()=>buildConsumableTooltipSpec(offer.catalogId!,state,offer.edition));
@@ -468,7 +474,17 @@ export function mountGameShop(stage:HTMLElement,options:GameShopOptions){
   for(let i=snapshot.vouchers.length;i<totalVoucherSlots;i++)voucherShelf.append(tile('voucher',undefined,i>=1));
   for(const offer of snapshot.packs)packShelf.append(tile('pack',offer));for(let i=snapshot.packs.length;i<2;i++)packShelf.append(tile('pack'));
   const voucherAnte=shopVoucherAnte(current);
-  voucherCaption.textContent=(voucherAnte?'ANTE '+voucherAnte+' · ':'')+'VALE';
+  voucherCaption.textContent=voucherAnte?t('shop.voucherCaptionAnte',{ante:voucherAnte}):t('shop.voucherCaption');
  }
+ onLocaleChange(()=>{
+  section.setAttribute('aria-label',t('shop.aria'));
+  next.textContent=t('shop.nextRound');
+  rerollLabel.textContent=t('shop.reroll');
+  cards.setAttribute('aria-label',t('shop.directCardsAria'));
+  voucher.setAttribute('aria-label',t('shop.vouchersAria'));
+  packs.setAttribute('aria-label',t('shop.packsAria'));
+  rendered='';
+  if(state)refresh(state,writable,false);
+ });
  return {refresh,cancelAdvice,paintAdvice,closeExtraOffer,focus:()=>next.focus({preventScroll:true}),advice:()=>advice};
 }

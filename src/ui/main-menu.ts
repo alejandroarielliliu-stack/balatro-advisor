@@ -1,3 +1,5 @@
+import {applyDomTranslations,getLocale,onLocaleChange,setLocale,t} from '../i18n/index.js';
+import type {Locale} from '../i18n/index.js';
 import {mountMenuBackground} from './menu-background.js';
 import {mountRunSetup} from './run-setup.js';
 import type {RunStartBridge} from './run-start-bridge.js';
@@ -20,17 +22,28 @@ export function mountMainMenu(bridge:RunStartBridge){
  const setup=mountRunSetup(host,bridge);
  const apply=()=>{
   const enabled=motion==='on'||motion==='system'&&!media.matches;
+  const activeLocale=getLocale();
   host.dataset.motion=enabled?'on':'off';
   host.dataset.motionPreference=motion;
   background.setMotion(enabled);
   dialog.querySelectorAll<HTMLInputElement>('input[name="menu-motion"]').forEach(input=>input.checked=input.value===motion);
+  dialog.querySelectorAll<HTMLInputElement>('input[name="menu-language"]').forEach(input=>input.checked=input.value===activeLocale);
+  applyDomTranslations();
  };
  media.addEventListener('change',apply);
  dialog.querySelectorAll<HTMLInputElement>('input[name="menu-motion"]').forEach(input=>input.addEventListener('change',()=>{
   motion=motionValue(input.value);status.textContent='';
-  try{localStorage.setItem(MOTION_KEY,motion);}catch{status.textContent='Se aplicó el cambio, pero no se pudo recordar.';}
+  try{localStorage.setItem(MOTION_KEY,motion);}catch{status.textContent=t('settings.storageError');}
   apply();
  }));
+ dialog.querySelectorAll<HTMLInputElement>('input[name="menu-language"]').forEach(input=>input.addEventListener('change',()=>{
+  if(!input.checked)return;
+  const next=(input.value==='en'?'en':'es') as Locale;
+  const problem=setLocale(next);
+  status.textContent=problem??'';
+  apply();
+ }));
+ onLocaleChange(apply);
  window.addEventListener('storage',event=>{
   if(event.key===MOTION_KEY||event.key===null){motion=motionValue(event.newValue);apply();}
  });

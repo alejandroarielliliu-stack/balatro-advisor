@@ -1,3 +1,6 @@
+import {formatNumber,getLocale,onLocaleChange,t} from '../i18n/index.js';
+import {translateAdvisorText} from '../i18n/advisor-translate.js';
+import {blindKindDisplayName,bossDisplayName,handShortDisplayName} from '../i18n/entities.js';
 import type {Fact,GameState,JokerInstance} from '../state/model.js';
 import {observationCounterSpecs} from '../state/observations.js';
 import {observedHandBases} from '../state/observed-details.js';
@@ -27,24 +30,10 @@ const STANDARD_HANDS:ReadonlyArray<HandId>=[
  'high_card',
 ];
 const SECRET_HANDS:ReadonlyArray<HandId>=['flush_five','flush_house','five_kind'];
-const HAND_SHORT_LABELS:Readonly<Record<HandId,string>>={
- flush_five:'Cinco de color',
- flush_house:'Full de color',
- five_kind:'Cinco iguales',
- straight_flush:'Escalera color',
- four_kind:'Póker',
- full_house:'Full',
- flush:'Color',
- straight:'Escalera',
- three_kind:'Trío',
- two_pair:'Doble pareja',
- pair:'Pareja',
- high_card:'Carta alta',
-};
 
 function formatDollars(amount:number|null):{text:string;label:string;tone:'gold'|'muted'|'negative'}{
- if(amount===null)return {text:'$—',label:'desconocido',tone:'muted'};
- if(amount<0)return {text:`−$${Math.abs(amount)}`,label:`menos $${Math.abs(amount)}`,tone:'negative'};
+ if(amount===null)return {text:'$—',label:t('cashout.moneyUnknown'),tone:'muted'};
+ if(amount<0)return {text:`−$${Math.abs(amount)}`,label:t('cashout.moneyMinus',{amount:Math.abs(amount)}),tone:'negative'};
  if(amount===0)return {text:'$0',label:'$0',tone:'muted'};
  if(amount<=8)return {text:'$'.repeat(amount),label:`$${amount}`,tone:'gold'};
  return {text:`$${amount}`,label:`$${amount}`,tone:'gold'};
@@ -74,10 +63,10 @@ interface CashoutOptions {
 
 /** Balatro-style end-of-round receipt + T06 variable jokers + T07 compact quick hand-played log. */
 export function mountRoundCashout(host:HTMLElement,options:CashoutOptions){
- const section=el('section','','round-cashout');section.id='round-cashout';section.hidden=true;section.setAttribute('aria-label','Cobro de la ronda');
+ const section=el('section','','round-cashout');section.id='round-cashout';section.hidden=true;section.setAttribute('aria-label',t('cashout.aria'));
  const form=el('form','','round-cashout-form');form.noValidate=true;
 
- const header=el('div','','round-cashout-header'),submit=el('button','Cobrar','round-cashout-submit');
+ const header=el('div','','round-cashout-header'),submit=el('button',t('cashout.submit'),'round-cashout-submit');
  submit.id='round-cashout-submit';submit.type='submit';header.append(submit);
 
  const receipt=el('div','','round-cashout-receipt');receipt.id='round-cashout-receipt';
@@ -91,8 +80,8 @@ export function mountRoundCashout(host:HTMLElement,options:CashoutOptions){
  const handsRow=el('div','','round-cashout-row is-input');handsRow.id='round-cashout-hands-row';
  const handsInput=el('input','','round-cashout-count is-hands');
  handsInput.id='round-cashout-hands';handsInput.name='handsRemaining';handsInput.type='number';handsInput.inputMode='numeric';handsInput.min='0';handsInput.step='1';handsInput.placeholder='—';
- handsInput.setAttribute('aria-label','Manos restantes al terminar la ronda');
- const handsLabel=el('label','Manos restantes ($1 c/u)','round-cashout-row-label');handsLabel.htmlFor='round-cashout-hands';
+ handsInput.setAttribute('aria-label',t('cashout.handsAria'));
+ const handsLabel=el('label',t('cashout.handsLabel'),'round-cashout-row-label');handsLabel.htmlFor='round-cashout-hands';
  const handsPay=el('span','','round-cashout-row-pay');handsPay.id='round-cashout-hands-pay';
  handsRow.append(handsInput,handsLabel,handsPay);
 
@@ -100,8 +89,8 @@ export function mountRoundCashout(host:HTMLElement,options:CashoutOptions){
  const discardsRow=el('div','','round-cashout-row is-input');discardsRow.id='round-cashout-discards-row';discardsRow.hidden=true;
  const discardsInput=el('input','','round-cashout-count is-discards');
  discardsInput.id='round-cashout-discards';discardsInput.name='discardsRemaining';discardsInput.type='number';discardsInput.inputMode='numeric';discardsInput.min='0';discardsInput.step='1';discardsInput.placeholder='—';
- discardsInput.setAttribute('aria-label','Descartes restantes al terminar la ronda');
- const discardsLabel=el('label','Descartes restantes ($1 c/u)','round-cashout-row-label');discardsLabel.htmlFor='round-cashout-discards';
+ discardsInput.setAttribute('aria-label',t('cashout.discardsAria'));
+ const discardsLabel=el('label',t('cashout.discardsLabel'),'round-cashout-row-label');discardsLabel.htmlFor='round-cashout-discards';
  const discardsPay=el('span','','round-cashout-row-pay');discardsPay.id='round-cashout-discards-pay';
  discardsRow.append(discardsInput,discardsLabel,discardsPay);
 
@@ -111,12 +100,12 @@ export function mountRoundCashout(host:HTMLElement,options:CashoutOptions){
  // Optional / fallback manual Cash Out total row.
  const manualRow=el('div','','round-cashout-manual');manualRow.id='round-cashout-manual';manualRow.hidden=true;
  const manualLabel=el('label','','round-cashout-manual-label');manualLabel.htmlFor='round-cashout-amount';
- const manualTitle=el('span','Total Cash Out','round-cashout-manual-title');
+ const manualTitle=el('span',t('cashout.manualTitle'),'round-cashout-manual-title');
  const manualField=el('span','','round-cashout-manual-value');manualField.append(el('span','$'));
  const amount=el('input','','round-cashout-amount');
  amount.id='round-cashout-amount';amount.name='amount';amount.type='number';amount.inputMode='numeric';amount.min='0';amount.step='1';amount.placeholder='—';
- amount.setAttribute('aria-label','Total de Cash Out manual ($)');
- amount.title='Introduce el total de Cash Out que muestra Balatro.';
+ amount.setAttribute('aria-label',t('cashout.manualAria'));
+ amount.title=t('cashout.manualTitleHint');
  manualField.append(amount);manualLabel.append(manualTitle,manualField);
  const manualNote=el('p','','round-cashout-manual-note');manualNote.id='round-cashout-manual-note';manualNote.hidden=true;
  manualRow.append(manualLabel,manualNote);
@@ -124,19 +113,19 @@ export function mountRoundCashout(host:HTMLElement,options:CashoutOptions){
  rowsHost.append(handsRow,discardsRow,autoLines,manualRow);
  receipt.append(summary,divider,rowsHost);
 
- // T06: Single grouped "Comodines variables" section (hidden and empty when none exist).
+ // T06: Single grouped variable jokers section (hidden and empty when none exist).
  const body=el('section','','round-cashout-changes');body.id='round-cashout-jokers';body.hidden=true;body.dataset.empty='true';
  body.setAttribute('aria-labelledby','round-cashout-variables-title');
- const variablesTitle=el('h3','Comodines variables','round-cashout-variables-title');variablesTitle.id='round-cashout-variables-title';
+ const variablesTitle=el('h3',t('cashout.jokersUpdatedTitle'),'round-cashout-variables-title');variablesTitle.id='round-cashout-variables-title';
  const variablesList=el('div','','round-cashout-variables-list');
 
  const footer=el('div','','round-cashout-footer'),error=el('p','','round-cashout-error');
- const sync=el('button','Actualizar datos','round-cashout-link');
- const manualToggle=el('button','Total manual','round-cashout-link');
- const lost=el('button','Perdí la ronda','round-cashout-lost');
+ const sync=el('button',getLocale()==='en'?'Refresh data':'Actualizar datos','round-cashout-link');
+ const manualToggle=el('button',getLocale()==='en'?'Manual total':'Total manual','round-cashout-link');
+ const lost=el('button',t('cashout.lost'),'round-cashout-lost');
  error.id='round-cashout-error';error.setAttribute('role','alert');
- sync.id='round-cashout-reload';sync.type='button';sync.hidden=true;sync.title='Descartar este borrador y cargar los datos actuales.';
- manualToggle.id='round-cashout-manual-toggle';manualToggle.type='button';manualToggle.title='Escribir manualmente el total del cobro en lugar del cálculo automático.';
+ sync.id='round-cashout-reload';sync.type='button';sync.hidden=true;
+ manualToggle.id='round-cashout-manual-toggle';manualToggle.type='button';
  lost.id='round-cashout-lost';lost.type='button';lost.onclick=options.lost;
  footer.append(error,sync,manualToggle,lost);
  form.append(header,receipt,body,footer);section.append(form);host.append(section);
@@ -145,9 +134,9 @@ export function mountRoundCashout(host:HTMLElement,options:CashoutOptions){
  const handsLog=el('aside','','round-cashout-hands-log');
  handsLog.id='round-cashout-hands-log';
  handsLog.hidden=true;
- handsLog.setAttribute('aria-label','Registro rápido de manos jugadas en la ronda');
+ handsLog.setAttribute('aria-label',t('cashout.handsLogTitle'));
  const handsLogHead=el('header','','round-cashout-hands-log-head');
- const handsLogTitle=el('h3','Manos jugadas');
+ const handsLogTitle=el('h3',t('cashout.handsLogTitle'));
  const handsLogBadge=el('span','0','round-cashout-hands-log-total');handsLogBadge.id='round-cashout-hands-log-total';
  handsLogHead.append(handsLogTitle,handsLogBadge);
  const handsLogList=el('div','','round-cashout-hands-log-list');handsLogList.id='round-cashout-hands-log-list';
@@ -220,10 +209,11 @@ export function mountRoundCashout(host:HTMLElement,options:CashoutOptions){
    row.dataset.cashoutHand=handId;
    row.dataset.active=String(count>0);
 
+   const name=handShortDisplayName(handId);
    const dec=el('button','−','round-cashout-hand-dec');
    dec.type='button';
    dec.disabled=!canSubmit||count<=0;
-   dec.setAttribute('aria-label',`Restar 1 a ${HAND_SHORT_LABELS[handId]}`);
+   dec.setAttribute('aria-label',getLocale()==='en'?`Subtract 1 from ${name}`:`Restar 1 a ${name}`);
    dec.onclick=event=>{
     event.stopPropagation();
     const cur=roundHandCounts.get(handId)??0;
@@ -237,8 +227,8 @@ export function mountRoundCashout(host:HTMLElement,options:CashoutOptions){
    inc.type='button';
    inc.disabled=!canSubmit;
    inc.dataset.cashoutHandInc=handId;
-   inc.setAttribute('aria-label',`Sumar 1 a ${HAND_SHORT_LABELS[handId]} (actual: ${count})`);
-   const nameSpan=el('span',HAND_SHORT_LABELS[handId],'round-cashout-hand-name');
+   inc.setAttribute('aria-label',getLocale()==='en'?`Add 1 to ${name} (current: ${count})`:`Sumar 1 a ${name} (actual: ${count})`);
+   const nameSpan=el('span',name,'round-cashout-hand-name');
    const countSpan=el('strong',String(count),'round-cashout-hand-count');
    inc.append(nameSpan,countSpan);
    inc.onclick=()=>{
@@ -259,12 +249,13 @@ export function mountRoundCashout(host:HTMLElement,options:CashoutOptions){
   const base=computeCashoutBreakdown(latestState,{});
   const maxHands=base.maxRemainingHands??100;
   const maxDiscards=base.maxRemainingDiscards??100;
+  const loc=getLocale();
   handsInput.max=String(maxHands);
-  handsInput.title=base.maxRemainingHands!==null?`Manos que te quedaron sin jugar (0 a ${base.maxRemainingHands}).`:'Manos que te quedaron sin jugar.';
-  handsLabel.textContent=`Manos restantes ($${base.perHand??1} c/u)`;
+  handsInput.title=base.maxRemainingHands!==null?(loc==='en'?`Unplayed hands remaining (0 to ${base.maxRemainingHands}).`:`Manos que te quedaron sin jugar (0 a ${base.maxRemainingHands}).`):(loc==='en'?'Unplayed hands remaining.':'Manos que te quedaron sin jugar.');
+  handsLabel.textContent=t('cashout.perHandDynamic',{rate:base.perHand??1});
   discardsRow.hidden=!base.needsDiscardsInput;
   discardsInput.max=String(maxDiscards);
-  discardsLabel.textContent=base.perDiscard>0?`Descartes restantes ($${base.perDiscard} c/u)`:'Descartes sin usar';
+  discardsLabel.textContent=base.perDiscard>0?t('cashout.perDiscardDynamic',{rate:base.perDiscard}):(loc==='en'?'Unused discards':'Descartes sin usar');
   if(base.needsDiscardsInput&&base.startingDiscards===0&&!discardsInput.value.trim()){
    discardsInput.value='0';
   }
@@ -277,10 +268,10 @@ export function mountRoundCashout(host:HTMLElement,options:CashoutOptions){
   });
   latestBreakdown=breakdown;
 
-  paintMoneyCell(blindRewardEl,breakdown.blindReward,'Recompensa de ciega');
-  paintMoneyCell(handsPay,typeof parsedHands==='number'?breakdown.handsDollars:null,'Manos restantes');
+  paintMoneyCell(blindRewardEl,breakdown.blindReward,loc==='en'?'Blind reward':'Recompensa de ciega');
+  paintMoneyCell(handsPay,typeof parsedHands==='number'?breakdown.handsDollars:null,loc==='en'?'Remaining Hands':'Manos restantes');
   if(base.needsDiscardsInput){
-   if(base.perDiscard>0)paintMoneyCell(discardsPay,typeof parsedDiscards==='number'?breakdown.discardsDollars:null,'Descartes restantes');
+   if(base.perDiscard>0)paintMoneyCell(discardsPay,typeof parsedDiscards==='number'?breakdown.discardsDollars:null,loc==='en'?'Remaining Discards':'Descartes restantes');
    else {discardsPay.textContent='';discardsPay.removeAttribute('data-tone');discardsPay.title='';discardsPay.removeAttribute('aria-label');}
   }
 
@@ -288,29 +279,30 @@ export function mountRoundCashout(host:HTMLElement,options:CashoutOptions){
   if(breakdown.interest.enabled){
    const row=el('div','','round-cashout-row');row.dataset.cashoutLine='interest';
    const badge=el('span',breakdown.interest.units===null?'—':String(breakdown.interest.units),'round-cashout-count is-interest');
-   const rate=breakdown.interest.ratePer5??1,maxLabel=breakdown.interest.maxDollars!==null?` (máx. ${breakdown.interest.maxDollars})`:'';
-   const label=el('span',`${rate} de interés por cada $5${maxLabel}`,'round-cashout-row-label');
+   const rate=breakdown.interest.ratePer5??1,maxLabel=breakdown.interest.maxDollars!==null?` (${loc==='en'?'max $':'máx. '}${breakdown.interest.maxDollars})`:'';
+   const label=el('span',loc==='en'?`$${rate} interest per $5${maxLabel}`:`${rate} de interés por cada $5${maxLabel}`,'round-cashout-row-label');
    const pay=el('span','','round-cashout-row-pay');
-   paintMoneyCell(pay,breakdown.interest.dollars,'Intereses');
-   if(breakdown.interest.unknownReason)row.title=breakdown.interest.unknownReason;
+   paintMoneyCell(pay,breakdown.interest.dollars,loc==='en'?'Interest':'Intereses');
+   if(breakdown.interest.unknownReason)row.title=translateAdvisorText(breakdown.interest.unknownReason);
    row.append(badge,label,pay);autoLines.append(row);
   }
   for(const line of breakdown.lines){
+   const lineLabel=translateAdvisorText(line.label);
    const row=el('div','','round-cashout-row');row.dataset.cashoutLine=line.kind;
    let lead:HTMLElement;
    if(line.kind==='tag'&&line.tagId){
     lead=el('span','','round-cashout-line-icon is-tag');
-    lead.append(tagArt(line.tagId,line.label));
+    lead.append(tagArt(line.tagId,lineLabel));
    }else if(line.kind==='joker'&&line.jokerId){
     lead=el('span','','round-cashout-line-icon is-joker');
-    lead.append(jokerArt(engineArt[line.jokerId]??'j_joker',line.label));
+    lead.append(jokerArt(engineArt[line.jokerId]??'j_joker',lineLabel));
    }else{
     lead=el('span',line.badgeText??'−','round-cashout-count is-rental');
    }
-   const label=el('span',line.label,'round-cashout-row-label');
+   const label=el('span',lineLabel,'round-cashout-row-label');
    const pay=el('span','','round-cashout-row-pay');
-   paintMoneyCell(pay,line.dollars,line.label);
-   if(line.unknownReason)row.title=line.unknownReason;
+   paintMoneyCell(pay,line.dollars,lineLabel);
+   if(line.unknownReason)row.title=translateAdvisorText(line.unknownReason);
    row.append(lead,label,pay);autoLines.append(row);
   }
 
@@ -318,9 +310,9 @@ export function mountRoundCashout(host:HTMLElement,options:CashoutOptions){
   const usingManual=manualOverride||forcedManual;
   manualRow.hidden=!usingManual;
   manualToggle.hidden=forcedManual;
-  manualToggle.textContent=manualOverride?'Usar cálculo':'Total manual';
+  manualToggle.textContent=manualOverride?(loc==='en'?'Use auto calc':'Usar cálculo'):(loc==='en'?'Manual total':'Total manual');
   if(forcedManual){
-   manualNote.textContent=breakdown.missingFacts[0]??'Faltan datos para calcular el cobro automáticamente.';
+   manualNote.textContent=translateAdvisorText(breakdown.missingFacts[0]??(loc==='en'?'Missing data to calculate cash out automatically.':'Faltan datos para calcular el cobro automáticamente.'));
    manualNote.hidden=false;
   }else{
    manualNote.textContent='';
@@ -329,7 +321,7 @@ export function mountRoundCashout(host:HTMLElement,options:CashoutOptions){
 
   const manualValue=usingManual?parseOptionalInt(amount,0,Number.MAX_SAFE_INTEGER):undefined;
   const displayTotal=usingManual?(typeof manualValue==='number'?manualValue:null):breakdown.earned;
-  submit.textContent=displayTotal!==null?`Cobrar: $${displayTotal}`:'Cobrar';
+  submit.textContent=displayTotal!==null?`${t('cashout.submit')}: $${displayTotal}`:t('cashout.submit');
   updateHandsLogSummary();
  }
 
@@ -546,7 +538,7 @@ export function mountRoundCashout(host:HTMLElement,options:CashoutOptions){
   if(binding?.runId===state.runId&&binding.revision!==state.revision&&hasUserModifiedDraft()&&(state.phase==='in_round'||state.phase==='cashout')){
    error.textContent='La partida cambió. Conservamos tu borrador; actualiza los datos antes de cobrar.';sync.hidden=false;submit.disabled=true;return;
   }
-  const token=JSON.stringify(state);if(token===rendered){syncDisabled();return;}
+  const token=JSON.stringify([getLocale(),state]);if(token===rendered){syncDisabled();return;}
   rendered=token;binding={runId:state.runId,revision:state.revision};error.textContent='';sync.hidden=true;manualOverride=false;
   if(roundContextKey!==nextContextKey){
    roundContextKey=nextContextKey;
@@ -555,9 +547,9 @@ export function mountRoundCashout(host:HTMLElement,options:CashoutOptions){
   handsInput.value='';discardsInput.value='';amount.value='';handsInput.removeAttribute('aria-invalid');discardsInput.removeAttribute('aria-invalid');amount.removeAttribute('aria-invalid');
   summary.replaceChildren();
   const boss=currentBlind?.kind==='boss'?bossDefinition(value(currentBlind.bossId)??''):undefined;
-  const name=currentBlind?.kind==='small'?'Ciega pequeña':currentBlind?.kind==='big'?'Ciega grande':boss?.name??'Ciega jefe';
+  const name=currentBlind?.kind==='small'?blindKindDisplayName('small'):currentBlind?.kind==='big'?blindKindDisplayName('big'):boss?bossDisplayName(boss.id):blindKindDisplayName('boss');
   if(currentBlind){summary.append(blindArt(boss?.artId??(currentBlind.kind==='boss'?value(currentBlind.bossId)??'unknown':currentBlind.kind),name));}
-  const target=el('div','','round-cashout-target');target.append(el('span','Puntúa al menos'),el('strong',currentBlind?.target.status==='known'?currentBlind.target.value.toLocaleString('es'):'—'));
+  const target=el('div','','round-cashout-target');target.append(el('span',t('blind.scoreAtLeast')),el('strong',currentBlind?.target.status==='known'?formatNumber(currentBlind.target.value):'—'));
   summary.append(target,blindRewardEl);summary.title=name;
 
   rebuildVariableJokers(state,new Map());
@@ -565,6 +557,22 @@ export function mountRoundCashout(host:HTMLElement,options:CashoutOptions){
   renderHandsLog(state);
   syncDisabled();
  }
+
+ onLocaleChange(()=>{
+  section.setAttribute('aria-label',t('cashout.aria'));
+  handsInput.setAttribute('aria-label',t('cashout.handsAria'));
+  discardsInput.setAttribute('aria-label',t('cashout.discardsAria'));
+  manualTitle.textContent=t('cashout.manualTitle');
+  amount.setAttribute('aria-label',t('cashout.manualAria'));
+  amount.title=t('cashout.manualTitleHint');
+  variablesTitle.textContent=t('cashout.jokersUpdatedTitle');
+  lost.textContent=t('cashout.lost');
+  handsLog.setAttribute('aria-label',t('cashout.handsLogTitle'));
+  handsLogTitle.textContent=t('cashout.handsLogTitle');
+  sync.textContent=getLocale()==='en'?'Refresh data':'Actualizar datos';
+  rendered='';
+  if(latestState)refresh(latestState,latestWritable);
+ });
 
  const focusPrimary=()=>{
   const target=!manualRow.hidden?amount:handsInput;

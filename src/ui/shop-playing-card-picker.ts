@@ -1,3 +1,5 @@
+import {t} from '../i18n/index.js';
+import {editionDisplayName,enhancementChoiceLabel} from '../i18n/entities.js';
 import {standardDeck} from '../catalog/initial.js';
 import type {Card} from '../catalog/initial.js';
 import {editionChoices,enhancementChoices,renderBalatroDeckGrid,resizeBlindDeckStage} from './blind-deck-view.js';
@@ -29,7 +31,7 @@ export function openShopPlayingCardPicker(options:ShopPlayingCardPickerOptions):
  const pointer=el('span','','blind-deck-pointer');
  pointer.setAttribute('aria-hidden','true');
  const tab=el('div','','blind-deck-tab');
- const title=el('h1','Cartas de la baraja');
+ const title=el('h1',t('shop.playingCardTitle'));
  title.id='shop-playing-card-title';
  tab.append(title);heading.append(pointer,tab);
 
@@ -45,13 +47,13 @@ export function openShopPlayingCardPicker(options:ShopPlayingCardPickerOptions):
   wrap.append(control);fields.append(wrap);
   return control;
  };
- const enhancement=field('shop-playing-card-enhancement','Mejora',enhancementChoices,options.existing?.enhancement??'none');
- const edition=field('shop-playing-card-edition','Edición',editionChoices,options.existing?.edition??'base');
+ const enhancement=field('shop-playing-card-enhancement',t('shop.playingCardEnhancement'),enhancementChoices.map(([v])=>[v,enhancementChoiceLabel(v)] as const),options.existing?.enhancement??'none');
+ const edition=field('shop-playing-card-edition',t('shop.playingCardEdition'),editionChoices.map(([v])=>[v,editionDisplayName(v)] as const),options.existing?.edition??'base');
 
- const cancel=el('button','Volver','blind-deck-close');
+ const cancel=el('button',t('common.back'),'blind-deck-close');
  cancel.type='button';
  cancel.onclick=()=>dialog.close();
- const save=el('button','Registrar carta','blind-deck-close blind-deck-pick-submit');
+ const save=el('button',t('shop.playingCardSave'),'blind-deck-close blind-deck-pick-submit');
  save.id='shop-playing-card-save';
  save.type='button';save.dataset.write='';
  const error=el('p','','blind-deck-error shop-playing-card-error');
@@ -64,7 +66,7 @@ export function openShopPlayingCardPicker(options:ShopPlayingCardPickerOptions):
  function register(){
   if(!selected)return;
   if(!options.canWrite()){
-   error.textContent='La partida cambió o esta pestaña no tiene el control de escritura.';
+   error.textContent=t('common.readOnlyTab');
    return;
   }
   const problem=options.choose({

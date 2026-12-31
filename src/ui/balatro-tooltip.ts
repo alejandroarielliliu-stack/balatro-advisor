@@ -1,3 +1,5 @@
+import {getLocale,t} from '../i18n/index.js';
+import {boosterDisplayName,collectionEntryDescription,collectionEntryName,editionDisplayName,handDisplayName,tagDisplayDescription,tagDisplayName,voucherDisplayDescription,voucherDisplayName} from '../i18n/entities.js';
 import {BOOSTER_CATALOG} from '../catalog/booster-catalog.js';
 import {CONSUMABLE_KINDS} from '../catalog/generation-jokers.js';
 import type {HandId} from '../catalog/initial.js';
@@ -50,20 +52,6 @@ const consumableMap = new Map(
  [...COLLECTION_TAROT, ...COLLECTION_PLANETS, ...COLLECTION_SPECTRAL].map(entry => [entry.id, entry]),
 );
 const tagCollectionMap = new Map(COLLECTION_TAGS.map(entry => [entry.id, entry]));
-
-const consumableKindBadge: Readonly<Record<'tarot' | 'planet' | 'spectral', string>> = {
- tarot: 'Tarot',
- planet: 'Planeta',
- spectral: 'Espectral',
-};
-
-const packFamilyLabels: Readonly<Record<string, string>> = {
- arcana: 'Cartas de tarot',
- celestial: 'Cartas de planeta',
- standard: 'Cartas de juego',
- spectral: 'Cartas espectrales',
- buffoon: 'Comodines',
-};
 
 let activeCleanup: (() => void) | null = null;
 let activeTrigger: HTMLElement | null = null;
@@ -285,9 +273,9 @@ export function buildVoucherTooltipSpec(catalogId: string): BalatroTooltipSpec |
  if (!voucher) return null;
  return {
   id: 'balatro-tooltip-voucher',
-  title: voucher.name,
-  body: renderBalatroEntity(voucher.id, voucher.description, {surface: 'light'}),
-  badges: [{label: 'Vale', tone: 'voucher'}],
+  title: voucherDisplayName(voucher.id),
+  body: renderBalatroEntity(voucher.id, voucherDisplayDescription(voucher.id), {surface: 'light'}),
+  badges: [{label: t('shop.empty.voucher'), tone: 'voucher'}],
   kind: 'voucher',
   preferredSide: 'above',
  };
@@ -297,21 +285,25 @@ export function buildVoucherTooltipSpec(catalogId: string): BalatroTooltipSpec |
 export function buildPackTooltipSpec(family: string, size: string): BalatroTooltipSpec | null {
  const pack = BOOSTER_CATALOG.find(item => item.family === family && item.size === size);
  if (!pack) return null;
- const contentLabel = packFamilyLabels[pack.family] ?? 'Cartas';
+ const en = getLocale() === 'en';
+ const contentLabel = t(`tooltip.packFamily.${pack.family}` as Parameters<typeof t>[0]);
  const meta = renderBalatroText(
-  '{C:inactive}Contenido: {C:attention}#1#{C:inactive} · Cartas: {C:attention}#2#{C:inactive} · Eliges: {C:attention}#3#{}',
+  en
+   ? '{C:inactive}Contents: {C:attention}#1#{C:inactive} · Cards: {C:attention}#2#{C:inactive} · Choose: {C:attention}#3#{}'
+   : '{C:inactive}Contenido: {C:attention}#1#{C:inactive} · Cartas: {C:attention}#2#{C:inactive} · Eliges: {C:attention}#3#{}',
   [contentLabel, pack.offered, pack.choose],
   {inline: true, surface: 'light'},
  );
  return {
   id: 'balatro-tooltip-pack',
-  title: pack.name,
-  body: renderBalatroEntity(pack.id, `Elige ${pack.choose} de hasta ${pack.offered} cartas.`, {
-   liveVars: {1: pack.choose, 2: pack.offered},
-   surface: 'light',
-  }),
+  title: boosterDisplayName(pack.family, pack.size),
+  body: renderBalatroEntity(
+   pack.id,
+   en ? `Choose ${pack.choose} of up to ${pack.offered} cards.` : `Elige ${pack.choose} de hasta ${pack.offered} cartas.`,
+   {liveVars: {1: pack.choose, 2: pack.offered}, surface: 'light'},
+  ),
   meta,
-  badges: [{label: 'Sobre', tone: 'pack'}],
+  badges: [{label: t('shop.empty.pack'), tone: 'pack'}],
   kind: 'pack',
   preferredSide: 'above',
  };
@@ -346,13 +338,13 @@ export function buildConsumableTooltipSpec(
  }
 
  const badges: BalatroTooltipBadge[] = [];
- if (kind) badges.push({label: consumableKindBadge[kind], tone: kind});
- if (edition === 'negative') badges.push({label: 'Negativa', tone: 'edition'});
+ if (kind) badges.push({label: t(`tooltip.type.${kind}` as Parameters<typeof t>[0]), tone: kind});
+ if (edition === 'negative') badges.push({label: editionDisplayName('negative'), tone: 'edition'});
 
  return {
   id: 'balatro-tooltip-consumable',
-  title: entry?.name ?? consumableLabel(catalogId),
-  body: renderBalatroEntity(catalogId, entry?.description ?? '', {
+  title: entry ? collectionEntryName(entry) : consumableLabel(catalogId),
+  body: renderBalatroEntity(catalogId, entry ? collectionEntryDescription(entry) : '', {
    surface: 'light',
    ...(Object.keys(liveVars).length ? {liveVars} : {}),
    ...(varColors ? {varColors} : {}),
@@ -370,16 +362,16 @@ export function buildTagTooltipSpec(tagId: string, orbitalHand?: HandId): Balatr
  if (!def && !entry) return null;
  const liveVars: Record<number, string | number> = {};
  if (tagId === 'tag_orbital' && orbitalHand && handNames[orbitalHand]) {
-  liveVars[1] = handNames[orbitalHand];
+  liveVars[1] = handDisplayName(orbitalHand);
  }
  return {
   id: 'balatro-tooltip-tag',
-  title: def?.name ?? entry?.name ?? tagId,
-  body: renderBalatroEntity(tagId, entry?.description ?? '', {
+  title: tagDisplayName(tagId),
+  body: renderBalatroEntity(tagId, tagDisplayDescription(tagId, entry?.description ?? ''), {
    surface: 'light',
    ...(Object.keys(liveVars).length ? {liveVars} : {}),
   }),
-  badges: [{label: 'Etiqueta', tone: 'tag'}],
+  badges: [{label: getLocale() === 'en' ? 'Tag' : 'Etiqueta', tone: 'tag'}],
   kind: 'tag',
   preferredSide: 'above',
  };

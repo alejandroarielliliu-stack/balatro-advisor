@@ -1,0 +1,238 @@
+import {getLocale} from './index.js';
+import type {Locale} from './index.js';
+import {ALL_JOKER_FACTS} from '../catalog/all-joker-facts.js';
+
+function resolveEntityName(raw: string): string {
+ const trimmed = raw.trim();
+ const fact = ALL_JOKER_FACTS[trimmed] ?? Object.values(ALL_JOKER_FACTS).find(j => j.artId === trimmed);
+ if (fact) return fact.name;
+ return trimmed;
+}
+
+const EXACT_EN: Readonly<Record<string, string>> = {
+ // Run diagnosis priorities
+ 'La próxima ciega todavía depende de robos favorables o de gastar todas las manos.': 'The next blind still relies on lucky draws or using every hand.',
+ 'Con el equipo actual, la ciega posterior tiene menos margen.': 'With the current build, the following blind has less margin.',
+ 'Hay margen para ganar y conservar dinero para las próximas tiendas.': 'You have margin to win and save money for upcoming shops.',
+ 'La próxima ciega se supera con margen en la simulación.': 'The next blind is cleared comfortably in simulation.',
+ 'La ciega posterior todavía no se puede evaluar.': 'The following blind cannot be evaluated yet.',
+ 'La estimación no está disponible en este momento.': 'Estimate is unavailable right now.',
+ 'La estimación de puntuación no está disponible en este momento.': 'Score estimate is unavailable right now.',
+ 'Calculando consejo…': 'Calculating advice…',
+ // Blind guidance & tag reasons
+ 'La etiqueta veloz paga por saltos acumulados. Juega para cobrar y visitar la tienda.': 'Speed Tag pays per skipped blind. Play to cash out and visit the shop.',
+ 'Basura paga por descartes sin usar. Juega para cobrar y visitar la tienda.': 'Garbage Tag pays per unused discard. Play to cash out and visit the shop.',
+ 'El sobre espectral tiene contenido incierto. Si ganas aquí, cobras y eliges qué comprar.': 'The Spectral Pack contents are uncertain. Win here to cash out and choose what to buy.',
+ 'Economía da dinero sin una tienda. Si ganas aquí, puedes gastar el cobro en reforzarte.': 'Economy Tag gives money without a shop. Win here to spend the cash out on upgrades.',
+ 'La etiqueta compensa perder esta visita a la tienda.': 'The tag makes up for skipping this shop.',
+ 'La ciega jefe es obligatoria.': 'The Boss Blind is mandatory.',
+ 'Vas justo. Si consigues ganar esta ciega, podrás reforzarte en la tienda.': 'It looks tight. If you beat this blind, you can upgrade in the shop.',
+ 'Si ganas, puedes reforzarte en la tienda antes de la próxima ciega.': 'If you win, you can upgrade in the shop before the next blind.',
+ 'Si ganas, igualas o mejoras el salto y conservas la tienda.': 'If you win, you match or beat the skip payout and keep the shop.',
+ 'Si ganas, conservas la tienda. Las etiquetas pendientes pueden cambiar el premio del salto.': 'If you win, you keep the shop. Queued tags may change the skip payout.',
+ 'Si ganas, conservas la tienda. Los efectos de tus jokers dejan abierta la utilidad del salto.': 'If you win, you keep the shop. Your joker effects leave skipping uncertain.',
+ 'Conserva la tienda hasta confirmar que puedes superar la siguiente ciega sin comprar aquí.': 'Keep the shop until you confirm you can beat the next blind without buying here.',
+ 'Si ganas, cobras y visitas la tienda antes de la próxima ciega.': 'If you win, you cash out and visit the shop before the next blind.',
+ 'Juega y conserva la tienda. La etiqueta laminada solo añade fichas a un joker futuro.': 'Play and keep the shop. Foil Tag only adds chips to a future Joker.',
+ 'Juega y conserva la tienda. La edición polícroma llega con un joker futuro.': 'Play and keep the shop. Polychrome Tag applies to a future Joker.',
+ 'Handy solo aporta dinero. Juega para cobrar y visitar la tienda.': 'Handy Tag only gives money. Play to cash out and visit the shop.',
+ 'El joker raro llegará en otra tienda y su efecto es incierto. Juega esta ciega.': 'The Rare Joker arrives in another shop with uncertain value. Play this blind.',
+ 'Los planetas del sobre son inciertos. Juega para cobrar y elegir qué comprar.': 'Pack planets are uncertain. Play to cash out and choose what to buy.',
+ 'Las tres cartas extra duran una ronda. Juega para conservar la tienda.': 'The 3 extra hand size lasts one round. Play to keep the shop.',
+ 'Juega para cobrar y ver la tienda. El salto solo da un sobre de cartas.': 'Play to cash out and visit the shop. Skipping only gives a card pack.',
+ 'Juega para cobrar y ver la tienda. El contenido del sobre de tarot es incierto.': 'Play to cash out and visit the shop. The Arcana Pack contents are uncertain.',
+ 'En la Ciega grande del ante 8 no hay otra tienda antes del jefe final. Juega esta ciega.': 'Ante 8 Big Blind has no shop before the final boss. Play this blind.',
+ 'Registra el ante y la ciega para saber si la etiqueta está en su ventana de salto.': 'Record the Ante and blind to know if this tag is in its skip window.',
+ 'Double exige otro salto. Conserva el cobro y la tienda.': 'Double Tag requires another skip. Keep the cash out and shop.',
+ 'Confirma tus etiquetas dobles antes de decidir si te conviene acumular otra.': 'Confirm your Double Tags before deciding to stack another.',
+ 'Anaglifo gana una Double al vencer al jefe. Conserva la tienda hasta ver cómo aprovechar otra.': 'Anaglyph Deck gains a Double Tag per boss. Keep the shop until you can use another.',
+ 'Revisa las etiquetas pendientes antes de renunciar a la tienda.': 'Review queued tags before giving up the shop.',
+ 'Jugar permite desarrollar Green Joker. Compara ese crecimiento con el dinero de Economía.': 'Playing grows Green Joker. Weigh that scaling against Economy Tag money.',
+ 'Falta el mazo actual para valorar qué podrías ganar jugando.': 'Missing current deck to evaluate what you could earn by playing.',
+ 'Las mejoras o sellos de tu mazo pueden cambiar lo que ganas o consumes al jugar esta ronda.': 'Deck enhancements or seals may change what you earn or use this round.',
+ 'Registra el jefe de este ante para valorar si puedes llegar sin pasar por la tienda.': 'Record this Ante’s boss to assess skipping the shop.',
+ 'Tu puntuación alcanza para el jefe. Juega para conservar el cobro y la tienda.': 'Your score clears the boss. Play to keep the cash out and the shop.',
+ 'La ventana de Holográfica termina en la Pequeña del ante 2. Conserva esta tienda.': 'The Holographic Tag window ends on Ante 2 Small Blind. Keep this shop.',
+ 'Cobra y busca tu primer comodín en la tienda.': 'Cash out and look for your first Joker in the shop.',
+ 'Aprovecha esta tienda para reforzarte antes del jefe.': 'Use this shop to strengthen your build before the boss.',
+ 'Te falta puntuación para el jefe y la edición holográfica solo llegaría después de vencerlo. Juega para reforzarte en esta tienda.': 'You are short for the boss and Holographic only arrives after beating it. Play to upgrade in this shop.',
+ 'Te falta puntuación para el jefe. La edición holográfica aporta +10 multi en la próxima tienda.': 'You are short for the boss. Holographic adds +10 Mult in the next shop.',
+ 'Te falta puntuación para el jefe; conserva esta tienda pre-jefe en lugar de saltar por un vale.': 'You are short for the boss; keep this pre-boss shop instead of skipping for a voucher.',
+ 'Ahorra': 'Hold',
+ 'Espera antes de gastar': 'Wait before spending',
+ 'Considera renovar': 'Consider reroll',
+ 'Sin recomendación concluyente.': 'No conclusive recommendation.',
+ // Cashout breakdown
+ 'Falta la recompensa base de la ciega.': 'Missing base blind reward.',
+ 'Falta identificar la baraja.': 'Missing deck identification.',
+ 'Falta confirmar las pegatinas de Alquiler.': 'Rental stickers need confirmation.',
+ 'Falta confirmar las manos restantes.': 'Remaining hands need confirmation.',
+ 'Falta confirmar los descartes restantes.': 'Remaining discards need confirmation.',
+ 'Alquiler (1 comodín)': 'Rental (1 Joker)',
+ 'Interés': 'Interest',
+ 'Manos restantes': 'Remaining Hands',
+ 'Descartes restantes': 'Remaining Discards',
+ 'Golden Joker': 'Golden Joker',
+ 'No se transcribió el valor al terminar la ronda.': 'Value not recorded at end of round.',
+ // Shop / pack common fallback strings
+ 'Añade las cartas que ves en la tienda.': 'Add the cards you see in the shop.',
+ 'Revisa las ofertas registradas antes de comprar.': 'Review the recorded offers before buying.',
+ 'Conservas tus comodines actuales.': 'Keep your current jokers.',
+ 'No hay una tienda abierta registrada.': 'No open shop recorded.',
+ 'No se recomienda comprar en esta tienda; conserva el dinero.': 'No purchase recommended in this shop; save your money.',
+};
+
+const REGEX_EN: ReadonlyArray<readonly [RegExp, (...groups: string[]) => string]> = [
+ [/^La próxima ciega se supera en (\d+) de (\d+) pruebas\.$/, (w, n) => `The next blind is cleared in ${w} of ${n} trials.`],
+ [/^Alquiler \((\d+) comodines\)$/, n => `Rental (${n} Jokers)`],
+ [/^Economía te da \$(\d+) ahora\. La siguiente ciega se supera en las pruebas\.$/, a => `Economy Tag gives $${a} now. The next blind clears in simulations.`],
+ [/^Economía te da \$(\d+) más y puedes seguir sin esta tienda\.$/, d => `Economy Tag gives $${d} more and you can skip this shop.`],
+ [/^Inversión da \$(\d+) al vencer al jefe\. Registra el jefe para confirmar si tu equipo ya lo cubre\.$/, a => `Investment Tag pays $${a} after beating the boss. Record the boss to confirm your build clears it.`],
+ [/^Tu puntuación alcanza para el jefe\. Si lo vences, cobras \$(\d+)\.$/, a => `Your score clears the boss. Beat it to cash out $${a}.`],
+ [/^Tu puntuación queda corta para el jefe\. Refuérzate antes de buscar los \$(\d+)\.$/, a => `Your score falls short of the boss. Upgrade before chasing the $${a}.`],
+ [/^Tras saltar, la estimación queda en ([\d.,]+) de ([\d.,]+)\. Conserva la tienda\.$/, (e, t) => `After skipping, estimated score is ${e} of ${t}. Keep the shop.`],
+ [/^Si ganas con (\d+) manos? sobrantes?, igualas o mejoras el salto y conservas la tienda\.$/, h => `Winning with ${h} ${h === '1' ? 'hand' : 'hands'} left matches or beats the skip and keeps the shop.`],
+ [/^Compra (.+)$/, n => `Buy ${resolveEntityName(n)}`],
+ [/^Usa (.+)$/, n => `Use ${resolveEntityName(n)}`],
+ [/^Abre (.+)$/, n => `Open ${resolveEntityName(n)}`],
+ [/^Considera (.+)$/, n => `Consider ${resolveEntityName(n)}`],
+ [/^Vende (.+)$/, n => `Sell ${resolveEntityName(n)}`],
+ [/^Te quedan \$(-?\d+)\.$/, m => `$${m} left.`],
+ [/^(\d+) manos jugadas registradas$/, n => `${n} played hands recorded`],
+ [/^(\d+) descartes sin usar registrados$/, n => `${n} unused discards recorded`],
+ [/^(\d+) saltos incluidos este$/, n => `${n} skips including this one`],
+ [/^Duplicar Inversión en la Grande visible aporta \$(\d+) al vencer al jefe, y tu puntuación ya lo cubre\.$/, a => `Doubling the visible Investment Tag pays $${a} after the boss, and your score covers it.`],
+ [/^Duplicar el Vale visible en la Grande añade dos vales extra\. (.+)$/, rest => `Doubling the visible Voucher Tag adds two extra vouchers. ${translateAdvisorText(rest, 'en')}`],
+ [/^Otra etiqueta doble añade tres niveles de (.+) con la Orbital visible\.$/, h => `Another Double Tag adds 3 levels to ${h} with the visible Orbital Tag.`],
+ [/^(\d+) comodín(?:es)? en tienda sin evaluar$/, n => `${n} unevaluated shop Joker(s)`],
+ [/^Es gratis y mejora la partida sin reducir tus reservas\.$/, () => 'It is free and improves the run without lowering your cash reserve.'],
+ [/^Mantiene el interés y añade valor inmediato para las próximas rondas\.$/, () => 'Preserves interest and adds immediate value for upcoming rounds.'],
+ [/^Genera economía para llegar antes al tope de interés\.$/, () => 'Generates economy to reach the interest cap sooner.'],
+ [/^Refuerza tu puntuación para superar las próximas ciegas con más margen\.$/, () => 'Boosts your score to clear upcoming blinds with more margin.'],
+ [/^Mejora el margen frente a la próxima ciega y las siguientes\.$/, () => 'Improves your margin against the next blind and beyond.'],
+ [/^Aporta valor a largo plazo sin comprometer la supervivencia actual\.$/, () => 'Adds long-term value without hurting current survival.'],
+ [/^El saldo baja de \$(-?\d+) a \$(-?\d+); conviene reservar dinero para interés\.$/, (a, b) => `Balance drops from $${a} to $${b}; better to preserve cash for interest.`],
+ [/^Falta el precio de (.+)\.$/, n => `Missing price for ${n}.`],
+ [/^Falta dinero observado\.$/, () => 'Missing observed money.'],
+ [/^No te alcanza el dinero para ninguna oferta útil\.$/, () => 'Not enough money for any useful offer.'],
+ [/^Conviene ahorrar para el interés y la próxima tienda\.$/, () => 'Better to save for interest and the next shop.'],
+ [/^Ahorrar conserva \$(\d+) para la próxima tienda\.$/, m => `Holding saves $${m} for the next shop.`],
+ [/^No quedan suficientes datos para recomendar una compra\.$/, () => 'Not enough data to recommend a purchase.'],
+ [/^Renovar cuesta \$(\d+) y deja \$(\d+)\.$/, (c, l) => `Rerolling costs $${c} leaving $${l}.`],
+ [/^Plan recomendado: (.+)$/, p => `Recommended plan: ${p}`],
+ [/^Solo tienes (\d+) de (\d+) huecos disponibles\.$/, (a, b) => `Only ${a} of ${b} slots available.`],
+ [/^Plan activo de ahorro: conserva (-?\d+) para una compra posterior\.(.*)$/, (m, rest) => `Active save plan: hold $${m} for a later purchase.${rest ? ' ' + translateAdvisorText(rest.trim(), 'en') : ''}`],
+];
+
+const PHRASE_REPLACEMENTS_EN: ReadonlyArray<readonly [RegExp, string]> = [
+ // utility-policy.ts regime labels
+ [/^Supervivencia:/, 'Survival:'],
+ [/^Crecimiento:/, 'Growth:'],
+ [/^Tramo final:/, 'Endgame:'],
+ // utility-policy.ts FEATURE_LABELS_ES (all 31)
+ [/sube la supervivencia simulada/g, 'raises simulated survival'],
+ [/sube la supervivencia estimada a 3 rondas/g, 'raises estimated 3-round survival'],
+ [/mejora el avance esperado de Antes/g, 'improves expected Ante progression'],
+ [/mejora la puntuación proyectada para la ciega/g, 'improves projected score for the blind'],
+ [/refuerza el margen frente al jefe/g, 'strengthens margin against the boss'],
+ [/cubre el déficit de puntuación inmediato/g, 'covers the immediate scoring deficit'],
+ [/acerca la puntuación a la meta del jefe/g, 'brings score closer to the boss target'],
+ [/añade \+Mult base que faltaba en la mesa/g, 'adds missing base +Mult'],
+ [/añade \+Fichas base necesarias/g, 'adds needed base +Chips'],
+ [/aporta multiplicador ×Mult activo inmediato/g, 'adds immediate active ×Mult'],
+ [/incorpora escalado para los siguientes Antes/g, 'adds scaling for upcoming Antes'],
+ [/fortalece la generación de ingresos por ronda/g, 'strengthens per-round income generation'],
+ [/reemplaza una pieza débil o en desgaste/g, 'replaces a weak or decaying slot'],
+ [/genera ganancia neta de efectivo inmediata/g, 'generates immediate net cash gain'],
+ [/mejora el saldo proyectado a 3 rondas/g, 'improves projected 3-round balance'],
+ [/mejora la liquidez proyectada neta/g, 'improves projected net liquidity'],
+ [/conserva el tramo de interés/g, 'preserves the interest tier'],
+ [/aprovecha una oferta gratuita \(\$0\)/g, 'takes a free offer ($0)'],
+ [/escala Hologram \(\+×0,25 Mult permanente\)/g, 'scales Hologram (+×0.25 Mult permanent)'],
+ [/escala Constellation \(\+×0,1 Mult permanente\)/g, 'scales Constellation (+×0.1 Mult permanent)'],
+ [/escala Red Card \(\+3 Mult por sobre\)/g, 'scales Red Card (+3 Mult per pack)'],
+ [/activa probabilidad de Tarot extra con Hallucination/g, 'triggers extra Tarot chance with Hallucination'],
+ [/mejora el nivel de tu mano principal/g, 'upgrades your primary hand level'],
+ [/sube una de tus manos principales empatadas/g, 'upgrades one of your tied top hands'],
+ [/añade mejora permanente de vale/g, 'adds a permanent voucher upgrade'],
+ [/alinea Telescopio con tu mano más jugada/g, 'aligns Telescope with your most-played hand'],
+ [/EV positivo del sobre según catálogo 1\.0\.1o/g, 'positive pack EV per 1.0.1o catalog'],
+ [/busca comodín útil con espacio libre/g, 'looks for a useful Joker with an open slot'],
+ [/Tarot de alto retorno con espacio de consumibles/g, 'high-return Tarot with consumable slot'],
+ [/usa excedente sobre el tope de interés para buscar mejoras/g, 'uses surplus over the interest cap to roll for upgrades'],
+ [/escala Flash Card al renovar/g, 'scales Flash Card on reroll'],
+ // utility-policy.ts boilerplate & zeroMcSummaryEs / formatScenarioLabelEs
+ [/mejor balance utilidad\/coste entre las alternativas legales/g, 'best utility-to-cost balance among legal options'],
+ [/tu mesa mantiene margen estimado frente a la ciega/g, 'your build maintains an estimated margin for the blind'],
+ [/ninguna alternativa evaluada superó el umbral/g, 'no evaluated option cleared the threshold'],
+ [/conviene conservar (-?\d+)/g, 'best to keep $$$1'],
+ [/Oferta gratuita \(\$0\): /g, 'Free offer ($0): '],
+ [/Contenido oculto \(EV de catálogo H1\)\./g, 'Hidden contents (H1 catalog EV).'],
+ [/Sin simulación propia\./g, 'No dedicated simulation.'],
+ [/Alerta MC: /g, 'MC Alert: '],
+ [/0 de (\d+) simulaciones superadas \(([^)]+)\)/g, '0 of $1 simulations cleared ($2)'],
+ [/Reserva táctica (-?\d+); quedan (-?\d+)\./g, 'Tactical reserve $$$1; $$$2 left.'],
+ [/Quedan (-?\d+)\./g, '$$$1 left.'],
+ [/ciega siguiente/g, 'next blind'],
+ [/\bmeta (\d+)\b/g, 'target $1'],
+ [/\bjefe /g, 'boss '],
+ [/\bPróxima ciega\b/gi, 'Next blind'],
+ [/\bciega pequeña\b/gi, 'Small Blind'],
+ [/\bciega grande\b/gi, 'Big Blind'],
+ [/\bciega jefe\b/gi, 'Boss Blind'],
+ [/\bcomodines\b/gi, 'Jokers'],
+ [/\bcomodín\b/gi, 'Joker'],
+ [/\bvales\b/gi, 'vouchers'],
+ [/\bvale\b/gi, 'voucher'],
+ [/\bsobres\b/gi, 'packs'],
+ [/\bsobre\b/gi, 'pack'],
+ [/\brenovaciones\b/gi, 'rerolls'],
+ [/\brenovar\b/gi, 'reroll'],
+ [/\bahorrar\b/gi, 'hold'],
+ [/\bintereses\b/gi, 'interest'],
+ [/\binterés\b/gi, 'interest'],
+ [/\bsupervivencia\b/gi, 'survival'],
+ [/\breglas provisionales\b/gi, 'provisional rules'],
+ [/\bdatos pendientes\b/gi, 'pending data'],
+ [/\bEtiqueta manual\b/g, 'Handy Tag'],
+ [/\bEtiqueta de basura\b/g, 'Garbage Tag'],
+ [/\bEtiqueta veloz\b/g, 'Speed Tag'],
+ [/\bEtiqueta de economía\b/g, 'Economy Tag'],
+ [/\bEtiqueta de inversión\b/g, 'Investment Tag'],
+ [/\bPaquete arcano mega\b/g, 'Mega Arcana Pack'],
+ [/\bPaquete arcano jumbo\b/g, 'Jumbo Arcana Pack'],
+ [/\bPaquete arcano\b/g, 'Arcana Pack'],
+ [/\bPaquete celestial mega\b/g, 'Mega Celestial Pack'],
+ [/\bPaquete celestial jumbo\b/g, 'Jumbo Celestial Pack'],
+ [/\bPaquete celestial\b/g, 'Celestial Pack'],
+ [/\bPaquete estándar mega\b/g, 'Mega Standard Pack'],
+ [/\bPaquete estándar jumbo\b/g, 'Jumbo Standard Pack'],
+ [/\bPaquete estándar\b/g, 'Standard Pack'],
+ [/\bPaquete espectral jumbo\b/g, 'Jumbo Spectral Pack'],
+ [/\bPaquete espectral\b/g, 'Spectral Pack'],
+ [/\bPaquete de bufón mega\b/g, 'Mega Buffoon Pack'],
+ [/\bPaquete de bufón jumbo\b/g, 'Jumbo Buffoon Pack'],
+ [/\bPaquete de bufón\b/g, 'Buffoon Pack'],
+ [/\bSin dato\b/g, 'No data'],
+ [/\bdesconocido\b/g, 'unknown'],
+];
+
+/** Translates dynamic prose emitted by advisor/rules engines when locale is English.
+ * Leaves Spanish text completely untouched to preserve zero regressions. */
+export function translateAdvisorText(text: string, locale: Locale = getLocale()): string {
+ if (!text || locale !== 'en') return text;
+ if (text.includes(' → ')) {
+  return text.split(' → ').map(segment => translateAdvisorText(segment, 'en')).join(' → ');
+ }
+ const exact = EXACT_EN[text];
+ if (exact) return exact;
+ for (const [pattern, formatter] of REGEX_EN) {
+  const match = pattern.exec(text);
+  if (match) return formatter(...match.slice(1));
+ }
+ let out = text;
+ for (const [pattern, replacement] of PHRASE_REPLACEMENTS_EN) {
+  out = out.replace(pattern, replacement);
+ }
+ return out;
+}

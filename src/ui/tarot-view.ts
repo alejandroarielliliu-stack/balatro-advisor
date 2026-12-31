@@ -1,3 +1,4 @@
+import {enhancementDisplayName} from '../i18n/entities.js';
 import type {Fact,GameState} from '../state/model.js';
 import type {Card} from '../catalog/initial.js';
 import {inventoryCards} from '../state/inventory-changes.js';
@@ -13,7 +14,7 @@ const value=<T>(fact:Fact<T>|undefined)=>fact?.status==='known'?fact.value:undef
 const suits={S:'♠',H:'♥',D:'♦',C:'♣'};
 const enhancements:Record<string,string>={none:'Sin mejora',bonus:'Bonificación',mult:'Mult',wild:'Comodín',glass:'Cristal',steel:'Acero',stone:'Piedra',gold:'Oro',lucky:'Suerte'};
 const marks:Record<string,string>={bonus:'+30',mult:'+4',wild:'♦♣',glass:'×2',steel:'Ac',stone:'+50',gold:'$',lucky:'?'};
-const cardLabel=(card:Card)=>`${card.rank}${suits[card.suit]} · ${enhancements[card.enhancement]??card.enhancement}`;
+const cardLabel=(card:Card)=>`${card.rank}${suits[card.suit]} · ${enhancementDisplayName(card.enhancement)}`;
 function cardButton(card:Card){
  const button=el('button','','playing-card tarot-card');button.type='button';button.classList.toggle('red-suit',['H','D'].includes(card.suit));
  button.append(el('span',card.enhancement==='stone'?'◆':card.rank),el('b',card.enhancement==='stone'?'':suits[card.suit]));button.title=cardLabel(card)+' · '+card.instanceId;button.setAttribute('aria-label',button.title);button.dataset.enhancement=card.enhancement;

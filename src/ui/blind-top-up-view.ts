@@ -1,3 +1,5 @@
+import {getLocale,t} from '../i18n/index.js';
+import {editionDisplayName} from '../i18n/entities.js';
 import {ALL_JOKER_FACTS} from '../catalog/all-joker-facts.js';
 import {normalizeSearch} from '../catalog/collection.js';
 import {TOP_UP_EDITIONS,topUpLimit,topUpRoom} from '../run/record-top-up.js';
@@ -7,7 +9,6 @@ import {jokerArt} from './collection.js';
 import {loadJokerReferences} from './joker-search.js';
 
 const commons=Object.entries(ALL_JOKER_FACTS).filter(([,joker])=>joker.rarity===1);
-const editionNames={base:'Normal',foil:'Laminada',holographic:'Holográfica',polychrome:'Polícroma',negative:'Negativa'};
 const el=<K extends keyof HTMLElementTagNameMap>(tag:K,text='',className='')=>{const node=document.createElement(tag);node.textContent=text;node.className=className;return node;};
 
 export function topUpObservationView(state:GameState,save:(results:TopUpJokerObservation[])=>void):HTMLElement{
@@ -18,18 +19,18 @@ export function topUpObservationView(state:GameState,save:(results:TopUpJokerObs
  const selected:TopUpJokerObservation[]=[];
  const names=new Map<string,string>();
  const host=el('section','','top-up-picker');
- const help=el('p',owned===undefined?'Registra primero los comodines que tenías antes de saltar.':'Añade en orden los comodines comunes que te dio Recarga y marca su edición.');
+ const help=el('p',owned===undefined?t('blind.topUpMissingOwned'):t('blind.topUpHelp'));
  const searchWrap=el('search','','top-up-search'),search=el('input');
- search.id='blind-top-up-search';search.name='top-up-search';search.type='search';search.placeholder='Buscar comodín común';
- search.autocomplete='off';search.autocapitalize='none';search.spellcheck=false;search.setAttribute('aria-label','Buscar comodín común');
+ search.id='blind-top-up-search';search.name='top-up-search';search.type='search';search.placeholder=t('blind.topUpSearchPlaceholder');
+ search.autocomplete='off';search.autocapitalize='none';search.spellcheck=false;search.setAttribute('aria-label',t('blind.topUpSearchPlaceholder'));
  searchWrap.append(search);
  const choices=el('div','','top-up-choices'),list=el('div','','top-up-selected');
- list.setAttribute('aria-label','Comodines que salieron');
+ list.setAttribute('aria-label',t('blind.topUpListAria'));
  const status=el('p','','top-up-status');status.setAttribute('role','status');
- const apply=el('button','Registrar salto','blind-picker-item top-up-save');apply.type='button';apply.id='blind-top-up-save';
+ const apply=el('button',t('blind.pickerSaveSkip'),'blind-picker-item top-up-save');apply.type='button';apply.id='blind-top-up-save';
  apply.onclick=()=>save(structuredClone(selected));
  host.append(help,list,searchWrap,choices,status,apply);
- const label=(id:string)=>names.get(id)??ALL_JOKER_FACTS[id]?.name??id;
+ const label=(id:string)=>getLocale()==='en'?(ALL_JOKER_FACTS[id]?.name??id):(names.get(id)??ALL_JOKER_FACTS[id]?.name??id);
  const roomLeft=()=>room===undefined?undefined:room-selected.filter(item=>item.edition!=='negative').length;
  function drawChoices(){
   const query=normalizeSearch(search.value.trim()),scroll=choices.scrollTop;
@@ -46,22 +47,22 @@ export function topUpObservationView(state:GameState,save:(results:TopUpJokerObs
    card.onclick=()=>{selected.push({catalogId:id,edition:'base'});drawSelected();search.focus({preventScroll:true});};
    choices.append(card);
   }
-  if(!choices.childElementCount)choices.append(el('p','Sin coincidencias.','top-up-empty'));
+  if(!choices.childElementCount)choices.append(el('p',t('common.noMatches'),'top-up-empty'));
   choices.scrollTop=scroll;
   apply.disabled=owned===undefined||selected.length<minExpected;
   const count=selected.length;
-  apply.textContent=count?'Registrar salto':'Registrar salto sin comodines';
-  status.textContent=`${count} seleccionados${limit===undefined?'':` · Hasta ${limit} según tus etiquetas`}`;
+  apply.textContent=t(count?'blind.pickerSaveSkip':'blind.pickerSaveNoJokers');
+  status.textContent=limit===undefined?t('blind.topUpSelected',{count}):t('blind.topUpSelectedLimit',{count,limit});
  }
  function drawSelected(){
   list.replaceChildren();
   for(const [index,item] of selected.entries()){
    const row=el('div','','top-up-row'),edition=el('select');
-   edition.name=`top-up-edition-${index}`;edition.setAttribute('aria-label','Edición de '+label(item.catalogId));
-   for(const value of TOP_UP_EDITIONS)edition.append(new Option(editionNames[value],value));
+   edition.name=`top-up-edition-${index}`;edition.setAttribute('aria-label',t('blind.topUpEditionAria',{name:label(item.catalogId)}));
+   for(const value of TOP_UP_EDITIONS)edition.append(new Option(editionDisplayName(value),value));
    edition.value=item.edition;
    edition.onchange=()=>{item.edition=edition.value as TopUpJokerObservation['edition'];drawChoices();};
-   const remove=el('button','×','blind-picker-item top-up-remove');remove.type='button';remove.setAttribute('aria-label','Quitar '+label(item.catalogId));
+   const remove=el('button','×','blind-picker-item top-up-remove');remove.type='button';remove.setAttribute('aria-label',t('blind.topUpRemoveAria',{name:label(item.catalogId)}));
    remove.onclick=()=>{selected.splice(index,1);drawSelected();search.focus({preventScroll:true});};
    row.append(el('span',label(item.catalogId)),edition,remove);list.append(row);
   }
