@@ -4,7 +4,7 @@ import type {MessageKey} from './es.js';
 export const en: Readonly<Record<MessageKey, string>> = {
  // HTML shell & main menu
  'app.skipToContent': 'Skip to content',
- 'app.title': 'Balatro Advisor',
+ 'app.title': 'Balatro Advisor — Free Shop, Economy & Blind Survival Simulator',
  'app.titleWithScreen': '{screen} · Balatro Advisor',
  'app.kofiAria': 'Ko-fi — Support the project (opens in a new tab)',
  'menu.aria': 'Main menu',

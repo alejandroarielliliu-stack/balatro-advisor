@@ -38,6 +38,7 @@ try{
   assert.ok(files.includes('index.html'));
   assert.ok(files.includes('robots.txt'));
   assert.ok(files.includes('sitemap.xml'));
+  assert.ok(files.includes('web/assets/og-preview.png'));
   assert.ok(files.includes('dist/src/ui/app.js'));
   assert.ok(files.includes('dist/src/ui/blind-survival-worker.js'));
   assert.ok(files.includes('dist/src/ui/run-diagnosis-worker.js'));
@@ -53,8 +54,20 @@ try{
   pass('artifact','Browser modules/assets and exactly two public examples; source/test/docs/Node imports excluded',{files:files.length,assets:report.assetCount,forbidden});
   for(const path of ['/', '/web/assets/jokers/catalog.json','/dist/src/ui/app.js','/examples/round-plan.json'])assert.equal((await fetch(origin+path)).status,404);
   assert.equal((await fetch(base+'index.html')).status,200);
-  assert.equal((await fetch(base+'robots.txt')).status,200);
-  assert.equal((await fetch(base+'sitemap.xml')).status,200);
+  const robotsRes=await fetch(base+'robots.txt');assert.equal(robotsRes.status,200);
+  const robotsTxt=await robotsRes.text();
+  assert.match(robotsTxt,/User-agent:\s*\*/);
+  assert.match(robotsTxt,/Sitemap:\s*https:\/\/alejandroarielliliu-stack\.github\.io\/balatro-advisor\/sitemap\.xml/);
+  const sitemapRes=await fetch(base+'sitemap.xml');assert.equal(sitemapRes.status,200);
+  const sitemapXml=await sitemapRes.text();
+  assert.match(sitemapXml,/<loc>https:\/\/alejandroarielliliu-stack\.github\.io\/balatro-advisor\/<\/loc>/);
+  assert.equal((await fetch(base+'web/assets/og-preview.png')).status,200);
+  const indexHtml=await readFile(resolve(artifact,'index.html'),'utf8');
+  assert.ok(indexHtml.includes('<title>Balatro Advisor — Free Shop, Economy &amp; Blind Survival Simulator</title>'));
+  assert.ok(indexHtml.includes('rel="canonical" href="https://alejandroarielliliu-stack.github.io/balatro-advisor/"'));
+  assert.ok(indexHtml.includes('property="og:image" content="https://alejandroarielliliu-stack.github.io/balatro-advisor/web/assets/og-preview.png"'));
+  assert.ok(indexHtml.includes('name="twitter:card" content="summary_large_image"'));
+  assert.ok(indexHtml.includes('web/assets/og-preview.png'));
   pass('subpath','Root-level web/dist/examples paths return 404; only project-mounted artifact is served',{mount:prefix,root:'404',index:'200'});
 
   browser=await chromium.launch({headless:true,channel:'chrome'});

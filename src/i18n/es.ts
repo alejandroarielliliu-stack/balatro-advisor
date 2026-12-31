@@ -2,7 +2,7 @@
 export const es = {
  // HTML shell & main menu
  'app.skipToContent': 'Saltar al contenido',
- 'app.title': 'Balatro Advisor',
+ 'app.title': 'Balatro Advisor — Free Shop, Economy & Blind Survival Simulator',
  'app.titleWithScreen': '{screen} · Balatro Advisor',
  'app.kofiAria': 'Ko-fi — Apoyar el proyecto (se abre en una pestaña nueva)',
  'menu.aria': 'Menú principal',
