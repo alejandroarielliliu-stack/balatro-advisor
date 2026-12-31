@@ -65,6 +65,10 @@ try{
   .replace(/href="(\.\/web\/[^"?]+\.css)"/g,`href="$1?v=${version}"`)
   .replace(/src="(\.\/dist\/src\/ui\/app\.js)"/g,`src="$1?v=${version}"`);
  await writeFile(path.join(pending,'index.html'),html);
+ let aboutHtml=await readFile(path.join(root,'web/about.html'),'utf8');
+ if(/(?:href|src)=["']\/(?:web|dist)\//.test(aboutHtml))throw Error('about.html still depends on domain-root asset paths.');
+ aboutHtml=aboutHtml.replace(/href="(\.\/web\/[^"?]+\.css)"/g,`href="$1?v=${version}"`);
+ await writeFile(path.join(pending,'about.html'),aboutHtml);
  const publicUrl='https://alejandroarielliliu-stack.github.io/balatro-advisor/';
  await writeFile(path.join(pending,'robots.txt'),`User-agent: *\nAllow: /\n\nSitemap: ${publicUrl}sitemap.xml\n`);
  await writeFile(path.join(pending,'sitemap.xml'),[
@@ -74,6 +78,11 @@ try{
   `    <loc>${publicUrl}</loc>`,
   '    <changefreq>weekly</changefreq>',
   '    <priority>1.0</priority>',
+  '  </url>',
+  '  <url>',
+  `    <loc>${publicUrl}about.html</loc>`,
+  '    <changefreq>monthly</changefreq>',
+  '    <priority>0.8</priority>',
   '  </url>',
   '</urlset>',
   '',

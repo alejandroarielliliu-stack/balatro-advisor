@@ -36,6 +36,7 @@ try{
   const visit=async dir=>{for(const item of await readdir(dir,{withFileTypes:true})){const file=resolve(dir,item.name);if(item.isDirectory())await visit(file);else files.push(relative(artifact,file).replaceAll('\\','/'));}};
   await visit(artifact);
   assert.ok(files.includes('index.html'));
+  assert.ok(files.includes('about.html'));
   assert.ok(files.includes('robots.txt'));
   assert.ok(files.includes('sitemap.xml'));
   assert.ok(files.includes('web/assets/og-preview.png'));
@@ -52,8 +53,9 @@ try{
   report.assetCount=files.filter(f=>f.startsWith('web/assets/')).length;
   report.fileCount=files.length;
   pass('artifact','Browser modules/assets and exactly two public examples; source/test/docs/Node imports excluded',{files:files.length,assets:report.assetCount,forbidden});
-  for(const path of ['/', '/web/assets/jokers/catalog.json','/dist/src/ui/app.js','/examples/round-plan.json'])assert.equal((await fetch(origin+path)).status,404);
+  for(const path of ['/','/about.html','/web/assets/jokers/catalog.json','/dist/src/ui/app.js','/examples/round-plan.json'])assert.equal((await fetch(origin+path)).status,404);
   assert.equal((await fetch(base+'index.html')).status,200);
+  assert.equal((await fetch(base+'about.html')).status,200);
   const robotsRes=await fetch(base+'robots.txt');assert.equal(robotsRes.status,200);
   const robotsTxt=await robotsRes.text();
   assert.match(robotsTxt,/User-agent:\s*\*/);
@@ -61,6 +63,7 @@ try{
   const sitemapRes=await fetch(base+'sitemap.xml');assert.equal(sitemapRes.status,200);
   const sitemapXml=await sitemapRes.text();
   assert.match(sitemapXml,/<loc>https:\/\/alejandroarielliliu-stack\.github\.io\/balatro-advisor\/<\/loc>/);
+  assert.match(sitemapXml,/<loc>https:\/\/alejandroarielliliu-stack\.github\.io\/balatro-advisor\/about\.html<\/loc>/);
   assert.equal((await fetch(base+'web/assets/og-preview.png')).status,200);
   const indexHtml=await readFile(resolve(artifact,'index.html'),'utf8');
   assert.ok(indexHtml.includes('<title>Balatro Advisor — Free Shop, Economy &amp; Blind Survival Simulator</title>'));
@@ -68,7 +71,13 @@ try{
   assert.ok(indexHtml.includes('property="og:image" content="https://alejandroarielliliu-stack.github.io/balatro-advisor/web/assets/og-preview.png"'));
   assert.ok(indexHtml.includes('name="twitter:card" content="summary_large_image"'));
   assert.ok(indexHtml.includes('name="google-site-verification" content="QobbeFYBHFTVCNYlc0T5h5agW2zmlMRP5yZvU6m8uGM"'));
+  assert.ok(indexHtml.includes('href="./about.html"'));
+  assert.ok(indexHtml.includes('"@type":"WebApplication"'));
   assert.ok(indexHtml.includes('web/assets/og-preview.png'));
+  const aboutHtml=await readFile(resolve(artifact,'about.html'),'utf8');
+  assert.ok(aboutHtml.includes('"@type":"FAQPage"'));
+  assert.ok(aboutHtml.includes('href="./"'));
+  assert.ok(aboutHtml.includes('https://github.com/alejandroarielliliu-stack/balatro-advisor'));
   pass('subpath','Root-level web/dist/examples paths return 404; only project-mounted artifact is served',{mount:prefix,root:'404',index:'200'});
 
   browser=await chromium.launch({headless:true,channel:'chrome'});

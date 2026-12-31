@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#12362d">
+  <title>About Balatro Advisor — Shop, Economy &amp; Blind Survival Simulator</title>
+  <meta name="description" content="How Balatro Advisor works: client-side shop decisions, play-vs-skip blind evaluation, 32-rollout Monte Carlo survival odds in Web Workers, and Steam 1.0.1o-FULL rules.">
+  <meta name="robots" content="index, follow">
+  <link rel="canonical" href="https://alejandroarielliliu-stack.github.io/balatro-advisor/about.html">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Balatro Advisor">
+  <meta property="og:title" content="About Balatro Advisor — Shop, Economy &amp; Blind Survival Simulator">
+  <meta property="og:description" content="Client-side Balatro shop advisor and blind survival Monte Carlo simulator for Steam 1.0.1o-FULL. Free, no ads, no accounts, and no seed peeking.">
+  <meta property="og:url" content="https://alejandroarielliliu-stack.github.io/balatro-advisor/about.html">
+  <meta property="og:image" content="https://alejandroarielliliu-stack.github.io/balatro-advisor/web/assets/og-preview.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="About Balatro Advisor — Shop, Economy &amp; Blind Survival Simulator">
+  <meta name="twitter:description" content="Client-side Balatro shop advisor and blind survival Monte Carlo simulator for Steam 1.0.1o-FULL.">
+  <meta name="twitter:image" content="https://alejandroarielliliu-stack.github.io/balatro-advisor/web/assets/og-preview.png">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='6' y='2' width='52' height='60' rx='8' fill='%23f7f0db' stroke='%231b2d31' stroke-width='4'/%3E%3Ctext x='32' y='44' text-anchor='middle' font-family='monospace' font-weight='bold' font-size='34' fill='%23ff4d45'%3E%E2%99%A6%3C/text%3E%3C/svg%3E">
+  <link rel="preload" href="./web/assets/fonts/m6x11plus.ttf" as="font" type="font/ttf" crossorigin>
+  <link rel="stylesheet" href="./web/about.css">
+  <script type="application/ld+json">{"@context":"https://schema.org","@type":"FAQPage","mainEntity":[{"@type":"Question","name":"How is Balatro Advisor different from a single-hand score calculator?","acceptedAnswer":{"@type":"Answer","text":"A single-hand calculator scores one fixed set of played cards. Balatro Advisor tracks your run state across blinds and shops, then compares shop purchases, Joker swaps, vouchers, booster packs, rerolls, holding cash for interest, and playing versus skipping blinds against upcoming targets."}},{"@type":"Question","name":"Does Balatro Advisor peek at seeds or hidden RNG?","acceptedAnswer":{"@type":"Answer","text":"No. It uses only the facts you observe and record on screen. It never predicts future draws, seed queues, or unopened booster pack contents. Blind survival odds are estimated by running 32 Fisher-Yates Monte Carlo rollouts from your recorded deck in background Web Workers."}},{"@type":"Question","name":"Is Balatro Advisor free, and does it require an account or server?","acceptedAnswer":{"@type":"Answer","text":"Yes, it is free with no ads and no accounts. The app runs 100% client-side in your browser as static files. Run state stays in your browser's localStorage with JSON export/import for backups."}},{"@type":"Question","name":"What Balatro version, Jokers, decks, and stakes does it cover?","acceptedAnswer":{"@type":"Answer","text":"It targets unmodded Steam PC version 1.0.1o-FULL, with all 150 Jokers in the catalog, 15 decks, and 28 Boss Blinds. Automated policy testing has focused primarily on Blue Deck / White Stake, and provisional or unsupported modifiers are labeled explicitly."}},{"@type":"Question","name":"Does it play or suggest individual hands inside a round?","acceptedAnswer":{"@type":"Answer","text":"No. Balatro Advisor focuses on macro decisions outside rounds—blind selection (play vs. skip) and shop management. It does not automate gameplay or instruct card-by-card plays inside an active round."}}]}</script>
+</head>
+<body>
+  <main class="about-page">
+    <header class="about-header">
+      <div class="about-brand">
+        <p class="about-kicker">Steam 1.0.1o-FULL · Unmodded</p>
+        <h1>Balatro Advisor</h1>
+        <p class="about-lead">A free, browser-local companion app for auditing Balatro shop choices, economy and interest thresholds, and play-vs-skip blind survival odds.</p>
+        <div class="about-actions">
+          <a class="btn btn-primary" href="./">Open Balatro Advisor</a>
+          <a class="btn btn-secondary" href="https://github.com/alejandroarielliliu-stack/balatro-advisor" target="_blank" rel="noopener noreferrer">GitHub Repository</a>
+        </div>
+      </div>
+    </header>
+
+    <section class="about-card" aria-labelledby="what-it-does">
+      <h2 id="what-it-does">What It Does</h2>
+      <div class="feature-grid">
+        <article class="feature-item">
+          <h3>Shop Decisions</h3>
+          <p>Compares Jokers, vouchers, booster packs (Buffoon, Celestial, Arcana), rerolls, Joker swaps, and holding money to preserve interest thresholds.</p>
+        </article>
+        <article class="feature-item">
+          <h3>Play vs. Skip Blinds</h3>
+          <p>Weighs skip tags against losing a shop visit, factoring in your current cash, deck state, and the upcoming Boss Blind.</p>
+        </article>
+        <article class="feature-item">
+          <h3>Client-Side Monte Carlo</h3>
+          <p>Estimates blind survival odds inside background Web Workers using 32 Fisher-Yates Monte Carlo rollouts from your recorded deck in roughly 60 ms.</p>
+        </article>
+        <article class="feature-item">
+          <h3>Rules &amp; Catalog</h3>
+          <p>Built around Steam 1.0.1o-FULL with 150 cataloged Jokers, 15 decks, and 28 Boss Blinds, plus a standalone hand sandbox in Analysis.</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="about-card" aria-labelledby="privacy-scope">
+      <h2 id="privacy-scope">Local Design &amp; Boundaries</h2>
+      <ul class="bounds-list">
+        <li><strong>100% browser-local:</strong> runs entirely as static client-side files with no backend, no ads, no accounts, and no telemetry.</li>
+        <li><strong>No seed peeking:</strong> recommendations use only observed facts you enter. Unseen draws, future RNG, and unopened pack contents stay unknown.</li>
+        <li><strong>Macro decisions only:</strong> helps between rounds in blind select and shops; it does not play hands or instruct moves inside active rounds.</li>
+        <li><strong>Bilingual UI:</strong> switch between English and Spanish from Options or directly via <code>?lang=en</code> / <code>?lang=es</code>.</li>
+      </ul>
+    </section>
+
+    <section class="about-card" aria-labelledby="faq-heading">
+      <h2 id="faq-heading">Frequently Asked Questions</h2>
+      <dl class="faq-list">
+        <div class="faq-item">
+          <dt>How is Balatro Advisor different from a single-hand score calculator?</dt>
+          <dd>A single-hand calculator scores one fixed set of played cards. Balatro Advisor tracks your run state across blinds and shops, then compares shop purchases, Joker swaps, vouchers, booster packs, rerolls, holding cash for interest, and playing versus skipping blinds against upcoming targets.</dd>
+        </div>
+        <div class="faq-item">
+          <dt>Does Balatro Advisor peek at seeds or hidden RNG?</dt>
+          <dd>No. It uses only the facts you observe and record on screen. It never predicts future draws, seed queues, or unopened booster pack contents. Blind survival odds are estimated by running 32 Fisher-Yates Monte Carlo rollouts from your recorded deck in background Web Workers.</dd>
+        </div>
+        <div class="faq-item">
+          <dt>Is Balatro Advisor free, and does it require an account or server?</dt>
+          <dd>Yes, it is free with no ads and no accounts. The app runs 100% client-side in your browser as static files. Run state stays in your browser's <code>localStorage</code> with JSON export/import for backups.</dd>
+        </div>
+        <div class="faq-item">
+          <dt>What Balatro version, Jokers, decks, and stakes does it cover?</dt>
+          <dd>It targets unmodded Steam PC version 1.0.1o-FULL, with all 150 Jokers in the catalog, 15 decks, and 28 Boss Blinds. Automated policy testing has focused primarily on Blue Deck / White Stake, and provisional or unsupported modifiers are labeled explicitly.</dd>
+        </div>
+        <div class="faq-item">
+          <dt>Does it play or suggest individual hands inside a round?</dt>
+          <dd>No. Balatro Advisor focuses on macro decisions outside rounds—blind selection (play vs. skip) and shop management. It does not automate gameplay or instruct card-by-card plays inside an active round.</dd>
+        </div>
+      </dl>
+    </section>
+
+    <footer class="about-footer">
+      <span>Balatro is owned by LocalThunk. Independent fan-made tool.</span>
+      <span><a href="./">Open App</a> · <a href="https://github.com/alejandroarielliliu-stack/balatro-advisor" target="_blank" rel="noopener noreferrer">Source</a> · <a href="https://managore.itch.io/m6x11" target="_blank" rel="noopener noreferrer">m6x11 font</a></span>
+    </footer>
+  </main>
+</body>
+</html>

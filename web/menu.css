@@ -14,7 +14,12 @@ body[data-view="menu"] .app-header, body[data-view="menu"] #main { display: none
 #menu-background[data-renderer="css"] { visibility: hidden; }
 .menu-vignette { position: absolute; inset: 0; z-index: -2; pointer-events: none; background: radial-gradient(ellipse at 50% 43%, transparent 18%, #03101c42 77%, #030c15b8 115%); }
 .menu-scanlines { position: absolute; inset: 0; z-index: 4; pointer-events: none; opacity: .09; background: repeating-linear-gradient(0deg, #020b19 0, #020b19 1px, transparent 1px, transparent 3px); }
-.menu-version { position: absolute; right: max(24px, var(--app-safe-right)); top: max(18px, var(--app-safe-top)); color: #fff5ddce; font: 17px/1 'Balatro Pixel', monospace; text-shadow: 1px 2px #08222f; }
+.menu-top-right { position: absolute; right: max(20px, var(--app-safe-right)); top: max(14px, var(--app-safe-top)); z-index: 5; display: inline-flex; align-items: center; gap: 10px; }
+.menu-version { color: #fff5ddce; font: 17px/1 'Balatro Pixel', monospace; text-shadow: 1px 2px #08222f; }
+#menu-view a.menu-about { display: inline-grid; place-items: center; width: 32px; height: 32px; border: 2px solid #ffffff26; border-radius: 7px; background: #26414b; color: #fff8e4; text-decoration: none; font: 400 20px/1 'Balatro Pixel', monospace; text-shadow: 0 2px #00000038; box-shadow: 0 3px #12252d, inset 0 1px #ffffff20; cursor: pointer; transition: transform 130ms ease, filter 130ms ease; }
+#menu-view a.menu-about:hover { background: #2f515d; filter: brightness(1.12); transform: translateY(-1px); }
+#menu-view a.menu-about:active { transform: translateY(2px); box-shadow: 0 1px #12252d; }
+#menu-view a.menu-about:focus-visible { outline: 3px solid #fff7cf; outline-offset: 3px; }
 #menu-view a.menu-kofi {
   position: absolute;
   left: max(20px, var(--app-safe-left));
@@ -113,7 +118,9 @@ body[data-view="menu"] .app-header, body[data-view="menu"] #main { display: none
   .menu-actions { width: 100%; padding: 8px 8px 13px; gap: 7px; grid-template-columns: 1fr 1fr; }
   .menu-actions .menu-button { min-height: 56px; padding: 10px 7px; font-size: 26px; }
   .menu-actions .menu-play { grid-column: 1 / -1; min-height: 68px; font-size: 37px; }
-  .menu-version { right: 18px; top: max(18px, var(--app-safe-top)); font-size: 15px; }
+  .menu-top-right { right: max(14px, var(--app-safe-right)); top: max(12px, var(--app-safe-top)); gap: 8px; }
+  .menu-version { font-size: 15px; }
+  #menu-view a.menu-about { width: 30px; height: 30px; font-size: 18px; }
   #menu-view a.menu-kofi { left: max(14px, var(--app-safe-left)); top: max(12px, var(--app-safe-top)); padding: 6px 11px; font-size: 18px; }
 }
 @container app-landscape (max-height: 480px) {
@@ -126,6 +133,7 @@ body[data-view="menu"] .app-header, body[data-view="menu"] #main { display: none
   .menu-actions { width: min(620px, 90%); padding: 7px 8px 12px; grid-template-columns: 1.1fr .86fr 1.12fr; }
   .menu-actions .menu-play { grid-column: auto; }
   .menu-actions .menu-button { min-height: 54px; font-size: clamp(22px, calc(4.5 * var(--app-vw)), 30px); }
+  .menu-top-right { right: max(14px, var(--app-safe-right)); top: max(8px, var(--app-safe-top)); }
   #menu-view a.menu-kofi { left: max(14px, var(--app-safe-left)); top: max(8px, var(--app-safe-top)); padding: 6px 11px; font-size: 17px; }
 }
-@media (prefers-reduced-motion: reduce) { .menu-actions .menu-button, #menu-view a.menu-kofi { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .menu-actions .menu-button, #menu-view a.menu-kofi, #menu-view a.menu-about { transition: none; } }

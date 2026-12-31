@@ -9,7 +9,7 @@ createServer(async(req,res)=>{
   try{
     if(req.method!=='GET' && req.method!=='HEAD'){res.writeHead(405).end();return;}
     const url=new URL(req.url??'/','http://localhost'), path=decodeURIComponent(url.pathname);
-    const relative=path==='/'?'web/index.html':path.slice(1);
+    const relative=path==='/'?'web/index.html':path==='/about.html'?'web/about.html':path.slice(1);
     if(!['web/','dist/src/','examples/'].some(p=>relative.startsWith(p))){res.writeHead(404).end();return;}
     const absolute=resolve(root,relative);
     if(!absolute.startsWith(resolve(root)+sep)){res.writeHead(403).end();return;}
