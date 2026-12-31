@@ -67,6 +67,7 @@ try{
   assert.ok(indexHtml.includes('rel="canonical" href="https://alejandroarielliliu-stack.github.io/balatro-advisor/"'));
   assert.ok(indexHtml.includes('property="og:image" content="https://alejandroarielliliu-stack.github.io/balatro-advisor/web/assets/og-preview.png"'));
   assert.ok(indexHtml.includes('name="twitter:card" content="summary_large_image"'));
+  assert.ok(indexHtml.includes('name="google-site-verification" content="QobbeFYBHFTVCNYlc0T5h5agW2zmlMRP5yZvU6m8uGM"'));
   assert.ok(indexHtml.includes('web/assets/og-preview.png'));
   pass('subpath','Root-level web/dist/examples paths return 404; only project-mounted artifact is served',{mount:prefix,root:'404',index:'200'});
 
